@@ -20,6 +20,10 @@ const SKIP_DIRS: &[&str] = &[
     ".cache",
     ".pytest_cache",
     ".ruff_cache",
+    "site-packages",
+    "dist-packages",
+    "doxygen",
+    "CMSIS",
 ];
 
 const MAX_FILE_BYTES: u64 = 512 * 1024;
@@ -50,6 +54,10 @@ pub enum Lang {
 
 pub fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name)
+}
+
+pub fn is_venv_dir(path: &Path) -> bool {
+    path.join("pyvenv.cfg").is_file()
 }
 
 pub fn detect_lang_pub(path: &Path) -> Option<Lang> {
@@ -215,7 +223,7 @@ fn walk(
         let p = entry.path();
         if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
             if p.is_dir() {
-                if SKIP_DIRS.contains(&name) || name.starts_with('.') {
+                if SKIP_DIRS.contains(&name) || name.starts_with('.') || is_venv_dir(&p) {
                     continue;
                 }
                 paths.push(p);

@@ -305,6 +305,13 @@ impl Graph {
             || low.contains(".stories.")
             || low.contains(".test.")
             || low.contains(".spec.")
+            || low.contains("/tests/")
+            || low.starts_with("tests/")
+            || low.contains("/test_")
+            || low.starts_with("test_")
+            || low.contains("/mock_")
+            || low.starts_with("mock_")
+            || low.contains("/mocks/")
     }
 
     pub fn top_hubs(&self, limit: usize, kind_filter: Option<Kind>) -> Vec<u32> {

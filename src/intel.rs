@@ -749,7 +749,7 @@ fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
         let p = e.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
         if p.is_dir() {
-            if crate::scan::is_skipped_dir(name) || name.starts_with('.') {
+            if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
                 continue;
             }
             collect_mtimes(root, &p, out);

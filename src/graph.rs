@@ -1,7 +1,90 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io;
 use std::path::Path;
+
+/// Ultra-fast non-cryptographic hasher (rustc FxHash pattern, 0 external deps).
+#[derive(Default)]
+pub struct FxHasher {
+    hash: u64,
+}
+
+const FX_K: u64 = 0x517cc1b727220a95;
+
+impl FxHasher {
+    #[inline]
+    fn add_to_hash(&mut self, i: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ i).wrapping_mul(FX_K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            self.add_to_hash(u64::from_ne_bytes(bytes[..8].try_into().unwrap()));
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            self.add_to_hash(u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64);
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            self.add_to_hash(u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as u64);
+            bytes = &bytes[2..];
+        }
+        if let Some(&b) = bytes.first() {
+            self.add_to_hash(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_to_hash(i as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_to_hash(i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_to_hash(i as u64);
+    }
+}
+
+pub type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
+#[inline]
+pub fn write_varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+#[inline]
+pub fn read_varint(data: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut res = 0u32;
+    let mut shift = 0u32;
+    while *pos < data.len() {
+        let b = data[*pos];
+        *pos += 1;
+        res |= ((b & 0x7f) as u32) << shift;
+        if b < 0x80 {
+            return Some(res);
+        }
+        shift += 7;
+        if shift >= 35 {
+            return None;
+        }
+    }
+    None
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -136,34 +219,104 @@ impl Graph {
                 fs::create_dir_all(parent)?;
             }
         }
-        let mut out = String::with_capacity(self.nodes.len() * 42 + self.edges.len() * 12 + 32);
-        out.push_str(&format!("Z2 {} {} {}\n", self.nodes.len(), self.edges.len(), self.files));
+        // Z2B binary format: path dictionary + varint-encoded nodes & edges (no text parsing).
+        let mut path_dict: FxHashMap<&str, u32> = FxHashMap::default();
+        let mut paths: Vec<&str> = Vec::new();
         for n in &self.nodes {
-            let name = n.name.replace('\t', " ").replace('\n', " ");
-            let p = n.path.replace('\t', " ").replace('\n', " ");
-            out.push(n.kind.as_char());
-            out.push('\t');
-            out.push_str(&name);
-            out.push('\t');
-            out.push_str(&p);
-            out.push('\t');
-            out.push_str(&n.line.to_string());
-            out.push('\n');
+            if !path_dict.contains_key(n.path.as_str()) {
+                let pid = paths.len() as u32;
+                path_dict.insert(n.path.as_str(), pid);
+                paths.push(n.path.as_str());
+            }
         }
-        out.push_str("---\n");
+
+        let mut out = Vec::with_capacity(self.nodes.len() * 14 + self.edges.len() * 6 + paths.len() * 32 + 32);
+        out.extend_from_slice(b"Z2B\0");
+        write_varint(&mut out, self.nodes.len() as u32);
+        write_varint(&mut out, self.edges.len() as u32);
+        write_varint(&mut out, self.files as u32);
+        write_varint(&mut out, paths.len() as u32);
+        for p in &paths {
+            let pb = p.as_bytes();
+            write_varint(&mut out, pb.len() as u32);
+            out.extend_from_slice(pb);
+        }
+        for n in &self.nodes {
+            out.push(n.kind.as_char() as u8);
+            let nb = n.name.as_bytes();
+            write_varint(&mut out, nb.len() as u32);
+            out.extend_from_slice(nb);
+            let pid = *path_dict.get(n.path.as_str()).unwrap_or(&0);
+            write_varint(&mut out, pid);
+            write_varint(&mut out, n.line);
+        }
         for e in &self.edges {
-            out.push_str(&to_b36(e.src));
-            out.push('\t');
-            out.push(e.op.as_char());
-            out.push('\t');
-            out.push_str(&to_b36(e.dst));
-            out.push('\n');
+            write_varint(&mut out, e.src);
+            out.push(e.op.as_char() as u8);
+            write_varint(&mut out, e.dst);
         }
         fs::write(path, out)
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
-        let raw = fs::read_to_string(path)?;
+        let data = fs::read(path)?;
+        if data.starts_with(b"Z2B\0") {
+            let mut pos = 4usize;
+            let bad = || io::Error::new(io::ErrorKind::InvalidData, "corrupt Z2B index");
+            let n_nodes = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+            let n_edges = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+            let files = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+            let n_paths = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+
+            let mut paths: Vec<String> = Vec::with_capacity(n_paths);
+            for _ in 0..n_paths {
+                let len = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let s = std::str::from_utf8(data.get(pos..pos + len).ok_or_else(bad)?)
+                    .map_err(|_| bad())?;
+                pos += len;
+                paths.push(s.to_string());
+            }
+
+            let mut g = Graph {
+                nodes: Vec::with_capacity(n_nodes),
+                edges: Vec::with_capacity(n_edges),
+                out_adj: vec![Vec::new(); n_nodes],
+                in_adj: vec![Vec::new(); n_nodes],
+                files,
+                edge_set: HashSet::new(), // skip HashSet rebuild on load (already deduplicated)
+            };
+            for id in 0..n_nodes {
+                let kc = *data.get(pos).ok_or_else(bad)? as char;
+                pos += 1;
+                let kind = Kind::from_char(kc).ok_or_else(bad)?;
+                let nlen = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let name = std::str::from_utf8(data.get(pos..pos + nlen).ok_or_else(bad)?)
+                    .map_err(|_| bad())?
+                    .to_string();
+                pos += nlen;
+                let pid = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let line = read_varint(&data, &mut pos).ok_or_else(bad)?;
+                let p = paths.get(pid).cloned().unwrap_or_default();
+                g.nodes.push(Node { id: id as u32, kind, name, path: p, line });
+            }
+            for _ in 0..n_edges {
+                let src = read_varint(&data, &mut pos).ok_or_else(bad)?;
+                let oc = *data.get(pos).ok_or_else(bad)? as char;
+                pos += 1;
+                let op = Op::from_char(oc).ok_or_else(bad)?;
+                let dst = read_varint(&data, &mut pos).ok_or_else(bad)?;
+                if (src as usize) < n_nodes && (dst as usize) < n_nodes {
+                    g.edges.push(Edge { src, op, dst });
+                    g.out_adj[src as usize].push((op, dst));
+                    g.in_adj[dst as usize].push((op, src));
+                }
+            }
+            return Ok(g);
+        }
+
+        // Legacy Z2 text format fallback
+        let raw = String::from_utf8(data)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf8 index"))?;
         let mut lines = raw.lines();
         let header = lines
             .next()
@@ -383,9 +536,65 @@ impl Graph {
         if let Some(s) = seeds {
             let sum: f32 = s.iter().copied().sum();
             if sum > 0.0 {
+                let inv_sum = 1.0 / sum;
+                // Forward Push (Andersen et al. / SpeedPPR Gauss-Seidel) for seeded PPR:
+                // only expands active nodes with residual/deg > eps instead of 16 global sweeps.
+                let alpha = 1.0 - damping;
+                let eps = 1e-5f32;
+                let mut pi = vec![0.0f32; n];
+                let mut res = vec![0.0f32; n];
+                let mut in_q = vec![false; n];
+                let mut q = VecDeque::new();
                 for (i, &w) in s.iter().enumerate() {
-                    teleport[i] = w / sum;
+                    if w > 0.0 {
+                        let rw = w * inv_sum;
+                        res[i] = rw;
+                        let deg = self.out_adj[i].len() + self.in_adj[i].len();
+                        if deg == 0 || rw > eps * deg as f32 {
+                            in_q[i] = true;
+                            q.push_back(i);
+                        }
+                    }
                 }
+                let max_pushes = (n * 8).max(2048);
+                let mut pushes = 0usize;
+                while let Some(u) = q.pop_front() {
+                    in_q[u] = false;
+                    let ru = res[u];
+                    if ru <= 0.0 {
+                        continue;
+                    }
+                    res[u] = 0.0;
+                    pi[u] += alpha * ru;
+                    let deg = self.out_adj[u].len() + self.in_adj[u].len();
+                    if deg > 0 && pushes < max_pushes {
+                        pushes += 1;
+                        let push_val = damping * ru / deg as f32;
+                        for &(_, v) in &self.out_adj[u] {
+                            let vi = v as usize;
+                            res[vi] += push_val;
+                            if !in_q[vi] {
+                                let vd = self.out_adj[vi].len() + self.in_adj[vi].len();
+                                if vd == 0 || res[vi] > eps * vd as f32 {
+                                    in_q[vi] = true;
+                                    q.push_back(vi);
+                                }
+                            }
+                        }
+                        for &(_, v) in &self.in_adj[u] {
+                            let vi = v as usize;
+                            res[vi] += push_val;
+                            if !in_q[vi] {
+                                let vd = self.out_adj[vi].len() + self.in_adj[vi].len();
+                                if vd == 0 || res[vi] > eps * vd as f32 {
+                                    in_q[vi] = true;
+                                    q.push_back(vi);
+                                }
+                            }
+                        }
+                    }
+                }
+                return pi;
             }
         }
         if teleport.iter().all(|&x| x == 0.0) {

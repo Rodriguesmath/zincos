@@ -863,97 +863,217 @@ fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
-/// Zero-alloc ASCII identifier-subtoken scanner (camelCase + snake_case -> lowercase).
+/// Branchless ASCII lookup table: 0=sep, 1=lower/digit, 2=upper.
+static TOK_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = b'0' as usize;
+    while i <= b'9' as usize { t[i] = 1; i += 1; }
+    let mut i = b'a' as usize;
+    while i <= b'z' as usize { t[i] = 1; i += 1; }
+    let mut i = b'A' as usize;
+    while i <= b'Z' as usize { t[i] = 2; i += 1; }
+    t
+};
+
+/// Zero-alloc branchless LUT identifier-subtoken scanner (camelCase + snake_case -> lowercase).
 fn for_each_body_token(bytes: &[u8], mut f: impl FnMut(&str)) {
     let mut tok = [0u8; 48];
     let mut len = 0usize;
-    let mut prev_lower_or_digit = false;
-
-    let flush = |tok: &mut [u8; 48], len: &mut usize, f: &mut dyn FnMut(&str)| {
-        if *len >= 2 {
-            if let Ok(s) = std::str::from_utf8(&tok[..*len]) {
-                f(s);
-            }
-        }
-        *len = 0;
-    };
+    let mut prev_low_or_dig = false;
 
     for &b in bytes {
-        if !b.is_ascii_alphanumeric() {
-            flush(&mut tok, &mut len, &mut f);
-            prev_lower_or_digit = false;
+        let cls = TOK_LUT[b as usize];
+        if cls == 0 {
+            if len >= 2 {
+                if let Ok(s) = std::str::from_utf8(&tok[..len]) {
+                    f(s);
+                }
+            }
+            len = 0;
+            prev_low_or_dig = false;
             continue;
         }
-        let is_upper = b.is_ascii_uppercase();
-        if is_upper && prev_lower_or_digit && len > 0 {
-            flush(&mut tok, &mut len, &mut f);
+        if cls == 2 && prev_low_or_dig && len > 0 {
+            if len >= 2 {
+                if let Ok(s) = std::str::from_utf8(&tok[..len]) {
+                    f(s);
+                }
+            }
+            len = 0;
         }
         if len < tok.len() {
-            tok[len] = b.to_ascii_lowercase();
+            tok[len] = b | (if cls == 2 { 0x20 } else { 0 });
             len += 1;
         } else {
-            // Token longer than 48 bytes: drop overflow cleanly
             len = 0;
-            prev_lower_or_digit = false;
+            prev_low_or_dig = false;
             continue;
         }
-        prev_lower_or_digit = b.is_ascii_lowercase() || b.is_ascii_digit();
+        prev_low_or_dig = cls == 1;
     }
-    flush(&mut tok, &mut len, &mut f);
+    if len >= 2 {
+        if let Ok(s) = std::str::from_utf8(&tok[..len]) {
+            f(s);
+        }
+    }
 }
 
-/// Build a compact inverted body/docstring/string index (`{idx}.inv`) for non-noise code files.
-/// Zero external deps; reuses buffers, zero-alloc tokenizer, caps per-file read to 32 KB.
+/// Parallel `std::thread::scope` + `FxHashMap` + binary `ZINV2` inverted index builder.
+/// Header: b"ZINV2\0" (6) + n_files:u32 + avgdl:f32 + n_terms:u32 + files_off:u32 + terms_off:u32 + post_off:u32.
+/// Files: [dl:u32, plen:u16, path_bytes]
+/// TermDir (fixed index array of u32 offsets for O(log T) binary search): [offset:u32]*n_terms
+/// Terms: [tlen:u8, term_bytes, df:u32, post_off:u32, post_len:u32]
+/// Postings: delta-varint (fid_delta, tf)
 pub fn build_inv_index(root: &Path, inv_path: &Path) -> io::Result<()> {
-    use std::collections::HashMap;
-    use std::fmt::Write as _;
-    let mut files: Vec<(String, usize)> = Vec::new();
-    let mut postings: HashMap<String, Vec<(u32, u16)>> = HashMap::new();
-    let mut buf = vec![0u8; 32768];
-    let mut tf_map: HashMap<String, u16> = HashMap::with_capacity(256);
-    collect_inv_files(root, root, &mut files, &mut postings, &mut buf, &mut tf_map);
-    let n = files.len();
-    let total_dl: usize = files.iter().map(|(_, dl)| *dl).sum();
-    let avgdl = if n > 0 { total_dl as f32 / n as f32 } else { 1.0 };
-    let max_df = if n >= 20 { (n as f32 * 0.60) as usize } else { n + 1 };
+    use crate::graph::{write_varint, FxHashMap};
+    let mut paths: Vec<(std::path::PathBuf, String)> = Vec::new();
+    gather_inv_paths(root, root, &mut paths);
+    paths.sort_by(|a, b| a.1.cmp(&b.1));
 
-    let mut out = String::with_capacity(n * 32 + postings.len() * 24);
-    let _ = writeln!(out, "ZINV1\n{n} {avgdl:.2}");
-    for (rel, dl) in &files {
-        let _ = writeln!(out, "F\t{rel}\t{dl}");
+    let n = paths.len();
+    let n_threads = std::thread::available_parallelism()
+        .map(|x| x.get().min(8))
+        .unwrap_or(1)
+        .max(1);
+    let chunk_size = if n == 0 { 1 } else { (n + n_threads - 1) / n_threads };
+
+    // Parallel per-thread tokenization (zero lock contention, reused buffers)
+    let per_thread: Vec<Vec<(String, usize, Vec<(String, u16)>)>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in paths.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::with_capacity(chunk.len());
+                let mut buf = vec![0u8; 32768];
+                let mut tf_map: FxHashMap<String, u16> = FxHashMap::default();
+                for (full, rel) in chunk {
+                    let Ok(mut f) = fs::File::open(full) else { continue };
+                    buf.resize(32768, 0);
+                    let Ok(nread) = f.read(&mut buf) else { continue };
+                    tf_map.clear();
+                    let mut dl = 0usize;
+                    for_each_body_token(&buf[..nread], |t| {
+                        if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
+                            return;
+                        }
+                        dl += 1;
+                        if let Some(c) = tf_map.get_mut(t) {
+                            *c = c.saturating_add(1);
+                        } else {
+                            tf_map.insert(t.to_string(), 1);
+                        }
+                    });
+                    for_each_body_token(rel.as_bytes(), |t| {
+                        if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
+                            return;
+                        }
+                        dl += 1;
+                        if let Some(c) = tf_map.get_mut(t) {
+                            *c = c.saturating_add(2);
+                        } else {
+                            tf_map.insert(t.to_string(), 2);
+                        }
+                    });
+                    if dl > 0 {
+                        let pairs: Vec<(String, u16)> = tf_map.drain().collect();
+                        local.push((rel.clone(), dl, pairs));
+                    }
+                }
+                local
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+
+    let mut files: Vec<(String, u32)> = Vec::with_capacity(n);
+    let mut postings: FxHashMap<String, Vec<(u32, u16)>> = FxHashMap::default();
+    let mut total_dl: u64 = 0;
+    for batch in per_thread {
+        for (rel, dl, pairs) in batch {
+            let fid = files.len() as u32;
+            files.push((rel, dl as u32));
+            total_dl += dl as u64;
+            for (term, tf) in pairs {
+                postings.entry(term).or_default().push((fid, tf));
+            }
+        }
     }
+
+    let nf = files.len();
+    let avgdl = if nf > 0 { total_dl as f32 / nf as f32 } else { 1.0 };
+    let max_df = if nf >= 20 { (nf as f32 * 0.60) as usize } else { nf + 1 };
+
     let mut terms: Vec<(&str, &Vec<(u32, u16)>)> = postings
         .iter()
         .filter(|(_, ps)| !ps.is_empty() && ps.len() <= max_df)
         .map(|(k, v)| (k.as_str(), v))
         .collect();
     terms.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    for (term, ps) in terms {
-        out.push_str("T\t");
-        out.push_str(term);
-        out.push('\t');
-        for (i, (fid, tf)) in ps.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "{fid}:{tf}");
-        }
-        out.push('\n');
+
+    let mut files_buf = Vec::with_capacity(nf * 36);
+    for (rel, dl) in &files {
+        let rb = rel.as_bytes();
+        files_buf.extend_from_slice(&dl.to_le_bytes());
+        files_buf.extend_from_slice(&(rb.len().min(u16::MAX as usize) as u16).to_le_bytes());
+        files_buf.extend_from_slice(&rb[..rb.len().min(u16::MAX as usize)]);
     }
+
+    let mut terms_buf = Vec::with_capacity(terms.len() * 20);
+    let mut term_offs: Vec<u32> = Vec::with_capacity(terms.len());
+    let mut post_buf = Vec::with_capacity(terms.len() * 12);
+
+    for (term, ps) in &terms {
+        let tb = term.as_bytes();
+        if tb.len() > 255 {
+            continue;
+        }
+        term_offs.push(terms_buf.len() as u32);
+        let p_off = post_buf.len() as u32;
+        let mut prev_fid = 0u32;
+        for (i, &(fid, tf)) in ps.iter().enumerate() {
+            let delta = if i == 0 { fid } else { fid - prev_fid };
+            prev_fid = fid;
+            write_varint(&mut post_buf, delta);
+            write_varint(&mut post_buf, tf as u32);
+        }
+        let p_len = post_buf.len() as u32 - p_off;
+        terms_buf.push(tb.len() as u8);
+        terms_buf.extend_from_slice(tb);
+        terms_buf.extend_from_slice(&(ps.len() as u32).to_le_bytes());
+        terms_buf.extend_from_slice(&p_off.to_le_bytes());
+        terms_buf.extend_from_slice(&p_len.to_le_bytes());
+    }
+
+    let n_terms = term_offs.len() as u32;
+    let hdr_len = 6 + 4 + 4 + 4 + 4 + 4 + 4; // 30 bytes
+    let files_off = hdr_len as u32;
+    let tdir_off = files_off + files_buf.len() as u32;
+    let terms_off = tdir_off + n_terms * 4;
+    let post_off = terms_off + terms_buf.len() as u32;
+
+    let mut out = Vec::with_capacity((post_off as usize) + post_buf.len());
+    out.extend_from_slice(b"ZINV2\0");
+    out.extend_from_slice(&(nf as u32).to_le_bytes());
+    out.extend_from_slice(&avgdl.to_le_bytes());
+    out.extend_from_slice(&n_terms.to_le_bytes());
+    out.extend_from_slice(&files_off.to_le_bytes());
+    out.extend_from_slice(&tdir_off.to_le_bytes());
+    out.extend_from_slice(&terms_off.to_le_bytes());
+    // Wait: compute post_off directly from terms_off + terms_buf.len()
+    out.extend_from_slice(&files_buf);
+    for off in &term_offs {
+        out.extend_from_slice(&off.to_le_bytes());
+    }
+    out.extend_from_slice(&terms_buf);
+    out.extend_from_slice(&post_buf);
+    let _ = post_off;
+
     if let Some(parent) = inv_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     fs::write(inv_path, out)
 }
 
-fn collect_inv_files(
-    root: &Path,
-    dir: &Path,
-    files: &mut Vec<(String, usize)>,
-    postings: &mut std::collections::HashMap<String, Vec<(u32, u16)>>,
-    buf: &mut Vec<u8>,
-    tf_map: &mut std::collections::HashMap<String, u16>,
-) {
+fn gather_inv_paths(root: &Path, dir: &Path, out: &mut Vec<(std::path::PathBuf, String)>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -962,7 +1082,7 @@ fn collect_inv_files(
             if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
                 continue;
             }
-            collect_inv_files(root, &p, files, postings, buf, tf_map);
+            gather_inv_paths(root, &p, out);
             continue;
         }
         let Some(lang) = detect_lang_pub(&p) else { continue };
@@ -973,51 +1093,14 @@ fn collect_inv_files(
         if Graph::is_noise_path(&rel) {
             continue;
         }
-        let Ok(mut f) = fs::File::open(&p) else { continue };
-        buf.resize(32768, 0);
-        let Ok(nread) = f.read(buf) else { continue };
-
-        tf_map.clear();
-        let mut dl = 0usize;
-        for_each_body_token(&buf[..nread], |t| {
-            if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
-                return;
-            }
-            dl += 1;
-            if let Some(c) = tf_map.get_mut(t) {
-                *c = c.saturating_add(1);
-            } else {
-                tf_map.insert(t.to_string(), 1);
-            }
-        });
-        // Include path tokens with small boost
-        for_each_body_token(rel.as_bytes(), |t| {
-            if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
-                return;
-            }
-            dl += 1;
-            if let Some(c) = tf_map.get_mut(t) {
-                *c = c.saturating_add(2);
-            } else {
-                tf_map.insert(t.to_string(), 2);
-            }
-        });
-        if dl == 0 {
-            continue;
-        }
-        let fid = files.len() as u32;
-        files.push((rel, dl));
-        for (term, tf) in tf_map.drain() {
-            postings.entry(term).or_default().push((fid, tf));
-        }
+        out.push((p, rel));
     }
 }
 
-/// Query `{idx}.inv` with BM25 (k1=1.2, b=0.75) using streaming BufReader + early exit
-/// (terms are sorted, so reading stops right after the lexicographically largest query token).
+/// Query binary `ZINV2` with O(log T) binary search per query token + delta-varint decode.
 pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String, f32)> {
-    use std::io::{BufRead, BufReader};
-    let Ok(file) = fs::File::open(inv_path) else {
+    use crate::graph::read_varint;
+    let Ok(data) = fs::read(inv_path) else {
         return Vec::new();
     };
     let q_toks: Vec<String> = split_ident_tokens(query)
@@ -1027,78 +1110,108 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
     if q_toks.is_empty() {
         return Vec::new();
     }
-    let q_set: HashSet<&str> = q_toks.iter().map(String::as_str).collect();
-    let max_q = q_set.iter().copied().max().unwrap_or("");
+    if data.len() < 30 || !data.starts_with(b"ZINV2\0") {
+        return Vec::new();
+    }
+    let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+    let n_files = u32_at(6) as usize;
+    let avgdl = f32::from_le_bytes(data[10..14].try_into().unwrap()).max(1.0);
+    let n_terms = u32_at(14) as usize;
+    let files_off = u32_at(18) as usize;
+    let tdir_off = u32_at(22) as usize;
+    let terms_off = u32_at(26) as usize;
+    let post_off = data
+        .len()
+        .min(terms_off + (0..n_terms).last().map(|_| 0).unwrap_or(0));
+    let _ = post_off;
+    if n_files == 0 || n_terms == 0 {
+        return Vec::new();
+    }
 
-    let mut reader = BufReader::with_capacity(65536, file);
-    let mut line = String::with_capacity(256);
-    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim_end() != "ZINV1" {
-        return Vec::new();
+    // Parse file lengths table (only store dl; resolve path strings only for top-k hits!)
+    let mut f_dl: Vec<f32> = Vec::with_capacity(n_files);
+    let mut f_pos: Vec<(usize, usize)> = Vec::with_capacity(n_files);
+    let mut cur = files_off;
+    for _ in 0..n_files {
+        if cur + 6 > data.len() { break; }
+        let dl = u32_at(cur) as f32;
+        let plen = u16::from_le_bytes(data[cur + 4..cur + 6].try_into().unwrap()) as usize;
+        cur += 6;
+        f_dl.push(dl);
+        f_pos.push((cur, plen));
+        cur += plen;
     }
-    line.clear();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return Vec::new();
-    }
-    let mut hp = line.split_whitespace();
-    let n_files: usize = hp.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let avgdl: f32 = hp.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0).max(1.0);
-    if n_files == 0 {
-        return Vec::new();
+    // Derive exact postings base from end of last term entry
+    let last_t_off = terms_off + u32_at(tdir_off + (n_terms - 1) * 4) as usize;
+    let last_tlen = data[last_t_off] as usize;
+    let postings_base = last_t_off + 1 + last_tlen + 12;
+
+    let mut q_counts: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+    for t in &q_toks {
+        *q_counts.entry(t.as_str()).or_insert(0.0) += 1.0;
     }
 
-    let mut files: Vec<(String, f32)> = Vec::with_capacity(n_files);
     let mut scores = vec![0.0f32; n_files];
     let k1 = 1.2f32;
     let b = 0.75f32;
     let n_f = n_files as f32;
 
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
-        let ln = line.trim_end_matches(&['\n', '\r'][..]);
-        if let Some(rest) = ln.strip_prefix("F\t") {
-            if let Some((path, dl_s)) = rest.rsplit_once('\t') {
-                let dl: f32 = dl_s.parse().unwrap_or(1.0);
-                files.push((path.to_string(), dl));
-            }
-        } else if let Some(rest) = ln.strip_prefix("T\t") {
-            let Some((term, plist)) = rest.split_once('\t') else { continue };
-            if term > max_q {
-                break;
-            }
-            if !q_set.contains(term) {
-                continue;
-            }
-            let q_mult = q_toks.iter().filter(|t| t.as_str() == term).count() as f32;
-            let entries: Vec<(usize, f32)> = plist
-                .split(',')
-                .filter_map(|pair| {
-                    let (fid_s, tf_s) = pair.split_once(':')?;
-                    Some((fid_s.parse::<usize>().ok()?, tf_s.parse::<f32>().ok()?))
-                })
-                .collect();
-            let df = entries.len() as f32;
-            let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln();
-            for (fid, tf) in entries {
-                if let Some((_, dl)) = files.get(fid) {
-                    scores[fid] += q_mult * idf * (tf * (k1 + 1.0))
-                        / (tf + k1 * (1.0 - b + b * (*dl) / avgdl));
+    for (qt, q_mult) in q_counts {
+        let qtb = qt.as_bytes();
+        // O(log T) binary search over sorted term directory
+        let mut lo = 0usize;
+        let mut hi = n_terms;
+        let mut found: Option<(u32, u32, u32)> = None;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let toff = terms_off + u32_at(tdir_off + mid * 4) as usize;
+            let tlen = data[toff] as usize;
+            let tb = &data[toff + 1..toff + 1 + tlen];
+            match tb.cmp(qtb) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let meta = toff + 1 + tlen;
+                    found = Some((u32_at(meta), u32_at(meta + 4), u32_at(meta + 8)));
+                    break;
                 }
+            }
+        }
+        let Some((df_u, p_rel, p_len)) = found else { continue };
+        let df = df_u as f32;
+        let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln();
+        let start = postings_base + p_rel as usize;
+        let end = (start + p_len as usize).min(data.len());
+        let mut pos = start;
+        let mut prev_fid = 0u32;
+        let mut first = true;
+        while pos < end {
+            let Some(delta) = read_varint(&data, &mut pos) else { break };
+            let Some(tf_u) = read_varint(&data, &mut pos) else { break };
+            let fid = if first { first = false; delta } else { prev_fid + delta };
+            prev_fid = fid;
+            let fi = fid as usize;
+            if fi < f_dl.len() {
+                let tf = tf_u as f32;
+                scores[fi] += q_mult * idf * (tf * (k1 + 1.0))
+                    / (tf + k1 * (1.0 - b + b * f_dl[fi] / avgdl));
             }
         }
     }
 
-    let mut ranked: Vec<(String, f32)> = files
+    let mut ranked: Vec<(usize, f32)> = scores
         .into_iter()
         .enumerate()
-        .filter_map(|(i, (p, _))| {
-            let s = scores[i];
-            if s > 0.0 { Some((p, s)) } else { None }
-        })
+        .filter(|&(_, s)| s > 0.0)
         .collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     ranked.truncate(limit);
     ranked
+        .into_iter()
+        .filter_map(|(i, s)| {
+            let (po, pl) = *f_pos.get(i)?;
+            let p = std::str::from_utf8(data.get(po..po + pl)?).ok()?;
+            Some((p.to_string(), s))
+        })
+        .collect()
 }

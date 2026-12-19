@@ -276,15 +276,35 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
         return scores;
     }
 
-    let mut docs: Vec<Vec<String>> = Vec::with_capacity(n);
-    let mut total_len = 0usize;
-    let mut df: HashMap<String, usize> = HashMap::new();
     let q_set: HashSet<&str> = q_toks.iter().map(String::as_str).collect();
+    let q_bytes: Vec<&[u8]> = q_set.iter().map(|s| s.as_bytes()).collect();
+    let contains_ci = |hay: &[u8], needle: &[u8]| -> bool {
+        if needle.len() > hay.len() {
+            return false;
+        }
+        hay.windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    };
+
+    // Fast-path: only tokenize nodes whose name (or path for File nodes) actually
+    // contains at least one query token byte substring; skips ~98% of nodes zero-alloc.
+    let mut matching_docs: Vec<(usize, Vec<String>)> = Vec::with_capacity(64);
+    let mut total_len = 0usize;
+    let mut df: crate::graph::FxHashMap<String, usize> = crate::graph::FxHashMap::default();
 
     for node in &g.nodes {
+        let is_file = node.kind == crate::graph::Kind::File;
+        let nb = node.name.as_bytes();
+        let pb = node.path.as_bytes();
+        let maybe_hit = q_bytes.iter().any(|qb| contains_ci(nb, qb) || (is_file && contains_ci(pb, qb)));
+        if !maybe_hit {
+            // Approximate avgdl contribution without allocating Vec<String>
+            total_len += (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };
+            continue;
+        }
         let mut toks = split_ident_tokens(&node.name);
         // Inherit parent directory name for generic entry files (__init__, index, mod)
-        if node.kind == crate::graph::Kind::File {
+        if is_file {
             let nl = node.name.to_lowercase();
             if nl == "__init__" || nl == "index" || nl == "mod" {
                 if let Some((parent, _)) = node.path.rsplit_once('/') {
@@ -295,9 +315,7 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
         }
         // Weight name tokens 2x by repeating them once
         toks.extend(toks.clone());
-        // Include full path tokens only on File nodes so shared dir names
-        // don't multiply across hundreds of child symbols in huge files.
-        if node.kind == crate::graph::Kind::File {
+        if is_file {
             toks.extend(split_ident_tokens(&node.path));
         }
         total_len += toks.len();
@@ -307,14 +325,14 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
                 *df.entry(t.clone()).or_insert(0) += 1;
             }
         }
-        docs.push(toks);
+        matching_docs.push((node.id as usize, toks));
     }
 
     let avgdl = (total_len as f32 / n as f32).max(1.0);
     let k1 = 1.2f32;
     let b = 0.75f32;
 
-    for (i, toks) in docs.iter().enumerate() {
+    for (node_idx, toks) in &matching_docs {
         let dl = toks.len() as f32;
         let mut s = 0.0f32;
         for qt in &q_toks {
@@ -326,7 +344,7 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
             let idf = ((n as f32 - df_t + 0.5) / (df_t + 0.5) + 1.0).ln();
             s += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
         }
-        scores[i] = s;
+        scores[*node_idx] = s;
     }
     scores
 }

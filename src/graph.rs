@@ -425,8 +425,16 @@ impl Graph {
         fs::write(inv_path, out)
     }
 
-    /// O(log T) BM25 lookup over `{idx}.ninv` returning dense seed weights for `FastLocGraph`.
     pub fn query_node_inv(inv_path: &Path, goal: &str, n_nodes: usize) -> Option<Vec<f32>> {
+        Self::query_node_inv_w(inv_path, goal, n_nodes, None)
+    }
+
+    pub fn query_node_inv_w(
+        inv_path: &Path,
+        goal: &str,
+        n_nodes: usize,
+        extra: Option<&FxHashMap<String, f32>>,
+    ) -> Option<Vec<f32>> {
         let data = fs::read(inv_path).ok()?;
         if data.len() < 30 || !data.starts_with(b"NINV1\0") {
             return None;
@@ -463,6 +471,11 @@ impl Graph {
                 if !crate::dsl::is_q_stop(low.as_str()) {
                     *q_counts.entry(low).or_insert(0.0) += 1.25;
                 }
+            }
+        }
+        if let Some(ex) = extra {
+            for (k, &w) in ex {
+                *q_counts.entry(k.clone()).or_insert(0.0) += w;
             }
         }
         let mut scores = vec![0.0f32; n];

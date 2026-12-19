@@ -1239,8 +1239,16 @@ fn gather_inv_paths(root: &Path, dir: &Path, out: &mut Vec<(std::path::PathBuf, 
     }
 }
 
-/// Query binary `ZINV2` with O(log T) binary search per query token + delta-varint decode.
 pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String, f32)> {
+    query_inv_bm25_w(inv_path, query, limit, None)
+}
+
+pub fn query_inv_bm25_w(
+    inv_path: &Path,
+    query: &str,
+    limit: usize,
+    extra: Option<&crate::graph::FxHashMap<String, f32>>,
+) -> Vec<(String, f32)> {
     use crate::graph::read_varint;
     let Ok(data) = fs::read(inv_path) else {
         return Vec::new();
@@ -1288,9 +1296,14 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
     let last_tlen = data[last_t_off] as usize;
     let postings_base = last_t_off + 1 + last_tlen + 12;
 
-    let mut q_counts: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+    let mut q_counts: crate::graph::FxHashMap<String, f32> = crate::graph::FxHashMap::default();
     for t in &q_toks {
-        *q_counts.entry(t.as_str()).or_insert(0.0) += 1.0;
+        *q_counts.entry(t.clone()).or_insert(0.0) += 1.0;
+    }
+    if let Some(ex) = extra {
+        for (k, &w) in ex {
+            *q_counts.entry(k.clone()).or_insert(0.0) += w;
+        }
     }
 
     let mut scores = vec![0.0f32; n_files];

@@ -386,6 +386,11 @@ pub fn cmd_log(input_path: Option<&str>, max_lines: usize) -> Result<String, Str
             continue;
         }
         if ext_skipped > 0 {
+            if rep > 0 {
+                out.push_str(&format!("  [x{}]\n", rep + 1));
+                rep = 0;
+                prev = None;
+            }
             if emitted < max_lines {
                 out.push_str(&format!("...[+{ext_skipped} ext]\n"));
                 emitted += 1;

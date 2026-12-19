@@ -651,14 +651,49 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-/// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG.
+/// Extract lowercase literal filename/path hints from a goal/issue text.
+fn literal_hints(goal: &str) -> Vec<String> {
+    let mut hints = Vec::new();
+    for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
+        let tok = raw.trim_matches(|c: char| c == '.' || c == '#');
+        if tok.len() < 4 {
+            continue;
+        }
+        let low = tok.to_lowercase();
+        if low.contains('/') || low.ends_with(".py") || low.ends_with(".rs")
+            || low.ends_with(".ts") || low.ends_with(".tsx") || low.ends_with(".js")
+            || low.ends_with(".jsx") || low.ends_with(".go") || low.ends_with(".java")
+            || low.contains('_')
+        {
+            hints.push(low);
+        } else if tok.chars().all(|c| c.is_ascii_alphanumeric()) && tok.len() >= 5 {
+            hints.push(low);
+        }
+    }
+    hints.sort();
+    hints.dedup();
+    hints
+}
+
+/// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG + RRF(BM25F).
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Result<String, String> {
     let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
+    let body_ranked = if inv_path.is_file() {
+        crate::intel::query_inv_bm25(&inv_path, goal, 60)
+    } else {
+        Vec::new()
+    };
     let seeds = bm25_scores(&g, goal);
-    if seeds.iter().all(|&x| x <= 0.0) {
+    let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
+    if !has_graph_seeds && body_ranked.is_empty() {
         return Ok("0hit\n".to_string());
     }
-    let ranks = g.pagerank_seeded(16, 0.85, Some(&seeds));
+    let ranks = if has_graph_seeds {
+        g.pagerank_seeded(16, 0.85, Some(&seeds))
+    } else {
+        vec![0.0f32; g.nodes.len()]
+    };
     let mut file_b_scores: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     let mut file_ppr: BTreeMap<String, f32> = BTreeMap::new();
     let mut file_syms: BTreeMap<String, Vec<(u32, char, String)>> = BTreeMap::new();
@@ -682,8 +717,7 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
                 .push((node.line, node.kind.as_char(), node.name.clone()));
         }
     }
-    // Bounded per-file BM25 aggregation: max hit + damped top-2 extras so huge
-    // files with many weak matches can't bury small focused files.
+    // Bounded per-file BM25 aggregation: max hit + damped top-2 extras.
     let mut file_bm25: BTreeMap<String, f32> = BTreeMap::new();
     for (path, mut bs) in file_b_scores {
         bs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
@@ -696,11 +730,10 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
         }
         file_bm25.insert(path, agg);
     }
-    // Hybrid fusion: BM25 lexical precision first; PPR boosts matching files
-    // and keeps structural neighbors reachable below lexical hits.
+    // Graph+symbol ranking (legacy hybrid score)
     let max_b = file_bm25.values().copied().fold(0.0f32, f32::max).max(1e-6);
     let max_p = file_ppr.values().copied().fold(0.0f32, f32::max).max(1e-6);
-    let mut ranked: Vec<(String, f32)> = file_ppr
+    let mut graph_ranked: Vec<(String, f32)> = file_ppr
         .into_iter()
         .map(|(path, p)| {
             let b = *file_bm25.get(&path).unwrap_or(&0.0);
@@ -712,7 +745,45 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
             (path, score)
         })
         .collect();
-    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    graph_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Reciprocal Rank Fusion (Cormack et al., 2009) when `{idx}.inv` is available
+    let ranked: Vec<(String, f32)> = if !body_ranked.is_empty() {
+        const RRF_K: f32 = 40.0;
+        let mut fused: BTreeMap<String, f32> = BTreeMap::new();
+        for (i, (path, s)) in graph_ranked.iter().take(60).enumerate() {
+            if *s > 0.0 {
+                *fused.entry(path.clone()).or_insert(0.0) += 1.0 / (RRF_K + (i as f32) + 1.0);
+            }
+        }
+        for (i, (path, _)) in body_ranked.iter().enumerate() {
+            if !Graph::is_noise_path(path) {
+                *fused.entry(path.clone()).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
+            }
+        }
+        // Mild literal path/stem boost (BugLocator-style) for files explicitly named in goal
+        let hints = literal_hints(goal);
+        if !hints.is_empty() {
+            for (path, score) in fused.iter_mut() {
+                let low = path.to_lowercase();
+                let fname = low.rsplit('/').next().unwrap_or(low.as_str());
+                let stem = fname.split('.').next().unwrap_or(fname);
+                let exact = hints.iter().any(|h| {
+                    (h.contains('/') && low.ends_with(h.as_str()))
+                        || (h.contains('.') && fname == h.as_str())
+                        || (stem.len() >= 5 && stem != "__init__" && stem != "index" && stem == h.as_str())
+                });
+                if exact {
+                    *score += 0.012;
+                }
+            }
+        }
+        let mut v: Vec<(String, f32)> = fused.into_iter().collect();
+        v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        v
+    } else {
+        graph_ranked
+    };
     let Some(&(_, top_score)) = ranked.first() else {
         return Ok("0hit\n".to_string());
     };

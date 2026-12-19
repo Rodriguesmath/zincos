@@ -25,8 +25,9 @@ fn main() -> ExitCode {
             let (root, out_path) = parse_build_args(&args[1..]);
             let t0 = Instant::now();
             let mt_path = PathBuf::from(format!("{}.mtimes", out_path.display()));
+            let inv_path = PathBuf::from(format!("{}.inv", out_path.display()));
             let cur_manifest = intel::compute_manifest(&root);
-            if out_path.is_file() && mt_path.is_file() {
+            if out_path.is_file() && mt_path.is_file() && inv_path.is_file() {
                 if let Ok(prev) = fs::read_to_string(&mt_path) {
                     if prev == cur_manifest {
                         if let Ok(g) = Graph::load(&out_path) {
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
                 eprintln!("E:save:{e}");
                 return ExitCode::FAILURE;
             }
+            let _ = intel::build_inv_index(&root, &inv_path);
             let _ = fs::write(&mt_path, cur_manifest);
             let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             println!(

@@ -862,3 +862,179 @@ fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
         }
     }
 }
+
+/// Build a compact inverted body/docstring/string index (`{idx}.inv`) for non-noise code files.
+/// Zero external deps; caps per-file read to 32 KB and drops ultra-high-DF terms.
+pub fn build_inv_index(root: &Path, inv_path: &Path) -> io::Result<()> {
+    use std::collections::HashMap;
+    let mut files: Vec<(String, usize)> = Vec::new();
+    let mut postings: HashMap<String, Vec<(u32, u16)>> = HashMap::new();
+    collect_inv_files(root, root, &mut files, &mut postings);
+    let n = files.len();
+    let total_dl: usize = files.iter().map(|(_, dl)| *dl).sum();
+    let avgdl = if n > 0 { total_dl as f32 / n as f32 } else { 1.0 };
+    let max_df = if n >= 20 { (n as f32 * 0.60) as usize } else { n + 1 };
+
+    let mut out = String::with_capacity(n * 32 + postings.len() * 24);
+    out.push_str(&format!("ZINV1\n{n} {avgdl:.2}\n"));
+    for (rel, dl) in &files {
+        out.push_str(&format!("F\t{rel}\t{dl}\n"));
+    }
+    let mut terms: Vec<String> = postings.keys().cloned().collect();
+    terms.sort();
+    for term in terms {
+        let Some(ps) = postings.get(&term) else { continue };
+        if ps.len() > max_df || ps.is_empty() {
+            continue;
+        }
+        out.push_str("T\t");
+        out.push_str(&term);
+        out.push('\t');
+        for (i, (fid, tf)) in ps.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("{fid}:{tf}"));
+        }
+        out.push('\n');
+    }
+    if let Some(parent) = inv_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(inv_path, out)
+}
+
+fn collect_inv_files(
+    root: &Path,
+    dir: &Path,
+    files: &mut Vec<(String, usize)>,
+    postings: &mut std::collections::HashMap<String, Vec<(u32, u16)>>,
+) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        if p.is_dir() {
+            if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
+                continue;
+            }
+            collect_inv_files(root, &p, files, postings);
+            continue;
+        }
+        let Some(lang) = detect_lang_pub(&p) else { continue };
+        if matches!(lang, Lang::Md) {
+            continue;
+        }
+        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        if Graph::is_noise_path(&rel) {
+            continue;
+        }
+        let Ok(mut f) = fs::File::open(&p) else { continue };
+        let mut buf = vec![0u8; 32768];
+        let Ok(nread) = f.read(&mut buf) else { continue };
+        buf.truncate(nread);
+        let text = String::from_utf8_lossy(&buf);
+
+        let mut tf_map: std::collections::HashMap<String, u16> = std::collections::HashMap::new();
+        let mut dl = 0usize;
+        for t in split_ident_tokens(&text) {
+            if t.len() < 2 || t.len() > 48 || crate::dsl::is_q_stop(t.as_str()) {
+                continue;
+            }
+            dl += 1;
+            let c = tf_map.entry(t).or_insert(0);
+            *c = c.saturating_add(1);
+        }
+        // Include path tokens once with small boost
+        for t in split_ident_tokens(&rel) {
+            if t.len() < 2 || t.len() > 48 || crate::dsl::is_q_stop(t.as_str()) {
+                continue;
+            }
+            dl += 1;
+            let c = tf_map.entry(t).or_insert(0);
+            *c = c.saturating_add(2);
+        }
+        if dl == 0 {
+            continue;
+        }
+        let fid = files.len() as u32;
+        files.push((rel, dl));
+        for (term, tf) in tf_map {
+            postings.entry(term).or_default().push((fid, tf));
+        }
+    }
+}
+
+/// Query `{idx}.inv` with BM25 (k1=1.2, b=0.75) scanning only matching posting lines.
+pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String, f32)> {
+    let Ok(raw) = fs::read_to_string(inv_path) else {
+        return Vec::new();
+    };
+    let q_toks: Vec<String> = split_ident_tokens(query)
+        .into_iter()
+        .filter(|t| t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()))
+        .collect();
+    if q_toks.is_empty() {
+        return Vec::new();
+    }
+    let q_set: HashSet<&str> = q_toks.iter().map(String::as_str).collect();
+    let mut lines = raw.lines();
+    if lines.next() != Some("ZINV1") {
+        return Vec::new();
+    }
+    let Some(hdr) = lines.next() else { return Vec::new() };
+    let mut hp = hdr.split_whitespace();
+    let n_files: usize = hp.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let avgdl: f32 = hp.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0).max(1.0);
+    if n_files == 0 {
+        return Vec::new();
+    }
+
+    let mut files: Vec<(String, f32)> = Vec::with_capacity(n_files);
+    let mut scores = vec![0.0f32; n_files];
+    let k1 = 1.2f32;
+    let b = 0.75f32;
+    let n_f = n_files as f32;
+
+    for ln in lines {
+        if let Some(rest) = ln.strip_prefix("F\t") {
+            if let Some((path, dl_s)) = rest.rsplit_once('\t') {
+                let dl: f32 = dl_s.parse().unwrap_or(1.0);
+                files.push((path.to_string(), dl));
+            }
+        } else if let Some(rest) = ln.strip_prefix("T\t") {
+            let Some((term, plist)) = rest.split_once('\t') else { continue };
+            if !q_set.contains(term) {
+                continue;
+            }
+            let q_mult = q_toks.iter().filter(|t| t.as_str() == term).count() as f32;
+            let entries: Vec<(usize, f32)> = plist
+                .split(',')
+                .filter_map(|pair| {
+                    let (fid_s, tf_s) = pair.split_once(':')?;
+                    Some((fid_s.parse::<usize>().ok()?, tf_s.parse::<f32>().ok()?))
+                })
+                .collect();
+            let df = entries.len() as f32;
+            let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln();
+            for (fid, tf) in entries {
+                if let Some((_, dl)) = files.get(fid) {
+                    scores[fid] += q_mult * idf * (tf * (k1 + 1.0))
+                        / (tf + k1 * (1.0 - b + b * (*dl) / avgdl));
+                }
+            }
+        }
+    }
+
+    let mut ranked: Vec<(String, f32)> = files
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (p, _))| {
+            let s = scores[i];
+            if s > 0.0 { Some((p, s)) } else { None }
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    ranked.truncate(limit);
+    ranked
+}

@@ -293,27 +293,47 @@ impl Graph {
         None
     }
 
-    pub fn is_noise_node(&self, id: u32) -> bool {
-        let n = &self.nodes[id as usize];
-        if n.kind == Kind::Heading {
-            return true;
-        }
-        let p = n.path.as_str();
+    pub fn is_noise_path(p: &str) -> bool {
         let low = p.to_lowercase();
+        let has_dir = |d: &str| {
+            let mid = format!("/{d}/");
+            let pre = format!("{d}/");
+            low.contains(&mid) || low.starts_with(&pre)
+        };
         low.ends_with(".md")
             || low.contains("changelog")
             || low.contains(".stories.")
             || low.contains(".test.")
             || low.contains(".spec.")
-            || low.contains("/tests/")
-            || low.starts_with("tests/")
-            || low.contains("/testing/")
-            || low.starts_with("testing/")
             || low.contains("/test_")
             || low.starts_with("test_")
             || low.contains("/mock_")
             || low.starts_with("mock_")
-            || low.contains("/mocks/")
+            || has_dir("tests")
+            || has_dir("testing")
+            || has_dir("test")
+            || has_dir("testutils")
+            || has_dir("mocks")
+            || has_dir("extern")
+            || has_dir("vendor")
+            || has_dir("_vendor")
+            || has_dir("vendored")
+            || has_dir("third_party")
+            || has_dir("3rdparty")
+            || has_dir("examples")
+            || has_dir("example")
+            || has_dir("doc")
+            || has_dir("docs")
+            || has_dir("benchmarks")
+            || has_dir("benchmark")
+    }
+
+    pub fn is_noise_node(&self, id: u32) -> bool {
+        let n = &self.nodes[id as usize];
+        if n.kind == Kind::Heading {
+            return true;
+        }
+        Self::is_noise_path(&n.path)
     }
 
     pub fn top_hubs(&self, limit: usize, kind_filter: Option<Kind>) -> Vec<u32> {

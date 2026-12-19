@@ -246,21 +246,29 @@ pub fn split_ident_tokens(s: &str) -> Vec<String> {
     out
 }
 
+pub fn is_q_stop(t: &str) -> bool {
+    matches!(
+        t,
+        "the" | "and" | "for" | "with" | "that" | "this" | "from" | "are" | "was" | "were"
+        | "have" | "has" | "had" | "not" | "but" | "can" | "will" | "would" | "should" | "could"
+        | "when" | "where" | "what" | "which" | "who" | "how" | "why" | "into" | "also" | "more"
+        | "some" | "such" | "only" | "then" | "than" | "them" | "they" | "their" | "there"
+        | "been" | "being" | "does" | "did" | "done" | "use" | "using" | "used" | "like" | "just"
+        | "all" | "any" | "one" | "two" | "out" | "about" | "after" | "before" | "here" | "make"
+        | "makes" | "made" | "file" | "files" | "line" | "lines" | "code" | "error" | "issue"
+        | "bug" | "test" | "tests" | "run" | "running" | "following" | "example"
+        | "def" | "class" | "self" | "return" | "import" | "none" | "true" | "false"
+        | "const" | "let" | "var" | "function" | "pub" | "fn" | "struct" | "impl"
+        | "else" | "elif" | "try" | "except" | "raise" | "pass" | "while" | "yield"
+        | "async" | "await"
+    )
+}
+
 /// Lightweight BM25 (k1=1.2, b=0.75) over identifier-split (name + path) tokens.
 pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
-    const Q_STOP: &[&str] = &[
-        "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has",
-        "had", "not", "but", "can", "will", "would", "should", "could", "when", "where", "what",
-        "which", "who", "how", "why", "into", "also", "more", "some", "such", "only", "then",
-        "than", "them", "they", "their", "there", "been", "being", "does", "did", "done", "use",
-        "using", "used", "like", "just", "all", "any", "one", "two", "out", "about", "after",
-        "before", "here", "make", "makes", "made", "file", "files", "line", "lines", "code",
-        "error", "issue", "bug", "test", "tests", "run", "running", "following", "example",
-    ];
-    let q_stop: HashSet<&str> = Q_STOP.iter().copied().collect();
     let q_toks: Vec<String> = split_ident_tokens(query)
         .into_iter()
-        .filter(|t| t.len() >= 2 && !q_stop.contains(t.as_str()))
+        .filter(|t| t.len() >= 2 && !is_q_stop(t.as_str()))
         .collect();
     let n = g.nodes.len();
     let mut scores = vec![0.0f32; n];
@@ -275,6 +283,16 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
 
     for node in &g.nodes {
         let mut toks = split_ident_tokens(&node.name);
+        // Inherit parent directory name for generic entry files (__init__, index, mod)
+        if node.kind == crate::graph::Kind::File {
+            let nl = node.name.to_lowercase();
+            if nl == "__init__" || nl == "index" || nl == "mod" {
+                if let Some((parent, _)) = node.path.rsplit_once('/') {
+                    let dir_name = parent.rsplit('/').next().unwrap_or(parent);
+                    toks.extend(split_ident_tokens(dir_name));
+                }
+            }
+        }
         // Weight name tokens 2x by repeating them once
         toks.extend(toks.clone());
         // Include full path tokens only on File nodes so shared dir names

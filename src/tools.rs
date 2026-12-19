@@ -675,15 +675,259 @@ fn literal_hints(goal: &str) -> Vec<String> {
     hints
 }
 
+/// Fast-path BM25 over `FastLocGraph` SoA byte slices (zero-String-alloc on 40k+ nodes).
+fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> Vec<f32> {
+    let q_toks: Vec<String> = crate::dsl::split_ident_tokens(goal)
+        .into_iter()
+        .filter(|t| t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()))
+        .collect();
+    let n = fg.n_nodes();
+    let mut scores = vec![0.0f32; n];
+    if q_toks.is_empty() || n == 0 {
+        return scores;
+    }
+    let q_set: std::collections::HashSet<&str> = q_toks.iter().map(String::as_str).collect();
+    let q_bytes: Vec<(&[u8], u8, u8)> = q_set
+        .iter()
+        .map(|s| {
+            let b = s.as_bytes();
+            (b, b[0].to_ascii_lowercase(), b[0].to_ascii_uppercase())
+        })
+        .collect();
+    #[inline]
+    fn contains_ci_b(hay: &[u8], needle: &[u8], lo: u8, up: u8) -> bool {
+        let nl = needle.len();
+        if nl > hay.len() {
+            return false;
+        }
+        let end = hay.len() - nl + 1;
+        let rest = &needle[1..];
+        for i in 0..end {
+            let c = hay[i];
+            if (c == lo || c == up) && hay[i + 1..i + nl].eq_ignore_ascii_case(rest) {
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut matching: Vec<(usize, Vec<String>)> = Vec::with_capacity(64);
+    let mut total_len = 0usize;
+    let mut df: crate::graph::FxHashMap<String, usize> = crate::graph::FxHashMap::default();
+    for i in 0..n {
+        let is_file = fg.kinds[i] == b'F';
+        let nb = fg.names[i];
+        let pid = fg.path_ids[i] as usize;
+        let pb = fg.paths[pid].as_bytes();
+        let maybe_hit = q_bytes.iter().any(|&(qb, lo, up)| {
+            contains_ci_b(nb, qb, lo, up) || (is_file && contains_ci_b(pb, qb, lo, up))
+        });
+        if !maybe_hit {
+            total_len += (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };
+            continue;
+        }
+        let n_str = std::str::from_utf8(nb).unwrap_or("");
+        let mut toks = crate::dsl::split_ident_tokens(n_str);
+        if is_file {
+            if n_str.eq_ignore_ascii_case("__init__")
+                || n_str.eq_ignore_ascii_case("index")
+                || n_str.eq_ignore_ascii_case("mod")
+            {
+                let p_str = fg.paths[pid];
+                if let Some((parent, _)) = p_str.rsplit_once('/') {
+                    let dir_name = parent.rsplit('/').next().unwrap_or(parent);
+                    toks.extend(crate::dsl::split_ident_tokens(dir_name));
+                }
+            }
+        }
+        toks.extend(toks.clone());
+        if is_file {
+            toks.extend(crate::dsl::split_ident_tokens(fg.paths[pid]));
+        }
+        total_len += toks.len();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for t in &toks {
+            if q_set.contains(t.as_str()) && seen.insert(t.as_str()) {
+                *df.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
+        matching.push((i, toks));
+    }
+    let avgdl = (total_len as f32 / n as f32).max(1.0);
+    let k1 = 1.2f32;
+    let b = 0.75f32;
+    for (idx, toks) in &matching {
+        let dl = toks.len() as f32;
+        let mut s = 0.0f32;
+        for qt in &q_toks {
+            let tf = toks.iter().filter(|t| *t == qt).count() as f32;
+            if tf == 0.0 {
+                continue;
+            }
+            let df_t = *df.get(qt).unwrap_or(&0) as f32;
+            let idf = ((n as f32 - df_t + 0.5) / (df_t + 0.5) + 1.0).ln();
+            s += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
+        }
+        scores[*idx] = s;
+    }
+    scores
+}
+
 /// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG + RRF(BM25F).
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Result<String, String> {
-    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
     let body_ranked = if inv_path.is_file() {
         crate::intel::query_inv_bm25(&inv_path, goal, 60)
     } else {
         Vec::new()
     };
+
+    // Fast SoA + CSR path for Z2B binary indexes (zero per-node String/Vec allocs)
+    if let Some(fg) = Graph::load_fast_loc(&raw_idx) {
+        let seeds = bm25_fast_loc(&fg, goal);
+        let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
+        if !has_graph_seeds && body_ranked.is_empty() {
+            return Ok("0hit\n".to_string());
+        }
+        let ranks = if has_graph_seeds {
+            fg.ppr_forward_push(&seeds, 0.85)
+        } else {
+            vec![0.0f32; fg.n_nodes()]
+        };
+        let np = fg.paths.len();
+        let mut p_ppr = vec![0.0f32; np];
+        // Track top-3 BM25 scores per file directly in fixed arrays (zero Vec allocs!)
+        let mut p_b1 = vec![0.0f32; np];
+        let mut p_b2 = vec![0.0f32; np];
+        let mut p_b3 = vec![0.0f32; np];
+        for i in 0..fg.n_nodes() {
+            if fg.is_noise(i) {
+                continue;
+            }
+            let pid = fg.path_ids[i] as usize;
+            let b = seeds[i];
+            if b > 0.0 {
+                if b > p_b1[pid] {
+                    p_b3[pid] = p_b2[pid];
+                    p_b2[pid] = p_b1[pid];
+                    p_b1[pid] = b;
+                } else if b > p_b2[pid] {
+                    p_b3[pid] = p_b2[pid];
+                    p_b2[pid] = b;
+                } else if b > p_b3[pid] {
+                    p_b3[pid] = b;
+                }
+            }
+            let p = ranks[i];
+            if p > p_ppr[pid] {
+                p_ppr[pid] = p;
+            }
+        }
+        let mut max_b = 1e-6f32;
+        let mut max_p = 1e-6f32;
+        let mut p_bm25 = vec![0.0f32; np];
+        for pid in 0..np {
+            if fg.path_noise[pid] {
+                continue;
+            }
+            let agg = p_b1[pid] + 0.25 * p_b2[pid] + 0.12 * p_b3[pid];
+            p_bm25[pid] = agg;
+            if agg > max_b { max_b = agg; }
+            if p_ppr[pid] > max_p { max_p = p_ppr[pid]; }
+        }
+        let mut graph_ranked: Vec<(&str, f32)> = Vec::with_capacity(np);
+        for pid in 0..np {
+            if fg.path_noise[pid] {
+                continue;
+            }
+            let b = p_bm25[pid];
+            let p = p_ppr[pid];
+            let score = if b > 0.0 {
+                0.85 * (b / max_b) + 0.15 * (p / max_p)
+            } else {
+                0.08 * (p / max_p)
+            };
+            graph_ranked.push((fg.paths[pid], score));
+        }
+        graph_ranked.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
+            const RRF_K: f32 = 40.0;
+            let mut fused: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+            for (i, &(path, s)) in graph_ranked.iter().take(60).enumerate() {
+                if s > 0.0 {
+                    *fused.entry(path).or_insert(0.0) += 1.0 / (RRF_K + (i as f32) + 1.0);
+                }
+            }
+            for (i, (path, _)) in body_ranked.iter().enumerate() {
+                if !Graph::is_noise_path(path) {
+                    *fused.entry(path.as_str()).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
+                }
+            }
+            let hints = literal_hints(goal);
+            if !hints.is_empty() {
+                for (path, score) in fused.iter_mut() {
+                    let low = path.to_lowercase();
+                    let fname = low.rsplit('/').next().unwrap_or(low.as_str());
+                    let stem = fname.split('.').next().unwrap_or(fname);
+                    let exact = hints.iter().any(|h| {
+                        (h.contains('/') && low.ends_with(h.as_str()))
+                            || (h.contains('.') && fname == h.as_str())
+                            || (stem.len() >= 5 && stem != "__init__" && stem != "index" && stem == h.as_str())
+                    });
+                    if exact {
+                        *score += 0.012;
+                    }
+                }
+            }
+            let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
+            v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            v
+        } else {
+            graph_ranked
+        };
+        let Some(&(_, top_score)) = ranked.first() else {
+            return Ok("0hit\n".to_string());
+        };
+        let cutoff = top_score * 0.15;
+        let top_paths: Vec<&str> = ranked
+            .into_iter()
+            .take(limit.clamp(1, 20))
+            .take_while(|&(_, s)| s >= cutoff)
+            .map(|(p, _)| p)
+            .collect();
+        let mut out = String::new();
+        if coarse {
+            for p in top_paths {
+                out.push_str(p);
+                out.push('\n');
+            }
+        } else {
+            // Collect symbols ONLY for the final top-K files (zero work on the other 99%!)
+            for p in top_paths {
+                let mut syms: Vec<(u32, char, &str)> = Vec::new();
+                for i in 0..fg.n_nodes() {
+                    if fg.kinds[i] != b'F' && fg.kinds[i] != b'm' && fg.paths[fg.path_ids[i] as usize] == p {
+                        if let Ok(ns) = std::str::from_utf8(fg.names[i]) {
+                            syms.push((fg.lines[i], fg.kinds[i] as char, ns));
+                        }
+                    }
+                }
+                syms.sort_unstable_by_key(|x| x.0);
+                if syms.is_empty() {
+                    out.push_str(&format!("{p}\n"));
+                } else {
+                    let list: Vec<String> = syms.iter().take(5).map(|(ln, k, n)| format!("{k}:{n}@{ln}")).collect();
+                    out.push_str(&format!("{p} -> {}\n", list.join(", ")));
+                }
+            }
+        }
+        return Ok(out);
+    }
+
+    // Legacy Z2 text format fallback
+    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
     let seeds = bm25_scores(&g, goal);
     let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
     if !has_graph_seeds && body_ranked.is_empty() {

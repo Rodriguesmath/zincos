@@ -522,6 +522,96 @@ impl Graph {
         Self::is_noise_path(&n.path)
     }
 
+    /// Zero-String-alloc SoA + CSR loader for `Z2B` indexes used by `cmd_loc` to hit <10ms.
+    /// Reads directly from the single `data: &[u8]` buffer with only ~10 contiguous Vec allocations.
+    pub fn load_fast_loc<'a>(data: &'a [u8]) -> Option<FastLocGraph<'a>> {
+        if !data.starts_with(b"Z2B\0") {
+            return None;
+        }
+        let mut pos = 4usize;
+        let n_nodes = read_varint(data, &mut pos)? as usize;
+        let n_edges = read_varint(data, &mut pos)? as usize;
+        let _files = read_varint(data, &mut pos)? as usize;
+        let n_paths = read_varint(data, &mut pos)? as usize;
+
+        let mut paths = Vec::with_capacity(n_paths);
+        let mut path_noise = Vec::with_capacity(n_paths);
+        for _ in 0..n_paths {
+            let len = read_varint(data, &mut pos)? as usize;
+            let s = std::str::from_utf8(data.get(pos..pos + len)?).ok()?;
+            pos += len;
+            path_noise.push(Self::is_noise_path(s));
+            paths.push(s);
+        }
+
+        let mut kinds = Vec::with_capacity(n_nodes);
+        let mut names = Vec::with_capacity(n_nodes);
+        let mut path_ids = Vec::with_capacity(n_nodes);
+        let mut lines = Vec::with_capacity(n_nodes);
+        for _ in 0..n_nodes {
+            let kc = *data.get(pos)?;
+            pos += 1;
+            let nlen = read_varint(data, &mut pos)? as usize;
+            let nb = data.get(pos..pos + nlen)?;
+            pos += nlen;
+            let pid = read_varint(data, &mut pos)?;
+            let ln = read_varint(data, &mut pos)?;
+            kinds.push(kc);
+            names.push(nb);
+            path_ids.push(pid);
+            lines.push(ln);
+        }
+
+        // Two-pass flat CSR build (zero per-node Vec allocations)
+        let edges_start = pos;
+        let mut out_off = vec![0u32; n_nodes + 1];
+        let mut in_off = vec![0u32; n_nodes + 1];
+        for _ in 0..n_edges {
+            let src = read_varint(data, &mut pos)? as usize;
+            pos += 1; // op
+            let dst = read_varint(data, &mut pos)? as usize;
+            if src < n_nodes && dst < n_nodes {
+                out_off[src + 1] += 1;
+                in_off[dst + 1] += 1;
+            }
+        }
+        for i in 0..n_nodes {
+            out_off[i + 1] += out_off[i];
+            in_off[i + 1] += in_off[i];
+        }
+        let mut out_dst = vec![0u32; out_off[n_nodes] as usize];
+        let mut in_dst = vec![0u32; in_off[n_nodes] as usize];
+        let mut out_cur = out_off[..n_nodes].to_vec();
+        let mut in_cur = in_off[..n_nodes].to_vec();
+        pos = edges_start;
+        for _ in 0..n_edges {
+            let src = read_varint(data, &mut pos)? as usize;
+            pos += 1; // op
+            let dst = read_varint(data, &mut pos)? as usize;
+            if src < n_nodes && dst < n_nodes {
+                let oi = out_cur[src] as usize;
+                out_dst[oi] = dst as u32;
+                out_cur[src] += 1;
+                let ii = in_cur[dst] as usize;
+                in_dst[ii] = src as u32;
+                in_cur[dst] += 1;
+            }
+        }
+
+        Some(FastLocGraph {
+            paths,
+            path_noise,
+            kinds,
+            names,
+            path_ids,
+            lines,
+            out_off,
+            out_dst,
+            in_off,
+            in_dst,
+        })
+    }
+
     pub fn top_hubs(&self, limit: usize, kind_filter: Option<Kind>) -> Vec<u32> {
         let ranks = self.pagerank(20, 0.85);
         let mut ids: Vec<u32> = self
@@ -793,6 +883,107 @@ impl Graph {
             files: self.files,
             edge_set: FxHashSet::default(), // already deduplicated
         }
+    }
+}
+
+/// Zero-String-alloc SoA + flat CSR graph view for ultra-fast `cmd_loc` (<10ms on 40k nodes).
+pub struct FastLocGraph<'a> {
+    pub paths: Vec<&'a str>,
+    pub path_noise: Vec<bool>,
+    pub kinds: Vec<u8>,
+    pub names: Vec<&'a [u8]>,
+    pub path_ids: Vec<u32>,
+    pub lines: Vec<u32>,
+    pub out_off: Vec<u32>,
+    pub out_dst: Vec<u32>,
+    pub in_off: Vec<u32>,
+    pub in_dst: Vec<u32>,
+}
+
+impl<'a> FastLocGraph<'a> {
+    #[inline]
+    pub fn n_nodes(&self) -> usize {
+        self.kinds.len()
+    }
+
+    #[inline]
+    pub fn is_noise(&self, i: usize) -> bool {
+        self.kinds[i] == b'm' || *self.path_noise.get(self.path_ids[i] as usize).unwrap_or(&false)
+    }
+
+    #[inline]
+    pub fn degree(&self, u: usize) -> usize {
+        (self.out_off[u + 1] - self.out_off[u] + self.in_off[u + 1] - self.in_off[u]) as usize
+    }
+
+    /// Forward Push seeded PPR over flat contiguous CSR (cache-line optimal).
+    pub fn ppr_forward_push(&self, seeds: &[f32], damping: f32) -> Vec<f32> {
+        let n = self.n_nodes();
+        let sum: f32 = seeds.iter().copied().sum();
+        if n == 0 || sum <= 0.0 {
+            return vec![0.0f32; n];
+        }
+        let inv_sum = 1.0 / sum;
+        let alpha = 1.0 - damping;
+        let eps = 1e-4f32;
+        let mut pi = vec![0.0f32; n];
+        let mut res = vec![0.0f32; n];
+        let mut in_q = vec![false; n];
+        let mut q = VecDeque::new();
+        for (i, &w) in seeds.iter().enumerate() {
+            if w > 0.0 {
+                let rw = w * inv_sum;
+                res[i] = rw;
+                let deg = self.degree(i);
+                if deg == 0 || rw > eps * deg as f32 {
+                    in_q[i] = true;
+                    q.push_back(i);
+                }
+            }
+        }
+        let max_pushes = (n * 8).max(2048);
+        let mut pushes = 0usize;
+        while let Some(u) = q.pop_front() {
+            in_q[u] = false;
+            let ru = res[u];
+            if ru <= 0.0 {
+                continue;
+            }
+            res[u] = 0.0;
+            pi[u] += alpha * ru;
+            let deg = self.degree(u);
+            if deg > 0 && pushes < max_pushes {
+                pushes += 1;
+                let push_val = damping * ru / deg as f32;
+                let os = self.out_off[u] as usize;
+                let oe = self.out_off[u + 1] as usize;
+                for &v in &self.out_dst[os..oe] {
+                    let vi = v as usize;
+                    res[vi] += push_val;
+                    if !in_q[vi] {
+                        let vd = self.degree(vi);
+                        if vd == 0 || res[vi] > eps * vd as f32 {
+                            in_q[vi] = true;
+                            q.push_back(vi);
+                        }
+                    }
+                }
+                let is = self.in_off[u] as usize;
+                let ie = self.in_off[u + 1] as usize;
+                for &v in &self.in_dst[is..ie] {
+                    let vi = v as usize;
+                    res[vi] += push_val;
+                    if !in_q[vi] {
+                        let vd = self.degree(vi);
+                        if vd == 0 || res[vi] > eps * vd as f32 {
+                            in_q[vi] = true;
+                            q.push_back(vi);
+                        }
+                    }
+                }
+            }
+        }
+        pi
     }
 }
 

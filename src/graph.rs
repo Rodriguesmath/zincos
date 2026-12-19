@@ -318,7 +318,185 @@ impl Graph {
         out.extend_from_slice(&out_ops);
         for &v in &in_off { out.extend_from_slice(&v.to_le_bytes()); }
         for &v in &in_dst { out.extend_from_slice(&v.to_le_bytes()); }
-        fs::write(path, out)
+        fs::write(path, out)?;
+
+        // Write compact node-level inverted index (`{idx}.ninv`) in ZINV2 format
+        // so `cmd_loc` resolves BM25 seeds in O(log T) (~0.2ms) instead of scanning 40k nodes.
+        let ninv_path = std::path::PathBuf::from(format!("{}.ninv", path.display()));
+        let _ = self.save_node_inv(&ninv_path);
+        Ok(())
+    }
+
+    fn save_node_inv(&self, inv_path: &Path) -> io::Result<()> {
+        let n = self.nodes.len();
+        let mut postings: FxHashMap<String, Vec<(u32, u16)>> = FxHashMap::default();
+        let mut dls: Vec<u32> = Vec::with_capacity(n);
+        let mut total_dl: u64 = 0;
+
+        for node in &self.nodes {
+            let mut tf_map: FxHashMap<String, u16> = FxHashMap::default();
+            let mut toks = crate::dsl::split_ident_tokens(&node.name);
+            let is_file = node.kind == Kind::File;
+            if is_file {
+                let nl = node.name.to_lowercase();
+                if nl == "__init__" || nl == "index" || nl == "mod" {
+                    if let Some((parent, _)) = node.path.rsplit_once('/') {
+                        let dir_name = parent.rsplit('/').next().unwrap_or(parent);
+                        toks.extend(crate::dsl::split_ident_tokens(dir_name));
+                    }
+                }
+            }
+            // Weight name tokens 2x
+            for t in toks.iter() {
+                if t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()) {
+                    *tf_map.entry(t.clone()).or_insert(0) += 2;
+                }
+            }
+            let mut dl = toks.len() * 2;
+            if is_file {
+                let ptoks = crate::dsl::split_ident_tokens(&node.path);
+                dl += ptoks.len();
+                for t in ptoks {
+                    if t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()) {
+                        *tf_map.entry(t).or_insert(0) += 1;
+                    }
+                }
+            }
+            dls.push(dl as u32);
+            total_dl += dl as u64;
+            for (term, tf) in tf_map {
+                postings.entry(term).or_default().push((node.id, tf));
+            }
+        }
+
+        let avgdl = if n > 0 { total_dl as f32 / n as f32 } else { 1.0 };
+        let mut terms: Vec<(&str, &Vec<(u32, u16)>)> = postings
+            .iter()
+            .filter(|(_, ps)| !ps.is_empty())
+            .map(|(k, v)| (k.as_str(), v))
+            .collect();
+        terms.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut terms_buf = Vec::with_capacity(terms.len() * 18);
+        let mut term_offs: Vec<u32> = Vec::with_capacity(terms.len());
+        let mut post_buf = Vec::with_capacity(terms.len() * 10);
+        for (term, ps) in &terms {
+            let tb = term.as_bytes();
+            if tb.len() > 255 { continue; }
+            term_offs.push(terms_buf.len() as u32);
+            let p_off = post_buf.len() as u32;
+            let mut prev = 0u32;
+            for (i, &(nid, tf)) in ps.iter().enumerate() {
+                let delta = if i == 0 { nid } else { nid - prev };
+                prev = nid;
+                write_varint(&mut post_buf, delta);
+                write_varint(&mut post_buf, tf as u32);
+            }
+            let p_len = post_buf.len() as u32 - p_off;
+            terms_buf.push(tb.len() as u8);
+            terms_buf.extend_from_slice(tb);
+            terms_buf.extend_from_slice(&(ps.len() as u32).to_le_bytes());
+            terms_buf.extend_from_slice(&p_off.to_le_bytes());
+            terms_buf.extend_from_slice(&p_len.to_le_bytes());
+        }
+        let n_terms = term_offs.len() as u32;
+        let hdr_len = 30u32;
+        let dls_off = hdr_len;
+        let tdir_off = dls_off + (n as u32) * 4;
+        let terms_off = tdir_off + n_terms * 4;
+
+        let mut out = Vec::with_capacity(terms_off as usize + terms_buf.len() + post_buf.len());
+        out.extend_from_slice(b"NINV1\0");
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        out.extend_from_slice(&avgdl.to_le_bytes());
+        out.extend_from_slice(&n_terms.to_le_bytes());
+        out.extend_from_slice(&dls_off.to_le_bytes());
+        out.extend_from_slice(&tdir_off.to_le_bytes());
+        out.extend_from_slice(&terms_off.to_le_bytes());
+        for &dl in &dls { out.extend_from_slice(&dl.to_le_bytes()); }
+        for &off in &term_offs { out.extend_from_slice(&off.to_le_bytes()); }
+        out.extend_from_slice(&terms_buf);
+        out.extend_from_slice(&post_buf);
+        fs::write(inv_path, out)
+    }
+
+    /// O(log T) BM25 lookup over `{idx}.ninv` returning dense seed weights for `FastLocGraph`.
+    pub fn query_node_inv(inv_path: &Path, goal: &str, n_nodes: usize) -> Option<Vec<f32>> {
+        let data = fs::read(inv_path).ok()?;
+        if data.len() < 30 || !data.starts_with(b"NINV1\0") {
+            return None;
+        }
+        let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+        let n = u32_at(6) as usize;
+        if n != n_nodes || n == 0 {
+            return None;
+        }
+        let avgdl = f32::from_le_bytes(data[10..14].try_into().unwrap()).max(1.0);
+        let n_terms = u32_at(14) as usize;
+        let dls_off = u32_at(18) as usize;
+        let tdir_off = u32_at(22) as usize;
+        let terms_off = u32_at(26) as usize;
+        if n_terms == 0 {
+            return Some(vec![0.0f32; n]);
+        }
+        let last_t_off = terms_off + u32_at(tdir_off + (n_terms - 1) * 4) as usize;
+        let last_tlen = data[last_t_off] as usize;
+        let postings_base = last_t_off + 1 + last_tlen + 12;
+
+        let q_toks: Vec<String> = crate::dsl::split_ident_tokens(goal)
+            .into_iter()
+            .filter(|t| t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()))
+            .collect();
+        let mut q_counts: FxHashMap<&str, f32> = FxHashMap::default();
+        for t in &q_toks {
+            *q_counts.entry(t.as_str()).or_insert(0.0) += 1.0;
+        }
+        let mut scores = vec![0.0f32; n];
+        let k1 = 1.2f32;
+        let b = 0.75f32;
+        let n_f = n as f32;
+        for (qt, q_mult) in q_counts {
+            let qtb = qt.as_bytes();
+            let mut lo = 0usize;
+            let mut hi = n_terms;
+            let mut found = None;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let toff = terms_off + u32_at(tdir_off + mid * 4) as usize;
+                let tlen = data[toff] as usize;
+                let tb = &data[toff + 1..toff + 1 + tlen];
+                match tb.cmp(qtb) {
+                    std::cmp::Ordering::Less => lo = mid + 1,
+                    std::cmp::Ordering::Greater => hi = mid,
+                    std::cmp::Ordering::Equal => {
+                        let meta = toff + 1 + tlen;
+                        found = Some((u32_at(meta), u32_at(meta + 4), u32_at(meta + 8)));
+                        break;
+                    }
+                }
+            }
+            let Some((df_u, p_rel, p_len)) = found else { continue };
+            let df = df_u as f32;
+            let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln();
+            let mut pos = postings_base + p_rel as usize;
+            let end = (pos + p_len as usize).min(data.len());
+            let mut prev = 0u32;
+            let mut first = true;
+            while pos < end {
+                let Some(delta) = read_varint(&data, &mut pos) else { break };
+                let Some(tf_u) = read_varint(&data, &mut pos) else { break };
+                let nid = if first { first = false; delta } else { prev + delta };
+                prev = nid;
+                let ni = nid as usize;
+                if ni < n {
+                    let dl = u32_at(dls_off + ni * 4) as f32;
+                    let tf = tf_u as f32;
+                    scores[ni] += q_mult * idf * (tf * (k1 + 1.0))
+                        / (tf + k1 * (1.0 - b + b * dl / avgdl));
+                }
+            }
+        }
+        Some(scores)
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {

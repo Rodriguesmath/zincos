@@ -783,9 +783,11 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
         Vec::new()
     };
 
-    // Fast SoA + CSR path for Z2B binary indexes (zero per-node String/Vec allocs)
+    // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
     if let Some(fg) = Graph::load_fast_loc(&raw_idx) {
-        let seeds = bm25_fast_loc(&fg, goal);
+        let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
+        let seeds = Graph::query_node_inv(&ninv_path, goal, fg.n_nodes())
+            .unwrap_or_else(|| bm25_fast_loc(&fg, goal));
         let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
         if !has_graph_seeds && body_ranked.is_empty() {
             return Ok("0hit\n".to_string());

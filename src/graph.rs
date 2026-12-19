@@ -307,6 +307,8 @@ impl Graph {
             || low.contains(".spec.")
             || low.contains("/tests/")
             || low.starts_with("tests/")
+            || low.contains("/testing/")
+            || low.starts_with("testing/")
             || low.contains("/test_")
             || low.starts_with("test_")
             || low.contains("/mock_")

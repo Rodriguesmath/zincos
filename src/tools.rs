@@ -659,16 +659,21 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
         return Ok("0hit\n".to_string());
     }
     let ranks = g.pagerank_seeded(16, 0.85, Some(&seeds));
-    let mut file_scores: BTreeMap<String, f32> = BTreeMap::new();
+    let mut file_b_scores: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut file_ppr: BTreeMap<String, f32> = BTreeMap::new();
     let mut file_syms: BTreeMap<String, Vec<(u32, char, String)>> = BTreeMap::new();
     for node in &g.nodes {
         if g.is_noise_node(node.id) {
             continue;
         }
-        let s = ranks[node.id as usize];
-        let e = file_scores.entry(node.path.clone()).or_insert(0.0);
-        if s > *e {
-            *e = s;
+        let b = seeds[node.id as usize];
+        if b > 0.0 {
+            file_b_scores.entry(node.path.clone()).or_default().push(b);
+        }
+        let p = ranks[node.id as usize];
+        let ep = file_ppr.entry(node.path.clone()).or_insert(0.0);
+        if p > *ep {
+            *ep = p;
         }
         if !coarse && node.kind != Kind::File {
             file_syms
@@ -677,7 +682,36 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
                 .push((node.line, node.kind.as_char(), node.name.clone()));
         }
     }
-    let mut ranked: Vec<(String, f32)> = file_scores.into_iter().collect();
+    // Bounded per-file BM25 aggregation: max hit + damped top-2 extras so huge
+    // files with many weak matches can't bury small focused files.
+    let mut file_bm25: BTreeMap<String, f32> = BTreeMap::new();
+    for (path, mut bs) in file_b_scores {
+        bs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        let mut agg = bs[0];
+        if let Some(&b2) = bs.get(1) {
+            agg += 0.25 * b2;
+        }
+        if let Some(&b3) = bs.get(2) {
+            agg += 0.12 * b3;
+        }
+        file_bm25.insert(path, agg);
+    }
+    // Hybrid fusion: BM25 lexical precision first; PPR boosts matching files
+    // and keeps structural neighbors reachable below lexical hits.
+    let max_b = file_bm25.values().copied().fold(0.0f32, f32::max).max(1e-6);
+    let max_p = file_ppr.values().copied().fold(0.0f32, f32::max).max(1e-6);
+    let mut ranked: Vec<(String, f32)> = file_ppr
+        .into_iter()
+        .map(|(path, p)| {
+            let b = *file_bm25.get(&path).unwrap_or(&0.0);
+            let score = if b > 0.0 {
+                0.85 * (b / max_b) + 0.15 * (p / max_p)
+            } else {
+                0.08 * (p / max_p)
+            };
+            (path, score)
+        })
+        .collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let Some(&(_, top_score)) = ranked.first() else {
         return Ok("0hit\n".to_string());

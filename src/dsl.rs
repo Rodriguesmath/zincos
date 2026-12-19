@@ -248,9 +248,19 @@ pub fn split_ident_tokens(s: &str) -> Vec<String> {
 
 /// Lightweight BM25 (k1=1.2, b=0.75) over identifier-split (name + path) tokens.
 pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
+    const Q_STOP: &[&str] = &[
+        "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has",
+        "had", "not", "but", "can", "will", "would", "should", "could", "when", "where", "what",
+        "which", "who", "how", "why", "into", "also", "more", "some", "such", "only", "then",
+        "than", "them", "they", "their", "there", "been", "being", "does", "did", "done", "use",
+        "using", "used", "like", "just", "all", "any", "one", "two", "out", "about", "after",
+        "before", "here", "make", "makes", "made", "file", "files", "line", "lines", "code",
+        "error", "issue", "bug", "test", "tests", "run", "running", "following", "example",
+    ];
+    let q_stop: HashSet<&str> = Q_STOP.iter().copied().collect();
     let q_toks: Vec<String> = split_ident_tokens(query)
         .into_iter()
-        .filter(|t| t.len() >= 2)
+        .filter(|t| t.len() >= 2 && !q_stop.contains(t.as_str()))
         .collect();
     let n = g.nodes.len();
     let mut scores = vec![0.0f32; n];
@@ -267,7 +277,11 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
         let mut toks = split_ident_tokens(&node.name);
         // Weight name tokens 2x by repeating them once
         toks.extend(toks.clone());
-        toks.extend(split_ident_tokens(&node.path));
+        // Include full path tokens only on File nodes so shared dir names
+        // don't multiply across hundreds of child symbols in huge files.
+        if node.kind == crate::graph::Kind::File {
+            toks.extend(split_ident_tokens(&node.path));
+        }
         total_len += toks.len();
         let mut seen: HashSet<&str> = HashSet::new();
         for t in &toks {

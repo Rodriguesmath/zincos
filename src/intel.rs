@@ -918,8 +918,62 @@ fn for_each_body_token(bytes: &[u8], mut f: impl FnMut(&str)) {
     }
 }
 
-/// Single-pass parallel `ZINV2` inverted index builder from already-loaded file contents.
-/// Avoids a second `read_dir` + `open` + `read` pass over every repository file.
+fn classify_field_weight(line: &[u8], in_doc: &mut bool, prev_sig: &mut bool) -> u16 {
+    let mut i = 0usize;
+    while i < line.len() && (line[i] == b' ' || line[i] == b'\t') {
+        i += 1;
+    }
+    let t = &line[i..];
+    if t.is_empty() {
+        return 2;
+    }
+    if *in_doc {
+        if t.windows(3).any(|w| w == b"\"\"\"" || w == b"'''") || t.windows(2).any(|w| w == b"*/") {
+            *in_doc = false;
+        }
+        return 4;
+    }
+    let is_sig = t.starts_with(b"def ")
+        || t.starts_with(b"async def ")
+        || t.starts_with(b"fn ")
+        || t.starts_with(b"pub fn ")
+        || t.starts_with(b"func ")
+        || t.starts_with(b"class ")
+        || t.starts_with(b"struct ")
+        || t.starts_with(b"pub struct ")
+        || t.starts_with(b"impl ")
+        || t.starts_with(b"interface ")
+        || t.starts_with(b"export ")
+        || t.starts_with(b"public ")
+        || t.starts_with(b"private ")
+        || t.starts_with(b"import ")
+        || t.starts_with(b"from ");
+    if is_sig {
+        *prev_sig = true;
+        return 6;
+    }
+    let is_doc_start = (*prev_sig && (t.starts_with(b"\"\"\"") || t.starts_with(b"'''")))
+        || t.starts_with(b"///")
+        || t.starts_with(b"//")
+        || t.starts_with(b"/*");
+    *prev_sig = false;
+    if is_doc_start {
+        let triples = t.windows(3).filter(|w| *w == b"\"\"\"" || *w == b"'''").count();
+        if (t.starts_with(b"\"\"\"") || t.starts_with(b"'''")) && triples < 2 {
+            *in_doc = true;
+        } else if t.starts_with(b"/*") && !t.windows(2).any(|w| w == b"*/") {
+            *in_doc = true;
+        }
+        return 4;
+    }
+    if t.windows(5).any(|w| w == b"raise" || w == b"throw" || w == b"panic")
+        || t.windows(6).any(|w| w == b"Errorf" || w == b"unwrap")
+    {
+        return 5;
+    }
+    2
+}
+
 pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<()> {
     use crate::graph::{write_varint, FxHashMap};
     let n = docs.len();
@@ -934,36 +988,52 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
         for chunk in docs.chunks(chunk_size) {
             handles.push(scope.spawn(move || {
                 let mut local = Vec::with_capacity(chunk.len());
-                let mut tf_map: FxHashMap<String, u16> = FxHashMap::default();
+                let mut tf_map: FxHashMap<String, (u16, u8)> = FxHashMap::default();
                 for &(rel, content) in chunk {
                     let bytes = content.as_bytes();
                     let slice = &bytes[..bytes.len().min(131072)];
                     tf_map.clear();
                     let mut dl = 0usize;
-                    for_each_body_token(slice, |t| {
-                        if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
-                            return;
-                        }
-                        dl += 1;
-                        if let Some(c) = tf_map.get_mut(t) {
-                            *c = c.saturating_add(1);
-                        } else {
-                            tf_map.insert(t.to_string(), 1);
-                        }
-                    });
+                    let mut in_doc = false;
+                    let mut prev_sig = false;
+                    for line in slice.split(|&b| b == b'\n') {
+                        let w = classify_field_weight(line, &mut in_doc, &mut prev_sig);
+                        let is_body = w == 2;
+                        for_each_body_token(line, |t| {
+                            if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
+                                return;
+                            }
+                            dl += w as usize;
+                            if let Some((acc, body_cnt)) = tf_map.get_mut(t) {
+                                if is_body {
+                                    if *body_cnt < 12 {
+                                        *body_cnt += 1;
+                                        *acc = acc.saturating_add(w);
+                                    }
+                                } else {
+                                    *acc = acc.saturating_add(w);
+                                }
+                            } else {
+                                tf_map.insert(t.to_string(), (w, if is_body { 1 } else { 0 }));
+                            }
+                        });
+                    }
                     for_each_body_token(rel.as_bytes(), |t| {
                         if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
                             return;
                         }
-                        dl += 1;
-                        if let Some(c) = tf_map.get_mut(t) {
-                            *c = c.saturating_add(2);
+                        dl += 6;
+                        if let Some((acc, _)) = tf_map.get_mut(t) {
+                            *acc = acc.saturating_add(6);
                         } else {
-                            tf_map.insert(t.to_string(), 2);
+                            tf_map.insert(t.to_string(), (6, 0));
                         }
                     });
                     if dl > 0 {
-                        let pairs: Vec<(String, u16)> = tf_map.drain().collect();
+                        let pairs: Vec<(String, u16)> = tf_map
+                            .drain()
+                            .map(|(k, (acc, _))| (k, acc.min(255)))
+                            .collect();
                         local.push((rel, dl, pairs));
                     }
                 }

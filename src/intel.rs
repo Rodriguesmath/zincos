@@ -937,7 +937,7 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
                 let mut tf_map: FxHashMap<String, u16> = FxHashMap::default();
                 for &(rel, content) in chunk {
                     let bytes = content.as_bytes();
-                    let slice = &bytes[..bytes.len().min(32768)];
+                    let slice = &bytes[..bytes.len().min(131072)];
                     tf_map.clear();
                     let mut dl = 0usize;
                     for_each_body_token(slice, |t| {
@@ -1294,9 +1294,11 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
     }
 
     let mut scores = vec![0.0f32; n_files];
+    let mut hits = vec![0u16; n_files];
     let k1 = 1.2f32;
     let b = 0.75f32;
     let n_f = n_files as f32;
+    let total_q_uniq = q_counts.len().max(1) as f32;
 
     for (qt, q_mult) in q_counts {
         let qtb = qt.as_bytes();
@@ -1337,14 +1339,23 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
                 let tf = tf_u as f32;
                 scores[fi] += q_mult * idf * (tf * (k1 + 1.0))
                     / (tf + k1 * (1.0 - b + b * f_dl[fi] / avgdl));
+                hits[fi] = hits[fi].saturating_add(1);
             }
         }
     }
 
+    // Apply Lucene-style coordination factor so multi-term matches outrank single repeated terms
     let mut ranked: Vec<(usize, f32)> = scores
         .into_iter()
         .enumerate()
-        .filter(|&(_, s)| s > 0.0)
+        .filter_map(|(i, s)| {
+            if s > 0.0 {
+                let coord = 0.65 + 0.35 * (hits[i] as f32 / total_q_uniq);
+                Some((i, s * coord))
+            } else {
+                None
+            }
+        })
         .collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     ranked.truncate(limit);

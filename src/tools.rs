@@ -855,31 +855,36 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
         graph_ranked.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
-            const RRF_K: f32 = 40.0;
+            const RRF_K: f32 = 25.0;
             let mut fused: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
             for (i, &(path, s)) in graph_ranked.iter().take(60).enumerate() {
                 if s > 0.0 {
-                    *fused.entry(path).or_insert(0.0) += 1.0 / (RRF_K + (i as f32) + 1.0);
+                    *fused.entry(path).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
                 }
             }
             for (i, (path, _)) in body_ranked.iter().enumerate() {
                 if !Graph::is_noise_path(path) {
-                    *fused.entry(path.as_str()).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
+                    *fused.entry(path.as_str()).or_insert(0.0) += 0.95 / (RRF_K + (i as f32) + 1.0);
                 }
             }
             let hints = literal_hints(goal);
             if !hints.is_empty() {
                 for (path, score) in fused.iter_mut() {
                     let low = path.to_lowercase();
-                    let fname = low.rsplit('/').next().unwrap_or(low.as_str());
+                    let (parent, fname) = low.rsplit_once('/').unwrap_or(("", low.as_str()));
                     let stem = fname.split('.').next().unwrap_or(fname);
+                    let eff_stem = if stem == "__init__" || stem == "index" || stem == "mod" {
+                        parent.rsplit('/').next().unwrap_or(parent)
+                    } else {
+                        stem
+                    };
                     let exact = hints.iter().any(|h| {
                         (h.contains('/') && low.ends_with(h.as_str()))
                             || (h.contains('.') && fname == h.as_str())
-                            || (stem.len() >= 5 && stem != "__init__" && stem != "index" && stem == h.as_str())
+                            || (eff_stem.len() >= 5 && eff_stem == h.as_str())
                     });
                     if exact {
-                        *score += 0.012;
+                        *score += 0.015;
                     }
                 }
             }

@@ -807,6 +807,14 @@ impl Graph {
                     || seg.eq_ignore_ascii_case("docs")
                     || seg.eq_ignore_ascii_case("benchmarks")
                     || seg.eq_ignore_ascii_case("benchmark")
+                    || seg.eq_ignore_ascii_case("galleries")
+                    || seg.eq_ignore_ascii_case("gallery")
+                    || seg.eq_ignore_ascii_case("demos")
+                    || seg.eq_ignore_ascii_case("demo")
+                    || seg.eq_ignore_ascii_case("notebooks")
+                    || seg.eq_ignore_ascii_case("tutorials")
+                    || seg.eq_ignore_ascii_case("tutorial")
+                    || seg.eq_ignore_ascii_case("fixtures")
                 {
                     return true;
                 }

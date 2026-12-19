@@ -1041,6 +1041,57 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
             }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
             v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            // Stage-3 soft 1-hop CSR boost (HOP_W=0.05) for candidates in Rank 6..25 that:
+            // (1) already have positive lexical signal (bm25 > 0) and
+            // (2) are directly connected (1 undirected hop) to a Top-3 file.
+            const HOP_W: f32 = 0.05;
+            if v.len() > 5 {
+                let mut pid_of: crate::graph::FxHashMap<&str, usize> = crate::graph::FxHashMap::default();
+                for (pid, &p) in fg.paths.iter().enumerate() {
+                    pid_of.insert(p, pid);
+                }
+                let mut top3_pid = vec![false; np];
+                for &(p, _) in v.iter().take(3) {
+                    if let Some(&pid) = pid_of.get(p) {
+                        top3_pid[pid] = true;
+                    }
+                }
+                let mut nbr_of_top3 = vec![false; np];
+                for u in 0..fg.n_nodes() {
+                    let up = fg.path_ids[u] as usize;
+                    if !top3_pid[up] { continue; }
+                    let os = fg.out_off[u] as usize;
+                    let oe = fg.out_off[u + 1] as usize;
+                    for &dst in &fg.out_dst[os..oe] {
+                        let dp = fg.path_ids[dst as usize] as usize;
+                        if !top3_pid[dp] { nbr_of_top3[dp] = true; }
+                    }
+                    let is = fg.in_off[u] as usize;
+                    let ie = fg.in_off[u + 1] as usize;
+                    for &src in &fg.in_dst[is..ie] {
+                        let sp = fg.path_ids[src as usize] as usize;
+                        if !top3_pid[sp] { nbr_of_top3[sp] = true; }
+                    }
+                }
+                let top3_ref = v[0].1;
+                let mut inv_has: crate::graph::FxHashMap<&str, bool> = crate::graph::FxHashMap::default();
+                for (p, s) in &body_ranked {
+                    if *s > 0.0 { inv_has.insert(p.as_str(), true); }
+                }
+                let mut changed = false;
+                for (p, sc) in v.iter_mut().skip(5).take(20) {
+                    if let Some(&pid) = pid_of.get(*p) {
+                        let has_lex = p_bm25[pid] > 0.0 || *inv_has.get(*p).unwrap_or(&false);
+                        if has_lex && nbr_of_top3[pid] {
+                            *sc += HOP_W * top3_ref;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                }
+            }
             v
         } else {
             graph_ranked

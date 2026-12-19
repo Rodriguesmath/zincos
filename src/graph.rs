@@ -220,7 +220,9 @@ impl Graph {
                 fs::create_dir_all(parent)?;
             }
         }
-        // Z2B binary format: path dictionary + varint-encoded nodes & edges (no text parsing).
+        // Z2C binary format: pre-computed flat CSR + SoA + noise bitset (0 varint decode on load).
+        let n_nodes = self.nodes.len();
+        let n_edges = self.edges.len();
         let mut path_dict: FxHashMap<&str, u32> = FxHashMap::default();
         let mut paths: Vec<&str> = Vec::new();
         for n in &self.nodes {
@@ -230,37 +232,175 @@ impl Graph {
                 paths.push(n.path.as_str());
             }
         }
+        let n_paths = paths.len();
+        let noise_bytes_len = (n_paths + 7) / 8;
+        let mut noise_bits = vec![0u8; noise_bytes_len];
+        for (i, p) in paths.iter().enumerate() {
+            if Self::is_noise_path(p) {
+                noise_bits[i / 8] |= 1u8 << (i & 7);
+            }
+        }
 
-        let mut out = Vec::with_capacity(self.nodes.len() * 14 + self.edges.len() * 6 + paths.len() * 32 + 32);
-        out.extend_from_slice(b"Z2B\0");
-        write_varint(&mut out, self.nodes.len() as u32);
-        write_varint(&mut out, self.edges.len() as u32);
-        write_varint(&mut out, self.files as u32);
-        write_varint(&mut out, paths.len() as u32);
+        // Pre-compute flat CSR arrays (out + in)
+        let mut out_off = vec![0u32; n_nodes + 1];
+        let mut in_off = vec![0u32; n_nodes + 1];
+        for e in &self.edges {
+            if (e.src as usize) < n_nodes && (e.dst as usize) < n_nodes {
+                out_off[e.src as usize + 1] += 1;
+                in_off[e.dst as usize + 1] += 1;
+            }
+        }
+        for i in 0..n_nodes {
+            out_off[i + 1] += out_off[i];
+            in_off[i + 1] += in_off[i];
+        }
+        let mut out_dst = vec![0u32; n_edges];
+        let mut out_ops = vec![0u8; n_edges];
+        let mut in_dst = vec![0u32; n_edges];
+        let mut out_cur = out_off[..n_nodes].to_vec();
+        let mut in_cur = in_off[..n_nodes].to_vec();
+        for e in &self.edges {
+            let s = e.src as usize;
+            let d = e.dst as usize;
+            if s < n_nodes && d < n_nodes {
+                let oi = out_cur[s] as usize;
+                out_dst[oi] = e.dst;
+                out_ops[oi] = e.op.as_char() as u8;
+                out_cur[s] += 1;
+                let ii = in_cur[d] as usize;
+                in_dst[ii] = e.src;
+                in_cur[d] += 1;
+            }
+        }
+
+        let mut name_bytes = Vec::with_capacity(n_nodes * 10);
+        let mut name_offs = Vec::with_capacity(n_nodes + 1);
+        name_offs.push(0u32);
+        let mut kinds = Vec::with_capacity(n_nodes);
+        let mut path_ids = Vec::with_capacity(n_nodes);
+        let mut lines = Vec::with_capacity(n_nodes);
+        for n in &self.nodes {
+            kinds.push(n.kind.as_char() as u8);
+            path_ids.push(*path_dict.get(n.path.as_str()).unwrap_or(&0));
+            lines.push(n.line);
+            name_bytes.extend_from_slice(n.name.as_bytes());
+            name_offs.push(name_bytes.len() as u32);
+        }
+
+        let mut out = Vec::with_capacity(
+            24 + noise_bytes_len
+                + n_paths * 32
+                + n_nodes * 13
+                + name_bytes.len()
+                + (n_nodes + 1) * 8
+                + n_edges * 9,
+        );
+        out.extend_from_slice(b"Z2C\0");
+        out.extend_from_slice(&(n_nodes as u32).to_le_bytes());
+        out.extend_from_slice(&(n_edges as u32).to_le_bytes());
+        out.extend_from_slice(&(self.files as u32).to_le_bytes());
+        out.extend_from_slice(&(n_paths as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&noise_bits);
         for p in &paths {
             let pb = p.as_bytes();
-            write_varint(&mut out, pb.len() as u32);
-            out.extend_from_slice(pb);
+            let pl = pb.len().min(u16::MAX as usize);
+            out.extend_from_slice(&(pl as u16).to_le_bytes());
+            out.extend_from_slice(&pb[..pl]);
         }
-        for n in &self.nodes {
-            out.push(n.kind.as_char() as u8);
-            let nb = n.name.as_bytes();
-            write_varint(&mut out, nb.len() as u32);
-            out.extend_from_slice(nb);
-            let pid = *path_dict.get(n.path.as_str()).unwrap_or(&0);
-            write_varint(&mut out, pid);
-            write_varint(&mut out, n.line);
-        }
-        for e in &self.edges {
-            write_varint(&mut out, e.src);
-            out.push(e.op.as_char() as u8);
-            write_varint(&mut out, e.dst);
-        }
+        out.extend_from_slice(&kinds);
+        for &v in &path_ids { out.extend_from_slice(&v.to_le_bytes()); }
+        for &v in &lines { out.extend_from_slice(&v.to_le_bytes()); }
+        for &v in &name_offs { out.extend_from_slice(&v.to_le_bytes()); }
+        out.extend_from_slice(&name_bytes);
+        for &v in &out_off { out.extend_from_slice(&v.to_le_bytes()); }
+        for &v in &out_dst { out.extend_from_slice(&v.to_le_bytes()); }
+        out.extend_from_slice(&out_ops);
+        for &v in &in_off { out.extend_from_slice(&v.to_le_bytes()); }
+        for &v in &in_dst { out.extend_from_slice(&v.to_le_bytes()); }
         fs::write(path, out)
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
         let data = fs::read(path)?;
+        if data.starts_with(b"Z2C\0") {
+            let bad = || io::Error::new(io::ErrorKind::InvalidData, "corrupt Z2C index");
+            let u32_at = |o: usize| -> io::Result<u32> {
+                Ok(u32::from_le_bytes(data.get(o..o + 4).ok_or_else(bad)?.try_into().unwrap()))
+            };
+            let n_nodes = u32_at(4)? as usize;
+            let n_edges = u32_at(8)? as usize;
+            let files = u32_at(12)? as usize;
+            let n_paths = u32_at(16)? as usize;
+            let name_bytes_len = u32_at(20)? as usize;
+            let mut pos = 24usize;
+            pos += (n_paths + 7) / 8; // noise bitset
+            let mut paths = Vec::with_capacity(n_paths);
+            for _ in 0..n_paths {
+                let pl = u16::from_le_bytes(data.get(pos..pos + 2).ok_or_else(bad)?.try_into().unwrap()) as usize;
+                pos += 2;
+                let s = std::str::from_utf8(data.get(pos..pos + pl).ok_or_else(bad)?).map_err(|_| bad())?;
+                pos += pl;
+                paths.push(s.to_string());
+            }
+            let kinds_off = pos;
+            let pids_off = kinds_off + n_nodes;
+            let lines_off = pids_off + n_nodes * 4;
+            let noffs_off = lines_off + n_nodes * 4;
+            let nbytes_off = noffs_off + (n_nodes + 1) * 4;
+            let out_off_pos = nbytes_off + name_bytes_len;
+            let out_dst_pos = out_off_pos + (n_nodes + 1) * 4;
+            let out_ops_pos = out_dst_pos + n_edges * 4;
+            let in_off_pos = out_ops_pos + n_edges;
+
+            let mut nodes = Vec::with_capacity(n_nodes);
+            for i in 0..n_nodes {
+                let kind = Kind::from_char(*data.get(kinds_off + i).ok_or_else(bad)? as char).ok_or_else(bad)?;
+                let pid = u32_at(pids_off + i * 4)? as usize;
+                let line = u32_at(lines_off + i * 4)?;
+                let ns = u32_at(noffs_off + i * 4)? as usize;
+                let ne = u32_at(noffs_off + (i + 1) * 4)? as usize;
+                let name = std::str::from_utf8(data.get(nbytes_off + ns..nbytes_off + ne).ok_or_else(bad)?)
+                    .map_err(|_| bad())?
+                    .to_string();
+                let p = paths.get(pid).cloned().unwrap_or_default();
+                nodes.push(Node { id: i as u32, kind, name, path: p, line });
+            }
+            let mut edges = Vec::with_capacity(n_edges);
+            let mut out_adj = Vec::with_capacity(n_nodes);
+            let mut in_adj = Vec::with_capacity(n_nodes);
+            let mut in_deg = vec![0u32; n_nodes];
+            for i in 0..n_nodes {
+                let os = u32_at(out_off_pos + i * 4)? as usize;
+                let oe = u32_at(out_off_pos + (i + 1) * 4)? as usize;
+                let mut adj = Vec::with_capacity(oe - os);
+                for k in os..oe {
+                    let dst = u32_at(out_dst_pos + k * 4)?;
+                    let op = Op::from_char(*data.get(out_ops_pos + k).ok_or_else(bad)? as char).ok_or_else(bad)?;
+                    adj.push((op, dst));
+                    edges.push(Edge { src: i as u32, op, dst });
+                    if (dst as usize) < n_nodes { in_deg[dst as usize] += 1; }
+                }
+                out_adj.push(adj);
+            }
+            let _ = in_off_pos;
+            for i in 0..n_nodes {
+                in_adj.push(Vec::with_capacity(in_deg[i] as usize));
+            }
+            for e in &edges {
+                if (e.dst as usize) < n_nodes {
+                    in_adj[e.dst as usize].push((e.op, e.src));
+                }
+            }
+            return Ok(Graph {
+                nodes,
+                edges,
+                out_adj,
+                in_adj,
+                files,
+                edge_set: FxHashSet::default(),
+            });
+        }
         if data.starts_with(b"Z2B\0") {
             let mut pos = 4usize;
             let bad = || io::Error::new(io::ErrorKind::InvalidData, "corrupt Z2B index");
@@ -522,9 +662,77 @@ impl Graph {
         Self::is_noise_path(&n.path)
     }
 
-    /// Zero-String-alloc SoA + CSR loader for `Z2B` indexes used by `cmd_loc` to hit <10ms.
-    /// Reads directly from the single `data: &[u8]` buffer with only ~10 contiguous Vec allocations.
+    /// Zero-String-alloc SoA + CSR loader for `Z2C` (pre-computed flat CSR, 0 varint decode!)
+    /// with fallback for legacy `Z2B` indexes.
     pub fn load_fast_loc<'a>(data: &'a [u8]) -> Option<FastLocGraph<'a>> {
+        if data.starts_with(b"Z2C\0") && data.len() >= 24 {
+            let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+            let n_nodes = u32_at(4) as usize;
+            let n_edges = u32_at(8) as usize;
+            let n_paths = u32_at(16) as usize;
+            let name_bytes_len = u32_at(20) as usize;
+            let mut pos = 24usize;
+            let noise_len = (n_paths + 7) / 8;
+            let noise_bits = data.get(pos..pos + noise_len)?;
+            pos += noise_len;
+            let mut path_noise = Vec::with_capacity(n_paths);
+            for i in 0..n_paths {
+                path_noise.push((noise_bits[i / 8] & (1u8 << (i & 7))) != 0);
+            }
+            let mut paths = Vec::with_capacity(n_paths);
+            for _ in 0..n_paths {
+                let pl = u16::from_le_bytes(data.get(pos..pos + 2)?.try_into().unwrap()) as usize;
+                pos += 2;
+                let s = std::str::from_utf8(data.get(pos..pos + pl)?).ok()?;
+                pos += pl;
+                paths.push(s);
+            }
+            let kinds_off = pos;
+            let pids_off = kinds_off + n_nodes;
+            let lines_off = pids_off + n_nodes * 4;
+            let noffs_off = lines_off + n_nodes * 4;
+            let nbytes_off = noffs_off + (n_nodes + 1) * 4;
+            let out_off_pos = nbytes_off + name_bytes_len;
+            let out_dst_pos = out_off_pos + (n_nodes + 1) * 4;
+            let out_ops_pos = out_dst_pos + n_edges * 4;
+            let in_off_pos = out_ops_pos + n_edges;
+            let in_dst_pos = in_off_pos + (n_nodes + 1) * 4;
+            if in_dst_pos + n_edges * 4 > data.len() {
+                return None;
+            }
+            let read_u32_vec = |off: usize, count: usize| -> Vec<u32> {
+                data[off..off + count * 4]
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+                    .collect()
+            };
+            let kinds = data[kinds_off..kinds_off + n_nodes].to_vec();
+            let path_ids = read_u32_vec(pids_off, n_nodes);
+            let lines = read_u32_vec(lines_off, n_nodes);
+            let noffs = read_u32_vec(noffs_off, n_nodes + 1);
+            let mut names = Vec::with_capacity(n_nodes);
+            for i in 0..n_nodes {
+                let ns = noffs[i] as usize;
+                let ne = noffs[i + 1] as usize;
+                names.push(&data[nbytes_off + ns..nbytes_off + ne]);
+            }
+            let out_off = read_u32_vec(out_off_pos, n_nodes + 1);
+            let out_dst = read_u32_vec(out_dst_pos, n_edges);
+            let in_off = read_u32_vec(in_off_pos, n_nodes + 1);
+            let in_dst = read_u32_vec(in_dst_pos, n_edges);
+            return Some(FastLocGraph {
+                paths,
+                path_noise,
+                kinds,
+                names,
+                path_ids,
+                lines,
+                out_off,
+                out_dst,
+                in_off,
+                in_dst,
+            });
+        }
         if !data.starts_with(b"Z2B\0") {
             return None;
         }

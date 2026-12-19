@@ -91,7 +91,7 @@ fn main() -> ExitCode {
         }
         "x" | "extract" => {
             if args.len() < 2 {
-                eprintln!("E:usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>]");
+                eprintln!("E:usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>]");
                 return ExitCode::FAILURE;
             }
             let idx = find_flag(&args[1..], "-i")
@@ -99,7 +99,46 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
             let lean = args[1..].iter().any(|a| a == "--lean" || a == "-l");
             let slice_var = find_flag(&args[1..], "--slice");
-            match tools::cmd_extract(&args[1], &idx, lean, slice_var) {
+            let hint = find_flag(&args[1..], "--hint");
+            match tools::cmd_extract(&args[1], &idx, lean, slice_var, hint) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "sig" => {
+            if args.len() < 2 {
+                eprintln!("E:usage: zincos sig <file>");
+                return ExitCode::FAILURE;
+            }
+            match tools::cmd_sig(Path::new(&args[1])) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "loc" => {
+            if args.len() < 2 {
+                eprintln!("E:usage: zincos loc \"<goal>\" [-i idx] [-n limit]");
+                return ExitCode::FAILURE;
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let limit = find_flag(&args[1..], "-n")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            match tools::cmd_loc(&args[1], &idx, limit) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS
@@ -218,12 +257,14 @@ fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 
 fn print_help() {
     println!(
-        "zincos b [dir] [-o idx]                      build (denoised PR + Zipf IDs)\n\
-         zincos q \"<dsl>\" [-i idx]                    query graph\n\
-         zincos m <file|dir> [limit] [-b tokens]      symbol skeleton / repo map\n\
-         zincos x <spec> [--lean] [--slice <var>]     extract slice / dep slice\n\
-         zincos g <pat> [dir] | d [args] | impact     grep / diff / change-impact\n\
-         zincos s [-i idx] | gain                     stats / token savings\n\
+        "zincos b [dir] [-o idx]                           build (denoised PR + Zipf IDs)\n\
+         zincos loc \"<goal>\" [-i idx] [-n limit]           file->sym->line localization\n\
+         zincos q \"<dsl>\" [-i idx]                         query graph\n\
+         zincos m <file|dir> [limit] [-b tokens]           symbol skeleton / repo map\n\
+         zincos sig <file>                                 signatures only (no bodies)\n\
+         zincos x <spec> [--lean] [--slice v] [--hint g]   extract / dep / hint slice\n\
+         zincos g <pat> [dir] | d [args] | impact          grep / diff / change-impact\n\
+         zincos s [-i idx] | gain                          stats / token savings\n\
          DSL: ?bm25[:n] *ppr[:n] ^kcore !id >id[:d] <id[:d] a~b #n @K[:n]"
     );
 }
@@ -289,16 +330,22 @@ mod tests {
         let m = tools::cmd_map(&py, 20, None).unwrap();
         assert!(m.contains("L1:C:AuthMgr") && m.contains("L4:f:verify_token"));
 
-        let ex = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), false, None).unwrap();
+        let ex = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), false, None, None).unwrap();
         assert!(ex.contains("def verify_token") && ex.contains("return False") && ex.contains("# verbose comment"));
 
-        let ex_lean = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), true, None).unwrap();
+        let ex_lean = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), true, None, None).unwrap();
         assert!(ex_lean.contains("def verify_token") && !ex_lean.contains("# verbose comment") && ex_lean.len() < ex.len());
 
-        let ex_slice = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), false, Some("x")).unwrap();
+        let ex_slice = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), false, Some("x"), None).unwrap();
         assert!(ex_slice.contains("def verify_token") && ex_slice.contains("if x:"));
 
-        // BM25 camelCase/snake_case + PPR + k-core
+        let ex_hint = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), false, None, Some("return")).unwrap();
+        assert!(ex_hint.contains("return True") && ex_hint.contains("[+"));
+
+        let sig = tools::cmd_sig(&py).unwrap();
+        assert!(sig.contains("def verify_token(x):") && !sig.contains("return False"));
+
+        // BM25 camelCase/snake_case + PPR + k-core + loc
         let g = scan::scan_dir(&tmp);
         let q_bm = dsl::eval(&g, "?auth token").unwrap();
         assert!(q_bm.contains("verify_token") || q_bm.contains("AuthMgr"));
@@ -306,6 +353,10 @@ mod tests {
         assert!(q_ppr.contains("verify_token"));
         let q_kc = dsl::eval(&g, "^5").unwrap();
         assert!(q_kc.contains(":k"));
+        let idx_loc = tmp.join("loc.idx");
+        g.save(&idx_loc).unwrap();
+        let loc_out = tools::cmd_loc("verify token", &idx_loc, 5).unwrap();
+        assert!(loc_out.contains("src/auth.py ->") && loc_out.contains("verify_token"));
 
         let gp = tools::cmd_grep("verify_token", &tmp).unwrap();
         assert!(gp.contains("src/auth.py") && gp.contains("4:def verify_token"));

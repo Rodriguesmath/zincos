@@ -1,5 +1,7 @@
-use crate::graph::{from_b36, Graph};
+use crate::dsl::{bm25_scores, split_ident_tokens};
+use crate::graph::{from_b36, Graph, Kind};
 use crate::scan::{detect_lang_pub, extract_def_pub, is_skipped_dir, Lang};
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -188,25 +190,29 @@ fn lean_line(line: &str) -> String {
     s
 }
 
-/// `zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>]` — surgical slice / dependency slice extraction.
-pub fn cmd_extract(spec: &str, idx_path: &Path, lean: bool, slice_var: Option<&str>) -> Result<String, String> {
-    // 1. Node ID lookup in index (if spec looks like bare base36 id and index exists)
+/// `zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint "<goal>"]`
+pub fn cmd_extract(
+    spec: &str,
+    idx_path: &Path,
+    lean: bool,
+    slice_var: Option<&str>,
+    hint: Option<&str>,
+) -> Result<String, String> {
     if !spec.contains('/') && !spec.contains('.') && !spec.contains(':') {
         if let (Some(id), Ok(g)) = (from_b36(spec), Graph::load(idx_path)) {
             if (id as usize) < g.nodes.len() {
                 let n = &g.nodes[id as usize];
                 let p = Path::new(&n.path);
                 if p.is_file() {
-                    return extract_from_line(p, n.line as usize, &n.name, lean, slice_var);
+                    return extract_from_line(p, n.line as usize, &n.name, lean, slice_var, hint);
                 }
             }
         }
     }
 
-    // 2. file:start-end or file:symbol
     let (file_s, sel) = spec
         .rsplit_once(':')
-        .ok_or("usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>]")?;
+        .ok_or("usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>]")?;
     let p = Path::new(file_s);
     if !p.is_file() {
         return Err(format!("not found: {file_s}"));
@@ -215,27 +221,128 @@ pub fn cmd_extract(spec: &str, idx_path: &Path, lean: bool, slice_var: Option<&s
     if let Some((a_s, b_s)) = sel.split_once('-') {
         let a = a_s.parse::<usize>().map_err(|_| "bad start line")?;
         let b = b_s.parse::<usize>().map_err(|_| "bad end line")?;
-        return extract_range(p, a, b, lean, slice_var);
+        return extract_range(p, a, b, lean, slice_var, hint);
     }
     if let Ok(line_no) = sel.parse::<usize>() {
-        return extract_from_line(p, line_no, sel, lean, slice_var);
+        return extract_from_line(p, line_no, sel, lean, slice_var, hint);
     }
 
-    // Symbol name lookup inside file
     let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
     let lang = detect_lang_pub(p);
     for (idx, line) in raw.lines().enumerate() {
         if let Some(l) = lang {
             if let Some((_k, name, _e)) = extract_def_pub(line, l) {
                 if name == sel {
-                    return extract_from_line(p, idx + 1, sel, lean, slice_var);
+                    return extract_from_line(p, idx + 1, sel, lean, slice_var, hint);
                 }
             }
         } else if line.contains(sel) {
-            return extract_from_line(p, idx + 1, sel, lean, slice_var);
+            return extract_from_line(p, idx + 1, sel, lean, slice_var, hint);
         }
     }
     Err(format!("symbol not found: {sel}"))
+}
+
+/// SWE-Pruner style goal-hint filtering + repeated-line dedup (SWE-Pruner Pro).
+fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<(usize, String)> {
+    let toks: HashSet<String> = split_ident_tokens(hint)
+        .into_iter()
+        .filter(|t| t.len() >= 2)
+        .collect();
+    if toks.is_empty() {
+        return block;
+    }
+    let mut kept = Vec::new();
+    let mut skipped = 0usize;
+    for (pos, (ln, text)) in block.into_iter().enumerate() {
+        let t = text.trim();
+        let line_toks: HashSet<String> = split_ident_tokens(t).into_iter().collect();
+        let important = pos == 0
+            || t.starts_with("return ")
+            || t.starts_with("throw ")
+            || t.starts_with("raise ")
+            || line_toks.iter().any(|x| toks.contains(x));
+        if important {
+            if skipped > 0 {
+                kept.push((0, format!("...[+{skipped}L]")));
+                skipped = 0;
+            }
+            kept.push((ln, text));
+        } else {
+            skipped += 1;
+        }
+    }
+    if skipped > 0 {
+        kept.push((0, format!("...[+{skipped}L]")));
+    }
+    kept
+}
+
+fn render_block(
+    block: &[(usize, &str)],
+    lang: Option<Lang>,
+    lean: bool,
+    slice_var: Option<&str>,
+    hint: Option<&str>,
+) -> String {
+    let mut rows: Vec<(usize, String)> = if let Some(v) = slice_var {
+        slice_lines(block, v)
+    } else {
+        block.iter().map(|&(ln, t)| (ln, t.to_string())).collect()
+    };
+    if let Some(h) = hint {
+        rows = hint_filter_lines(rows, h);
+    }
+    let mut out = String::new();
+    let mut prev_text: Option<String> = None;
+    let mut rep = 0usize;
+    for (ln, text) in rows {
+        if ln == 0 {
+            if rep > 0 {
+                out.push_str(&format!("  [x{}]\n", rep + 1));
+                rep = 0;
+            }
+            out.push_str(&format!("  {text}\n"));
+            prev_text = None;
+            continue;
+        }
+        if lean && is_low_entropy_comment(text.trim(), lang) {
+            continue;
+        }
+        let rendered = if lean { lean_line(&text) } else { text };
+        if prev_text.as_deref() == Some(rendered.as_str()) {
+            rep += 1;
+            continue;
+        }
+        if rep > 0 {
+            out.push_str(&format!("  [x{}]\n", rep + 1));
+            rep = 0;
+        }
+        prev_text = Some(rendered.clone());
+        out.push_str(&format!("{ln}|{rendered}\n"));
+    }
+    if rep > 0 {
+        out.push_str(&format!("  [x{}]\n", rep + 1));
+    }
+    out
+}
+
+fn format_tags(lean: bool, slice_var: Option<&str>, hint: Option<&str>) -> String {
+    let mut tags = Vec::new();
+    if lean {
+        tags.push("lean".to_string());
+    }
+    if let Some(v) = slice_var {
+        tags.push(format!("slice:{v}"));
+    }
+    if let Some(h) = hint {
+        tags.push(format!("hint:{h}"));
+    }
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", tags.join(","))
+    }
 }
 
 fn contains_ident(line: &str, ident: &str) -> bool {
@@ -297,7 +404,14 @@ fn slice_lines(block: &[(usize, &str)], var: &str) -> Vec<(usize, String)> {
     keep
 }
 
-fn extract_range(p: &Path, start: usize, end: usize, lean: bool, slice_var: Option<&str>) -> Result<String, String> {
+fn extract_range(
+    p: &Path,
+    start: usize,
+    end: usize,
+    lean: bool,
+    slice_var: Option<&str>,
+    hint: Option<&str>,
+) -> Result<String, String> {
     let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
     let lang = detect_lang_pub(p);
     let s = start.max(1);
@@ -310,35 +424,20 @@ fn extract_range(p: &Path, start: usize, end: usize, lean: bool, slice_var: Opti
             if ln >= s && ln <= e { Some((ln, l)) } else { None }
         })
         .collect();
-    let tag = match (lean, slice_var) {
-        (true, Some(v)) => format!(" [lean,slice:{v}]"),
-        (false, Some(v)) => format!(" [slice:{v}]"),
-        (true, None) => " [lean]".to_string(),
-        (false, None) => String::new(),
-    };
-    let mut out = format!("{}#{s}-{e}{tag}\n", p.display());
-    if let Some(v) = slice_var {
-        for (ln, text) in slice_lines(&block, v) {
-            if lean && is_low_entropy_comment(text.trim(), lang) {
-                continue;
-            }
-            let rendered = if lean { lean_line(&text) } else { text };
-            out.push_str(&format!("{ln}|{rendered}\n"));
-        }
-    } else {
-        for (ln, text) in block {
-            if lean && is_low_entropy_comment(text.trim(), lang) {
-                continue;
-            }
-            let rendered = if lean { lean_line(text) } else { text.to_string() };
-            out.push_str(&format!("{ln}|{rendered}\n"));
-        }
-    }
+    let mut out = format!("{}#{s}-{e}{}\n", p.display(), format_tags(lean, slice_var, hint));
+    out.push_str(&render_block(&block, lang, lean, slice_var, hint));
     log_gain("x", raw.len(), out.len());
     Ok(out)
 }
 
-fn extract_from_line(p: &Path, start_line: usize, label: &str, lean: bool, slice_var: Option<&str>) -> Result<String, String> {
+fn extract_from_line(
+    p: &Path,
+    start_line: usize,
+    label: &str,
+    lean: bool,
+    slice_var: Option<&str>,
+    hint: Option<&str>,
+) -> Result<String, String> {
     let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
     let lines: Vec<&str> = raw.lines().collect();
     if start_line == 0 || start_line > lines.len() {
@@ -367,7 +466,6 @@ fn extract_from_line(p: &Path, start_line: usize, label: &str, lean: bool, slice
             end_idx = i + 1;
         }
     } else {
-        // Brace-balanced block extraction (fallback: 30 lines)
         let mut depth: i32 = 0;
         let mut saw_brace = false;
         for (i, ln) in lines.iter().enumerate().skip(idx0) {
@@ -400,31 +498,120 @@ fn extract_from_line(p: &Path, start_line: usize, label: &str, lean: bool, slice
         .skip(idx0)
         .map(|(i, l)| (i + 1, *l))
         .collect();
-    let tag = match (lean, slice_var) {
-        (true, Some(v)) => format!(" [lean,slice:{v}]"),
-        (false, Some(v)) => format!(" [slice:{v}]"),
-        (true, None) => " [lean]".to_string(),
-        (false, None) => String::new(),
+    let mut out = format!(
+        "{}#{start_line}-{} ({label}){}\n",
+        p.display(),
+        end_idx,
+        format_tags(lean, slice_var, hint)
+    );
+    out.push_str(&render_block(&block, lang, lean, slice_var, hint));
+    log_gain("x", raw.len(), out.len());
+    Ok(out)
+}
+
+/// `zincos sig <file>` — Repomix-style full signatures/types without function bodies.
+pub fn cmd_sig(target: &Path) -> Result<String, String> {
+    if !target.is_file() {
+        return Err(format!("not found: {}", target.display()));
+    }
+    let raw = fs::read_to_string(target).map_err(|e| format!("read:{e}"))?;
+    let Some(lang) = detect_lang_pub(target) else {
+        return Err("unsupported file type".to_string());
     };
-    let mut out = format!("{}#{start_line}-{} ({label}){tag}\n", p.display(), end_idx);
-    if let Some(v) = slice_var {
-        for (ln, text) in slice_lines(&block, v) {
-            if lean && is_low_entropy_comment(text.trim(), lang) {
-                continue;
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out = format!("{} {}L [sig]\n", target.display(), lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some((kind, _name, _exp)) = extract_def_pub(line, lang) {
+            let mut sig = line.trim().to_string();
+            let mut j = i;
+            let needs_close = match lang {
+                Lang::Py => !sig.ends_with(':'),
+                Lang::Md => false,
+                _ => !sig.contains('{') && !sig.ends_with(';'),
+            };
+            if needs_close {
+                while j + 1 < lines.len() && j - i < 8 {
+                    j += 1;
+                    let next = lines[j].trim();
+                    if next.is_empty() {
+                        break;
+                    }
+                    sig.push(' ');
+                    sig.push_str(next);
+                    if (matches!(lang, Lang::Py) && next.ends_with(':'))
+                        || (!matches!(lang, Lang::Py) && (next.contains('{') || next.ends_with(';')))
+                    {
+                        break;
+                    }
+                }
             }
-            let rendered = if lean { lean_line(&text) } else { text };
-            out.push_str(&format!("{ln}|{rendered}\n"));
+            if !matches!(lang, Lang::Py | Lang::Md) {
+                if let Some(b) = sig.find('{') {
+                    sig.truncate(b);
+                    sig = sig.trim_end().to_string();
+                }
+            }
+            out.push_str(&format!("L{}:{}: {}\n", i + 1, kind.as_char(), sig));
+            i = j + 1;
+            continue;
         }
-    } else {
-        for (ln, text) in block {
-            if lean && is_low_entropy_comment(text.trim(), lang) {
-                continue;
-            }
-            let rendered = if lean { lean_line(text) } else { text.to_string() };
-            out.push_str(&format!("{ln}|{rendered}\n"));
+        i += 1;
+    }
+    log_gain("sig", raw.len(), out.len());
+    Ok(out)
+}
+
+/// `zincos loc "<goal>" [-i idx] [-n limit]` — Agentless + LocAgent + SubgraphRAG dynamic elbow cutoff.
+pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize) -> Result<String, String> {
+    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let seeds = bm25_scores(&g, goal);
+    if seeds.iter().all(|&x| x <= 0.0) {
+        return Ok("0hit\n".to_string());
+    }
+    let ranks = g.pagerank_seeded(16, 0.85, Some(&seeds));
+    let mut file_scores: BTreeMap<String, f32> = BTreeMap::new();
+    let mut file_syms: BTreeMap<String, Vec<(u32, char, String)>> = BTreeMap::new();
+    for node in &g.nodes {
+        if g.is_noise_node(node.id) {
+            continue;
+        }
+        let s = ranks[node.id as usize];
+        let e = file_scores.entry(node.path.clone()).or_insert(0.0);
+        if s > *e {
+            *e = s;
+        }
+        if node.kind != Kind::File {
+            file_syms
+                .entry(node.path.clone())
+                .or_default()
+                .push((node.line, node.kind.as_char(), node.name.clone()));
         }
     }
-    log_gain("x", raw.len(), out.len());
+    let mut ranked: Vec<(String, f32)> = file_scores.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let Some(&(_, top_score)) = ranked.first() else {
+        return Ok("0hit\n".to_string());
+    };
+    let cutoff = top_score * 0.15;
+    let mut out = String::new();
+    for (path, score) in ranked.into_iter().take(limit.clamp(1, 20)) {
+        if score < cutoff && !out.is_empty() {
+            break;
+        }
+        if let Some(syms) = file_syms.get_mut(&path) {
+            syms.sort_by_key(|x| x.0);
+            let list: Vec<String> = syms
+                .iter()
+                .take(5)
+                .map(|(ln, k, n)| format!("{k}:{n}@{ln}"))
+                .collect();
+            out.push_str(&format!("{path} -> {}\n", list.join(", ")));
+        } else {
+            out.push_str(&format!("{path}\n"));
+        }
+    }
     Ok(out)
 }
 

@@ -168,7 +168,7 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
     Err(format!("unknown query: {q}"))
 }
 
-fn split_ident_tokens(s: &str) -> Vec<String> {
+pub fn split_ident_tokens(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let chars: Vec<char> = s.chars().collect();
@@ -196,7 +196,7 @@ fn split_ident_tokens(s: &str) -> Vec<String> {
 }
 
 /// Lightweight BM25 (k1=1.2, b=0.75) over identifier-split (name + path) tokens.
-fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
+pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
     let q_toks: Vec<String> = split_ident_tokens(query)
         .into_iter()
         .filter(|t| t.len() >= 2)

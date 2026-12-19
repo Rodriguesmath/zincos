@@ -136,8 +136,8 @@ impl Graph {
                 fs::create_dir_all(parent)?;
             }
         }
-        let mut out = String::with_capacity(self.nodes.len() * 42 + self.edges.len() * 10 + 32);
-        out.push_str(&format!("Z1 {} {} {}\n", self.nodes.len(), self.edges.len(), self.files));
+        let mut out = String::with_capacity(self.nodes.len() * 42 + self.edges.len() * 12 + 32);
+        out.push_str(&format!("Z2 {} {} {}\n", self.nodes.len(), self.edges.len(), self.files));
         for n in &self.nodes {
             let name = n.name.replace('\t', " ").replace('\n', " ");
             let p = n.path.replace('\t', " ").replace('\n', " ");
@@ -153,7 +153,9 @@ impl Graph {
         out.push_str("---\n");
         for e in &self.edges {
             out.push_str(&to_b36(e.src));
+            out.push('\t');
             out.push(e.op.as_char());
+            out.push('\t');
             out.push_str(&to_b36(e.dst));
             out.push('\n');
         }
@@ -166,8 +168,8 @@ impl Graph {
         let header = lines
             .next()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty index"))?;
-        if !header.starts_with("Z1 ") {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad index header"));
+        if !header.starts_with("Z2 ") {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad index header (rebuild with zincos b)"));
         }
         let mut g = Graph::default();
         let mut in_edges = false;
@@ -185,14 +187,13 @@ impl Graph {
                 if let (Some(kind), Some(name), Some(p), Some(line_no)) = (k, name, p, ln) {
                     g.add_node(kind, name.to_string(), p.to_string(), line_no);
                 }
-            } else if let Some((pos, op_ch)) = line
-                .char_indices()
-                .find(|(_, c)| matches!(c, '>' | 'i' | 'e' | 'd' | 'x'))
-            {
-                let src_s = &line[..pos];
-                let dst_s = &line[pos + op_ch.len_utf8()..];
-                if let (Some(src), Some(op), Some(dst)) = (from_b36(src_s), Op::from_char(op_ch), from_b36(dst_s)) {
-                    g.add_edge(src, op, dst);
+            } else {
+                let mut parts = line.splitn(3, '\t');
+                let src = parts.next().and_then(from_b36);
+                let op = parts.next().and_then(|s| s.chars().next()).and_then(Op::from_char);
+                let dst = parts.next().and_then(from_b36);
+                if let (Some(s), Some(o), Some(d)) = (src, op, dst) {
+                    g.add_edge(s, o, d);
                 }
             }
         }

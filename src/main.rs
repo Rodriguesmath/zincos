@@ -121,13 +121,14 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
             let lean = args[1..].iter().any(|a| a == "--lean" || a == "-l");
             let want_deps = args[1..].iter().any(|a| a == "--deps");
+            let use_seen = args[1..].iter().any(|a| a == "--seen");
             let slice_var = find_flag(&args[1..], "--slice");
             let hint = find_flag(&args[1..], "--hint");
             match tools::cmd_extract(&args[1], &idx, lean, slice_var, hint) {
                 Ok(mut out) => {
                     if want_deps {
                         let file_part = args[1].rsplit_once(':').map(|(f, _)| f).unwrap_or(&args[1]);
-                        if let Some(d) = intel::deps_for_file(Path::new(file_part), &idx, 8) {
+                        if let Some(d) = intel::deps_for_file(Path::new(file_part), &idx, 8, use_seen) {
                             out.push_str(&d);
                         }
                     }
@@ -541,6 +542,26 @@ mod tests {
         g.save(&idx).unwrap();
         let loaded = Graph::load(&idx).unwrap();
         assert_eq!(loaded.nodes.len(), g.nodes.len());
+        assert_eq!(loaded.edges.len(), g.edges.len());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn z2_lossless_b36_ops() {
+        let mut g = Graph::default();
+        for i in 0..40u32 {
+            g.add_node(Kind::File, format!("f{i}"), format!("src/f{i}.py"), 1);
+        }
+        // IDs 13=d, 14=e, 18=i, 33=x collide with op chars in the old Z1 format!
+        g.add_edge(13, Op::Import, 14);
+        g.add_edge(14, Op::Call, 18);
+        g.add_edge(18, Op::Extend, 33);
+        g.add_edge(33, Op::Define, 13);
+        let idx = std::env::temp_dir().join("zincos_z2_lossless.idx");
+        g.save(&idx).unwrap();
+        let loaded = Graph::load(&idx).unwrap();
+        assert_eq!(loaded.edges.len(), g.edges.len());
+        assert_eq!(loaded.edges, g.edges);
+        let _ = fs::remove_file(&idx);
     }
 }

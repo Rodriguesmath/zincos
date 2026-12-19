@@ -76,10 +76,46 @@ fn detect_lang(path: &Path) -> Option<Lang> {
     }
 }
 
-struct FileData {
+pub struct FileData {
     file_id: u32,
+    rel: String,
     lang: Lang,
     content: String,
+}
+
+fn norm_rel_join(from_rel: &str, spec: &str) -> String {
+    let mut parts: Vec<&str> = match from_rel.rsplit_once('/') {
+        Some((dir, _)) => dir.split('/').filter(|s| !s.is_empty()).collect(),
+        None => Vec::new(),
+    };
+    for seg in spec.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &HashMap<String, u32>) -> Option<u32> {
+    let base = norm_rel_join(from_rel, spec);
+    if let Some(&id) = by_path.get(&base) {
+        return Some(id);
+    }
+    for ext in [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"] {
+        if let Some(&id) = by_path.get(&format!("{base}{ext}")) {
+            return Some(id);
+        }
+    }
+    for idx in ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/__init__.py"] {
+        if let Some(&id) = by_path.get(&format!("{base}{idx}")) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 pub fn scan_dir(root: &Path) -> Graph {
@@ -87,11 +123,12 @@ pub fn scan_dir(root: &Path) -> Graph {
     let mut files_data: Vec<FileData> = Vec::new();
     let mut sym_by_name: HashMap<String, Vec<u32>> = HashMap::new();
     let mut file_by_stem: HashMap<String, u32> = HashMap::new();
+    let mut file_by_rel: HashMap<String, u32> = HashMap::new();
     let stopwords: HashSet<&str> = STOPWORDS.iter().copied().collect();
 
-    walk(root, root, &mut g, &mut files_data, &mut sym_by_name, &mut file_by_stem);
+    walk(root, root, &mut g, &mut files_data, &mut sym_by_name, &mut file_by_stem, &mut file_by_rel);
 
-    // Pass 2: imports, extends/impl, and high-signal call/reference edges
+    // Pass 2: imports (relative first!), extends/impl, and high-signal call/reference edges
     for fd in &files_data {
         if fd.lang == Lang::Md {
             continue;
@@ -102,13 +139,22 @@ pub fn scan_dir(root: &Path) -> Graph {
             if trimmed.is_empty() || is_comment(trimmed, fd.lang) {
                 continue;
             }
-            // Imports
-            for imp in extract_imports(trimmed, fd.lang) {
-                if let Some(&target_file) = file_by_stem.get(&imp) {
-                    g.add_edge(fd.file_id, Op::Import, target_file);
-                } else if let Some(ids) = sym_by_name.get(&imp) {
-                    if ids.len() == 1 {
-                        g.add_edge(fd.file_id, Op::Import, ids[0]);
+            // Relative imports take priority over stem fallback
+            let mut matched_rel = false;
+            if let Some(rel_spec) = extract_relative_import(trimmed, fd.lang) {
+                if let Some(tid) = resolve_rel_spec(&fd.rel, &rel_spec, &file_by_rel) {
+                    g.add_edge(fd.file_id, Op::Import, tid);
+                    matched_rel = true;
+                }
+            }
+            if !matched_rel {
+                for imp in extract_imports(trimmed, fd.lang) {
+                    if let Some(&target_file) = file_by_stem.get(&imp) {
+                        g.add_edge(fd.file_id, Op::Import, target_file);
+                    } else if let Some(ids) = sym_by_name.get(&imp) {
+                        if ids.len() == 1 {
+                            g.add_edge(fd.file_id, Op::Import, ids[0]);
+                        }
                     }
                 }
             }
@@ -158,6 +204,7 @@ fn walk(
     files_data: &mut Vec<FileData>,
     sym_by_name: &mut HashMap<String, Vec<u32>>,
     file_by_stem: &mut HashMap<String, u32>,
+    file_by_rel: &mut HashMap<String, u32>,
 ) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -180,7 +227,7 @@ fn walk(
     paths.sort();
     for p in paths {
         if p.is_dir() {
-            walk(root, &p, g, files_data, sym_by_name, file_by_stem);
+            walk(root, &p, g, files_data, sym_by_name, file_by_stem, file_by_rel);
             continue;
         }
         let Some(lang) = detect_lang(&p) else { continue };
@@ -200,6 +247,7 @@ fn walk(
             .unwrap_or("")
             .to_string();
         let file_id = g.add_node(Kind::File, stem.clone(), rel.clone(), 1);
+        file_by_rel.insert(rel.clone(), file_id);
         if lang != Lang::Md && !stem.is_empty() && stem != "index" && stem != "__init__" && stem != "mod" {
             file_by_stem.entry(stem).or_insert(file_id);
         }
@@ -218,7 +266,7 @@ fn walk(
             }
         }
 
-        files_data.push(FileData { file_id, lang, content });
+        files_data.push(FileData { file_id, rel, lang, content });
     }
 }
 
@@ -363,6 +411,40 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             None
         }
     }
+}
+
+fn extract_relative_import(t: &str, lang: Lang) -> Option<String> {
+    match lang {
+        Lang::Js => {
+            if (t.starts_with("import ") || t.starts_with("export ")) && t.contains(" from ") {
+                let pos = t.rfind(['\'', '"'])?;
+                let start = t[..pos].rfind(['\'', '"'])?;
+                let spec = &t[start + 1..pos];
+                if spec.starts_with("./") || spec.starts_with("../") {
+                    return Some(spec.to_string());
+                }
+            }
+        }
+        Lang::Py => {
+            if let Some(r) = t.strip_prefix("from ") {
+                let mod_part = r.split_whitespace().next()?;
+                if mod_part.starts_with('.') {
+                    let dots = mod_part.bytes().take_while(|&b| b == b'.').count();
+                    let rest = &mod_part[dots..];
+                    let mut prefix = String::new();
+                    for _ in 1..dots {
+                        prefix.push_str("../");
+                    }
+                    if rest.is_empty() {
+                        return Some(if prefix.is_empty() { ".".to_string() } else { prefix });
+                    }
+                    return Some(format!("{prefix}{}", rest.replace('.', "/")));
+                }
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 fn extract_imports(t: &str, lang: Lang) -> Vec<String> {

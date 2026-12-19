@@ -769,6 +769,18 @@ pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<St
     if !tests.is_empty() {
         let list: Vec<&str> = tests.iter().take(15).map(String::as_str).collect();
         out.push_str(&format!("TST:{}\n", list.join(" ")));
+        let py_tests: Vec<&str> = list.iter().copied().filter(|p| p.ends_with(".py")).collect();
+        let js_tests: Vec<&str> = list
+            .iter()
+            .copied()
+            .filter(|p| p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+            .collect();
+        if !py_tests.is_empty() {
+            out.push_str(&format!("RUN:pytest {}\n", py_tests.join(" ")));
+        }
+        if !js_tests.is_empty() {
+            out.push_str(&format!("RUN:pnpm test -- {}\n", js_tests.join(" ")));
+        }
     }
     if !untested.is_empty() {
         let list: Vec<&str> = untested.iter().take(12).map(String::as_str).collect();

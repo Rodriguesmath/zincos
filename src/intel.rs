@@ -51,14 +51,50 @@ pub fn one_line_sig(path: &Path, line_no: usize) -> Option<String> {
     Some(sig)
 }
 
+/// Extract up to 2 invariant/decision comments (TODO/FIXME/SAFETY/NOTE) from a file.
+fn decision_notes(path: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let t = line.trim();
+        if t.contains("TODO") || t.contains("FIXME") || t.contains("SAFETY") || t.contains("NOTE:") {
+            let snip: String = t.chars().take(90).collect();
+            notes.push(format!("L{}:{snip}", idx + 1));
+            if notes.len() >= 2 {
+                break;
+            }
+        }
+    }
+    notes
+}
+
+fn load_seen(path: &Path) -> HashSet<String> {
+    fs::read_to_string(path)
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn save_seen(path: &Path, seen: &HashSet<String>) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut lines: Vec<&str> = seen.iter().map(String::as_str).collect();
+    lines.sort();
+    let _ = fs::write(path, lines.join("\n"));
+}
+
 /// CoCoMIC-style cross-file callee signatures for an extracted file.
-pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize) -> Option<String> {
+pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize, use_seen: bool) -> Option<String> {
     let g = Graph::load(idx_path).ok()?;
     let norm = file_path.to_string_lossy().replace('\\', "/");
     let fnode = g
         .nodes
         .iter()
         .find(|n| n.kind == Kind::File && (norm == n.path || norm.ends_with(&format!("/{}", n.path))))?;
+    let seen_path = idx_path.parent().unwrap_or(Path::new(".zincos")).join("seen.txt");
+    let mut session_seen = if use_seen { load_seen(&seen_path) } else { HashSet::new() };
     let mut lines = Vec::new();
     let mut seen = HashSet::new();
     for &(op, dst) in &g.out_adj[fnode.id as usize] {
@@ -67,6 +103,10 @@ pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize) -> Option<
         }
         let dn = &g.nodes[dst as usize];
         if dn.path == fnode.path || !seen.insert(dst) {
+            continue;
+        }
+        let skey = format!("{}:{}", dn.path, dn.name);
+        if use_seen && !session_seen.insert(skey) {
             continue;
         }
         let p = Path::new(&dn.path);
@@ -79,6 +119,9 @@ pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize) -> Option<
         if lines.len() >= limit {
             break;
         }
+    }
+    if use_seen {
+        save_seen(&seen_path, &session_seen);
     }
     if lines.is_empty() {
         return None;
@@ -141,10 +184,13 @@ pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<Stri
 
     for (path, _) in ordered {
         let mut block = format!("@ {path}\n");
+        let p = Path::new(&path);
+        for note in decision_notes(p) {
+            block.push_str(&format!("  WHY {note}\n"));
+        }
         if let Some(syms) = file_syms.get_mut(&path) {
             syms.sort_by_key(|x| x.1);
             for (sid, ln, k, name) in syms.iter().take(4) {
-                let p = Path::new(&path);
                 let sig = if p.is_file() {
                     one_line_sig(p, *ln as usize).unwrap_or_else(|| name.clone())
                 } else {

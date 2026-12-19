@@ -975,24 +975,59 @@ fn extract_anchors(goal: &str) -> Anchors {
     Anchors { inv, ninv, path_hints }
 }
 
-/// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG + RRF(BM25F).
+fn lex_base_q24(goal: &str) -> String {
+    if goal.len() <= 260 && !goal.contains('\n') {
+        return goal.to_string();
+    }
+    let mut end = goal.len().min(600);
+    while !goal.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &goal[..end];
+    let bytes = head.as_bytes();
+    let mut words: Vec<&str> = Vec::with_capacity(24);
+    let mut i = 0usize;
+    while i < bytes.len() && words.len() < 24 {
+        let b = bytes[i];
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if i - start >= 3 {
+                if let Ok(w) = std::str::from_utf8(&bytes[start..i]) {
+                    words.push(w);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if words.is_empty() {
+        head.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Result<String, String> {
     let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
+    let lex_base = lex_base_q24(goal);
     let anchors = extract_anchors(goal);
     let inv_extra = if anchors.inv.is_empty() { None } else { Some(&anchors.inv) };
     let ninv_extra = if anchors.ninv.is_empty() { None } else { Some(&anchors.ninv) };
     let body_ranked = if inv_path.is_file() {
-        crate::intel::query_inv_bm25_w(&inv_path, goal, 60, inv_extra)
+        crate::intel::query_inv_bm25_w(&inv_path, &lex_base, 60, inv_extra)
     } else {
         Vec::new()
     };
 
-    // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
     if let Some(fg) = Graph::load_fast_loc(&raw_idx) {
         let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
-        let seeds = Graph::query_node_inv_w(&ninv_path, goal, fg.n_nodes(), ninv_extra)
-            .unwrap_or_else(|| bm25_fast_loc(&fg, goal));
+        let seeds = Graph::query_node_inv_w(&ninv_path, &lex_base, fg.n_nodes(), ninv_extra)
+            .unwrap_or_else(|| bm25_fast_loc(&fg, &lex_base));
         let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
         if !has_graph_seeds && body_ranked.is_empty() {
             return Ok("0hit\n".to_string());

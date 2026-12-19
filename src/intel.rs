@@ -918,6 +918,148 @@ fn for_each_body_token(bytes: &[u8], mut f: impl FnMut(&str)) {
     }
 }
 
+/// Single-pass parallel `ZINV2` inverted index builder from already-loaded file contents.
+/// Avoids a second `read_dir` + `open` + `read` pass over every repository file.
+pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<()> {
+    use crate::graph::{write_varint, FxHashMap};
+    let n = docs.len();
+    let n_threads = std::thread::available_parallelism()
+        .map(|x| x.get().min(8))
+        .unwrap_or(1)
+        .max(1);
+    let chunk_size = if n == 0 { 1 } else { (n + n_threads - 1) / n_threads };
+
+    let per_thread: Vec<Vec<(&str, usize, Vec<(String, u16)>)>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in docs.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::with_capacity(chunk.len());
+                let mut tf_map: FxHashMap<String, u16> = FxHashMap::default();
+                for &(rel, content) in chunk {
+                    let bytes = content.as_bytes();
+                    let slice = &bytes[..bytes.len().min(32768)];
+                    tf_map.clear();
+                    let mut dl = 0usize;
+                    for_each_body_token(slice, |t| {
+                        if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
+                            return;
+                        }
+                        dl += 1;
+                        if let Some(c) = tf_map.get_mut(t) {
+                            *c = c.saturating_add(1);
+                        } else {
+                            tf_map.insert(t.to_string(), 1);
+                        }
+                    });
+                    for_each_body_token(rel.as_bytes(), |t| {
+                        if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
+                            return;
+                        }
+                        dl += 1;
+                        if let Some(c) = tf_map.get_mut(t) {
+                            *c = c.saturating_add(2);
+                        } else {
+                            tf_map.insert(t.to_string(), 2);
+                        }
+                    });
+                    if dl > 0 {
+                        let pairs: Vec<(String, u16)> = tf_map.drain().collect();
+                        local.push((rel, dl, pairs));
+                    }
+                }
+                local
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+
+    let mut files: Vec<(&str, u32)> = Vec::with_capacity(n);
+    let mut postings: FxHashMap<String, Vec<(u32, u16)>> = FxHashMap::default();
+    let mut total_dl: u64 = 0;
+    for batch in per_thread {
+        for (rel, dl, pairs) in batch {
+            let fid = files.len() as u32;
+            files.push((rel, dl as u32));
+            total_dl += dl as u64;
+            for (term, tf) in pairs {
+                postings.entry(term).or_default().push((fid, tf));
+            }
+        }
+    }
+
+    let nf = files.len();
+    let avgdl = if nf > 0 { total_dl as f32 / nf as f32 } else { 1.0 };
+    let max_df = if nf >= 20 { (nf as f32 * 0.60) as usize } else { nf + 1 };
+
+    let mut terms: Vec<(&str, &Vec<(u32, u16)>)> = postings
+        .iter()
+        .filter(|(_, ps)| !ps.is_empty() && ps.len() <= max_df)
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    terms.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+    let mut files_buf = Vec::with_capacity(nf * 36);
+    for &(rel, dl) in &files {
+        let rb = rel.as_bytes();
+        files_buf.extend_from_slice(&dl.to_le_bytes());
+        files_buf.extend_from_slice(&(rb.len().min(u16::MAX as usize) as u16).to_le_bytes());
+        files_buf.extend_from_slice(&rb[..rb.len().min(u16::MAX as usize)]);
+    }
+
+    let mut terms_buf = Vec::with_capacity(terms.len() * 20);
+    let mut term_offs: Vec<u32> = Vec::with_capacity(terms.len());
+    let mut post_buf = Vec::with_capacity(terms.len() * 12);
+
+    for (term, ps) in &terms {
+        let tb = term.as_bytes();
+        if tb.len() > 255 {
+            continue;
+        }
+        term_offs.push(terms_buf.len() as u32);
+        let p_off = post_buf.len() as u32;
+        let mut prev_fid = 0u32;
+        for (i, &(fid, tf)) in ps.iter().enumerate() {
+            let delta = if i == 0 { fid } else { fid - prev_fid };
+            prev_fid = fid;
+            write_varint(&mut post_buf, delta);
+            write_varint(&mut post_buf, tf as u32);
+        }
+        let p_len = post_buf.len() as u32 - p_off;
+        terms_buf.push(tb.len() as u8);
+        terms_buf.extend_from_slice(tb);
+        terms_buf.extend_from_slice(&(ps.len() as u32).to_le_bytes());
+        terms_buf.extend_from_slice(&p_off.to_le_bytes());
+        terms_buf.extend_from_slice(&p_len.to_le_bytes());
+    }
+
+    let n_terms = term_offs.len() as u32;
+    let hdr_len = 30u32;
+    let files_off = hdr_len;
+    let tdir_off = files_off + files_buf.len() as u32;
+    let terms_off = tdir_off + n_terms * 4;
+
+    let mut out = Vec::with_capacity((terms_off as usize) + terms_buf.len() + post_buf.len());
+    out.extend_from_slice(b"ZINV2\0");
+    out.extend_from_slice(&(nf as u32).to_le_bytes());
+    out.extend_from_slice(&avgdl.to_le_bytes());
+    out.extend_from_slice(&n_terms.to_le_bytes());
+    out.extend_from_slice(&files_off.to_le_bytes());
+    out.extend_from_slice(&tdir_off.to_le_bytes());
+    out.extend_from_slice(&terms_off.to_le_bytes());
+    out.extend_from_slice(&files_buf);
+    for off in &term_offs {
+        out.extend_from_slice(&off.to_le_bytes());
+    }
+    out.extend_from_slice(&terms_buf);
+    out.extend_from_slice(&post_buf);
+
+    if let Some(parent) = inv_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(inv_path, out)
+}
+
+#[allow(dead_code)]
 /// Parallel `std::thread::scope` + `FxHashMap` + binary `ZINV2` inverted index builder.
 /// Header: b"ZINV2\0" (6) + n_files:u32 + avgdl:f32 + n_terms:u32 + files_off:u32 + terms_off:u32 + post_off:u32.
 /// Files: [dl:u32, plen:u16, path_bytes]

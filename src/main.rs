@@ -45,12 +45,11 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            let g = scan::scan_dir(&root);
+            let g = scan::scan_dir_with_inv(&root, Some(&inv_path));
             if let Err(e) = g.save(&out_path) {
                 eprintln!("E:save:{e}");
                 return ExitCode::FAILURE;
             }
-            let _ = intel::build_inv_index(&root, &inv_path);
             let _ = fs::write(&mt_path, cur_manifest);
             let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             println!(

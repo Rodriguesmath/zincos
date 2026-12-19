@@ -57,6 +57,7 @@ impl Hasher for FxHasher {
 }
 
 pub type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
 #[inline]
 pub fn write_varint(out: &mut Vec<u8>, mut v: u32) {
@@ -182,7 +183,7 @@ pub struct Graph {
     pub out_adj: Vec<Vec<(Op, u32)>>,
     pub in_adj: Vec<Vec<(Op, u32)>>,
     pub files: usize,
-    edge_set: HashSet<u64>,
+    edge_set: FxHashSet<u64>,
 }
 
 impl Graph {
@@ -283,7 +284,7 @@ impl Graph {
                 out_adj: vec![Vec::new(); n_nodes],
                 in_adj: vec![Vec::new(); n_nodes],
                 files,
-                edge_set: HashSet::new(), // skip HashSet rebuild on load (already deduplicated)
+                edge_set: FxHashSet::default(), // skip HashSet rebuild on load (already deduplicated)
             };
             for id in 0..n_nodes {
                 let kc = *data.get(pos).ok_or_else(bad)? as char;

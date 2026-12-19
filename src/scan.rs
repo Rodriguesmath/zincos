@@ -1,5 +1,4 @@
-use crate::graph::{Graph, Kind, Op};
-use std::collections::{HashMap, HashSet};
+use crate::graph::{FxHashMap, FxHashSet, Graph, Kind, Op};
 use std::fs;
 use std::path::Path;
 
@@ -109,7 +108,7 @@ fn norm_rel_join(from_rel: &str, spec: &str) -> String {
     parts.join("/")
 }
 
-fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &HashMap<String, u32>) -> Option<u32> {
+fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &FxHashMap<String, u32>) -> Option<u32> {
     let base = norm_rel_join(from_rel, spec);
     if let Some(&id) = by_path.get(&base) {
         return Some(id);
@@ -174,12 +173,16 @@ fn load_ts_aliases(root: &Path) -> Vec<(String, String)> {
 }
 
 pub fn scan_dir(root: &Path) -> Graph {
+    scan_dir_with_inv(root, None)
+}
+
+pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
     let mut g = Graph::default();
     let mut files_data: Vec<FileData> = Vec::new();
-    let mut sym_by_name: HashMap<String, Vec<u32>> = HashMap::new();
-    let mut file_by_stem: HashMap<String, u32> = HashMap::new();
-    let mut file_by_rel: HashMap<String, u32> = HashMap::new();
-    let stopwords: HashSet<&str> = STOPWORDS.iter().copied().collect();
+    let mut sym_by_name: FxHashMap<String, Vec<u32>> = FxHashMap::default();
+    let mut file_by_stem: FxHashMap<String, u32> = FxHashMap::default();
+    let mut file_by_rel: FxHashMap<String, u32> = FxHashMap::default();
+    let stopwords: FxHashSet<&str> = STOPWORDS.iter().copied().collect();
     let ignored = load_simple_gitignore(root);
     let ts_aliases = load_ts_aliases(root);
 
@@ -248,13 +251,13 @@ pub fn scan_dir(root: &Path) -> Graph {
                     }
                 }
             }
-            // Calls: ident followed by '('
+            // Calls: ident followed by '(' (zero-alloc)
             if emitted < MAX_CALLS_PER_FILE {
-                for ident in extract_calls(trimmed) {
-                    if ident.len() < 4 || stopwords.contains(ident.as_str()) {
-                        continue;
+                for_each_call(trimmed, |ident| {
+                    if emitted >= MAX_CALLS_PER_FILE || ident.len() < 4 || stopwords.contains(ident) {
+                        return;
                     }
-                    if let Some(ids) = sym_by_name.get(&ident) {
+                    if let Some(ids) = sym_by_name.get(ident) {
                         if ids.len() <= 2 {
                             for &tid in ids {
                                 if g.nodes[tid as usize].kind == Kind::Fn
@@ -266,12 +269,20 @@ pub fn scan_dir(root: &Path) -> Graph {
                             }
                         }
                     }
-                    if emitted >= MAX_CALLS_PER_FILE {
-                        break;
-                    }
-                }
+                });
             }
         }
+    }
+
+    // Single-pass ZINV2 build directly from already-loaded file contents (0 extra open/read!)
+    if let Some(inv_p) = inv_path {
+        let mut docs: Vec<(&str, &str)> = files_data
+            .iter()
+            .filter(|fd| fd.lang != Lang::Md && !Graph::is_noise_path(&fd.rel))
+            .map(|fd| (fd.rel.as_str(), fd.content.as_str()))
+            .collect();
+        docs.sort_by(|a, b| a.0.cmp(b.0));
+        let _ = crate::intel::build_inv_from_mem(&docs, inv_p);
     }
 
     g.reorder_by_pagerank()
@@ -282,9 +293,9 @@ fn walk(
     dir: &Path,
     g: &mut Graph,
     files_data: &mut Vec<FileData>,
-    sym_by_name: &mut HashMap<String, Vec<u32>>,
-    file_by_stem: &mut HashMap<String, u32>,
-    file_by_rel: &mut HashMap<String, u32>,
+    sym_by_name: &mut FxHashMap<String, Vec<u32>>,
+    file_by_stem: &mut FxHashMap<String, u32>,
+    file_by_rel: &mut FxHashMap<String, u32>,
     ignored: &[String],
 ) {
     let entries = match fs::read_dir(dir) {
@@ -623,8 +634,8 @@ fn extract_extend(t: &str, lang: Lang) -> Option<String> {
     None
 }
 
-fn extract_calls(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
+#[inline]
+fn for_each_call(line: &str, mut f: impl FnMut(&str)) {
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -635,11 +646,10 @@ fn extract_calls(line: &str) -> Vec<String> {
                 i += 1;
             }
             if i < bytes.len() && bytes[i] == b'(' {
-                out.push(line[start..i].to_string());
+                f(&line[start..i]);
             }
         } else {
             i += 1;
         }
     }
-    out
 }

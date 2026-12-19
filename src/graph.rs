@@ -281,8 +281,8 @@ impl Graph {
             let mut g = Graph {
                 nodes: Vec::with_capacity(n_nodes),
                 edges: Vec::with_capacity(n_edges),
-                out_adj: vec![Vec::new(); n_nodes],
-                in_adj: vec![Vec::new(); n_nodes],
+                out_adj: Vec::with_capacity(n_nodes),
+                in_adj: Vec::with_capacity(n_nodes),
                 files,
                 edge_set: FxHashSet::default(), // skip HashSet rebuild on load (already deduplicated)
             };
@@ -300,6 +300,25 @@ impl Graph {
                 let p = paths.get(pid).cloned().unwrap_or_default();
                 g.nodes.push(Node { id: id as u32, kind, name, path: p, line });
             }
+            // Two-pass exact-capacity edge load (zero reallocs across 60k+ edges)
+            let edges_start = pos;
+            let mut out_deg = vec![0u32; n_nodes];
+            let mut in_deg = vec![0u32; n_nodes];
+            for _ in 0..n_edges {
+                let src = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let _oc = *data.get(pos).ok_or_else(bad)?;
+                pos += 1;
+                let dst = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                if src < n_nodes && dst < n_nodes {
+                    out_deg[src] += 1;
+                    in_deg[dst] += 1;
+                }
+            }
+            for i in 0..n_nodes {
+                g.out_adj.push(Vec::with_capacity(out_deg[i] as usize));
+                g.in_adj.push(Vec::with_capacity(in_deg[i] as usize));
+            }
+            pos = edges_start;
             for _ in 0..n_edges {
                 let src = read_varint(&data, &mut pos).ok_or_else(bad)?;
                 let oc = *data.get(pos).ok_or_else(bad)? as char;
@@ -719,12 +738,12 @@ impl Graph {
             }
             return g;
         }
-        let ranks = self.pagerank(20, 0.85);
+        let ranks = self.pagerank(8, 0.85);
+        let noise: Vec<bool> = (0..n as u32).map(|i| self.is_noise_node(i)).collect();
         let mut order: Vec<u32> = (0..n as u32).collect();
-        order.sort_by(|&a, &b| {
-            let na = self.is_noise_node(a);
-            let nb = self.is_noise_node(b);
-            na.cmp(&nb)
+        order.sort_unstable_by(|&a, &b| {
+            noise[a as usize]
+                .cmp(&noise[b as usize])
                 .then(
                     ranks[b as usize]
                         .partial_cmp(&ranks[a as usize])
@@ -734,16 +753,46 @@ impl Graph {
                 .then(a.cmp(&b))
         });
         let mut remap = vec![0u32; n];
-        let mut g = Graph::default();
+        let mut nodes = Vec::with_capacity(n);
         for (new_id, &old_id) in order.iter().enumerate() {
             remap[old_id as usize] = new_id as u32;
             let node = &self.nodes[old_id as usize];
-            g.add_node(node.kind, node.name.clone(), node.path.clone(), node.line);
+            nodes.push(Node {
+                id: new_id as u32,
+                kind: node.kind,
+                name: node.name.clone(),
+                path: node.path.clone(),
+                line: node.line,
+            });
         }
+        let mut out_deg = vec![0u32; n];
+        let mut in_deg = vec![0u32; n];
+        let mut edges = Vec::with_capacity(self.edges.len());
         for e in &self.edges {
-            g.add_edge(remap[e.src as usize], e.op, remap[e.dst as usize]);
+            let s = remap[e.src as usize];
+            let d = remap[e.dst as usize];
+            edges.push(Edge { src: s, op: e.op, dst: d });
+            out_deg[s as usize] += 1;
+            in_deg[d as usize] += 1;
         }
-        g
+        let mut out_adj = Vec::with_capacity(n);
+        let mut in_adj = Vec::with_capacity(n);
+        for i in 0..n {
+            out_adj.push(Vec::with_capacity(out_deg[i] as usize));
+            in_adj.push(Vec::with_capacity(in_deg[i] as usize));
+        }
+        for e in &edges {
+            out_adj[e.src as usize].push((e.op, e.dst));
+            in_adj[e.dst as usize].push((e.op, e.src));
+        }
+        Graph {
+            nodes,
+            edges,
+            out_adj,
+            in_adj,
+            files: self.files,
+            edge_set: FxHashSet::default(), // already deduplicated
+        }
     }
 }
 

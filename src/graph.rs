@@ -337,22 +337,27 @@ impl Graph {
             let mut tf_map: FxHashMap<String, u16> = FxHashMap::default();
             let mut toks = crate::dsl::split_ident_tokens(&node.name);
             let is_file = node.kind == Kind::File;
+            let exact_name = node.name.to_ascii_lowercase();
+            let mut dl = 0usize;
+            // BLUiR-style: exact identifier gets 2.0x (weight 4), split sub-tokens get 0.5x (weight 1)
+            if exact_name.len() >= 2 && !crate::dsl::is_q_stop(exact_name.as_str()) {
+                *tf_map.entry(exact_name.clone()).or_insert(0) += 4;
+                dl += 4;
+            }
             if is_file {
-                let nl = node.name.to_lowercase();
-                if nl == "__init__" || nl == "index" || nl == "mod" {
+                if exact_name == "__init__" || exact_name == "index" || exact_name == "mod" {
                     if let Some((parent, _)) = node.path.rsplit_once('/') {
                         let dir_name = parent.rsplit('/').next().unwrap_or(parent);
                         toks.extend(crate::dsl::split_ident_tokens(dir_name));
                     }
                 }
             }
-            // Weight name tokens 2x
             for t in toks.iter() {
-                if t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()) {
-                    *tf_map.entry(t.clone()).or_insert(0) += 2;
+                if t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()) && t.as_str() != exact_name.as_str() {
+                    *tf_map.entry(t.clone()).or_insert(0) += 1;
+                    dl += 1;
                 }
             }
-            let mut dl = toks.len() * 2;
             if is_file {
                 let ptoks = crate::dsl::split_ident_tokens(&node.path);
                 dl += ptoks.len();
@@ -447,9 +452,18 @@ impl Graph {
             .into_iter()
             .filter(|t| t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()))
             .collect();
-        let mut q_counts: FxHashMap<&str, f32> = FxHashMap::default();
+        let mut q_counts: FxHashMap<String, f32> = FxHashMap::default();
         for t in &q_toks {
-            *q_counts.entry(t.as_str()).or_insert(0.0) += 1.0;
+            *q_counts.entry(t.clone()).or_insert(0.0) += 1.0;
+        }
+        // Also match exact compound identifiers (e.g. BaseQueryCompiler -> basequerycompiler)
+        for raw in goal.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if raw.len() >= 4 && (raw.contains('_') || raw.chars().skip(1).any(|c| c.is_ascii_uppercase())) {
+                let low = raw.to_ascii_lowercase();
+                if !crate::dsl::is_q_stop(low.as_str()) {
+                    *q_counts.entry(low).or_insert(0.0) += 1.25;
+                }
+            }
         }
         let mut scores = vec![0.0f32; n];
         let k1 = 1.2f32;

@@ -694,31 +694,35 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
     } else {
         vec![0.0f32; g.nodes.len()]
     };
-    let mut file_b_scores: BTreeMap<String, Vec<f32>> = BTreeMap::new();
-    let mut file_ppr: BTreeMap<String, f32> = BTreeMap::new();
-    let mut file_syms: BTreeMap<String, Vec<(u32, char, String)>> = BTreeMap::new();
+    let mut file_b_scores: crate::graph::FxHashMap<&str, Vec<f32>> = crate::graph::FxHashMap::default();
+    let mut file_ppr: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+    let mut file_syms: BTreeMap<&str, Vec<(u32, char, &str)>> = BTreeMap::new();
     for node in &g.nodes {
         if g.is_noise_node(node.id) {
             continue;
         }
+        let p_str = node.path.as_str();
         let b = seeds[node.id as usize];
         if b > 0.0 {
-            file_b_scores.entry(node.path.clone()).or_default().push(b);
+            file_b_scores.entry(p_str).or_default().push(b);
         }
         let p = ranks[node.id as usize];
-        let ep = file_ppr.entry(node.path.clone()).or_insert(0.0);
-        if p > *ep {
-            *ep = p;
+        if let Some(ep) = file_ppr.get_mut(p_str) {
+            if p > *ep {
+                *ep = p;
+            }
+        } else {
+            file_ppr.insert(p_str, p);
         }
         if !coarse && node.kind != Kind::File {
             file_syms
-                .entry(node.path.clone())
+                .entry(p_str)
                 .or_default()
-                .push((node.line, node.kind.as_char(), node.name.clone()));
+                .push((node.line, node.kind.as_char(), node.name.as_str()));
         }
     }
     // Bounded per-file BM25 aggregation: max hit + damped top-2 extras.
-    let mut file_bm25: BTreeMap<String, f32> = BTreeMap::new();
+    let mut file_bm25: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
     for (path, mut bs) in file_b_scores {
         bs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
         let mut agg = bs[0];
@@ -733,10 +737,10 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
     // Graph+symbol ranking (legacy hybrid score)
     let max_b = file_bm25.values().copied().fold(0.0f32, f32::max).max(1e-6);
     let max_p = file_ppr.values().copied().fold(0.0f32, f32::max).max(1e-6);
-    let mut graph_ranked: Vec<(String, f32)> = file_ppr
+    let mut graph_ranked: Vec<(&str, f32)> = file_ppr
         .into_iter()
         .map(|(path, p)| {
-            let b = *file_bm25.get(&path).unwrap_or(&0.0);
+            let b = *file_bm25.get(path).unwrap_or(&0.0);
             let score = if b > 0.0 {
                 0.85 * (b / max_b) + 0.15 * (p / max_p)
             } else {
@@ -748,17 +752,17 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
     graph_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
     // Reciprocal Rank Fusion (Cormack et al., 2009) when `{idx}.inv` is available
-    let ranked: Vec<(String, f32)> = if !body_ranked.is_empty() {
+    let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
         const RRF_K: f32 = 40.0;
-        let mut fused: BTreeMap<String, f32> = BTreeMap::new();
-        for (i, (path, s)) in graph_ranked.iter().take(60).enumerate() {
-            if *s > 0.0 {
-                *fused.entry(path.clone()).or_insert(0.0) += 1.0 / (RRF_K + (i as f32) + 1.0);
+        let mut fused: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+        for (i, &(path, s)) in graph_ranked.iter().take(60).enumerate() {
+            if s > 0.0 {
+                *fused.entry(path).or_insert(0.0) += 1.0 / (RRF_K + (i as f32) + 1.0);
             }
         }
         for (i, (path, _)) in body_ranked.iter().enumerate() {
             if !Graph::is_noise_path(path) {
-                *fused.entry(path.clone()).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
+                *fused.entry(path.as_str()).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
             }
         }
         // Mild literal path/stem boost (BugLocator-style) for files explicitly named in goal
@@ -778,7 +782,7 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
                 }
             }
         }
-        let mut v: Vec<(String, f32)> = fused.into_iter().collect();
+        let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
         v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         v
     } else {
@@ -795,7 +799,7 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
         }
         if coarse {
             out.push_str(&format!("{path}\n"));
-        } else if let Some(syms) = file_syms.get_mut(&path) {
+        } else if let Some(syms) = file_syms.get_mut(path) {
             syms.sort_by_key(|x| x.0);
             let list: Vec<String> = syms
                 .iter()

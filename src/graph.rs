@@ -560,7 +560,7 @@ impl Graph {
                 // Forward Push (Andersen et al. / SpeedPPR Gauss-Seidel) for seeded PPR:
                 // only expands active nodes with residual/deg > eps instead of 16 global sweeps.
                 let alpha = 1.0 - damping;
-                let eps = 1e-5f32;
+                let eps = 1e-4f32;
                 let mut pi = vec![0.0f32; n];
                 let mut res = vec![0.0f32; n];
                 let mut in_q = vec![false; n];

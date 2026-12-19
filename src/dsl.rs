@@ -277,14 +277,31 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
     }
 
     let q_set: HashSet<&str> = q_toks.iter().map(String::as_str).collect();
-    let q_bytes: Vec<&[u8]> = q_set.iter().map(|s| s.as_bytes()).collect();
-    let contains_ci = |hay: &[u8], needle: &[u8]| -> bool {
-        if needle.len() > hay.len() {
+    let q_bytes: Vec<(&[u8], u8, u8)> = q_set
+        .iter()
+        .map(|s| {
+            let b = s.as_bytes();
+            let lo = b[0].to_ascii_lowercase();
+            let up = b[0].to_ascii_uppercase();
+            (b, lo, up)
+        })
+        .collect();
+    #[inline]
+    fn contains_ci_fast(hay: &[u8], needle: &[u8], lo: u8, up: u8) -> bool {
+        let nl = needle.len();
+        if nl > hay.len() {
             return false;
         }
-        hay.windows(needle.len())
-            .any(|w| w.eq_ignore_ascii_case(needle))
-    };
+        let end = hay.len() - nl + 1;
+        let rest = &needle[1..];
+        for i in 0..end {
+            let c = hay[i];
+            if (c == lo || c == up) && hay[i + 1..i + nl].eq_ignore_ascii_case(rest) {
+                return true;
+            }
+        }
+        false
+    }
 
     // Fast-path: only tokenize nodes whose name (or path for File nodes) actually
     // contains at least one query token byte substring; skips ~98% of nodes zero-alloc.
@@ -296,7 +313,9 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
         let is_file = node.kind == crate::graph::Kind::File;
         let nb = node.name.as_bytes();
         let pb = node.path.as_bytes();
-        let maybe_hit = q_bytes.iter().any(|qb| contains_ci(nb, qb) || (is_file && contains_ci(pb, qb)));
+        let maybe_hit = q_bytes.iter().any(|&(qb, lo, up)| {
+            contains_ci_fast(nb, qb, lo, up) || (is_file && contains_ci_fast(pb, qb, lo, up))
+        });
         if !maybe_hit {
             // Approximate avgdl contribution without allocating Vec<String>
             total_len += (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };

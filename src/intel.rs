@@ -863,38 +863,80 @@ fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// Zero-alloc ASCII identifier-subtoken scanner (camelCase + snake_case -> lowercase).
+fn for_each_body_token(bytes: &[u8], mut f: impl FnMut(&str)) {
+    let mut tok = [0u8; 48];
+    let mut len = 0usize;
+    let mut prev_lower_or_digit = false;
+
+    let flush = |tok: &mut [u8; 48], len: &mut usize, f: &mut dyn FnMut(&str)| {
+        if *len >= 2 {
+            if let Ok(s) = std::str::from_utf8(&tok[..*len]) {
+                f(s);
+            }
+        }
+        *len = 0;
+    };
+
+    for &b in bytes {
+        if !b.is_ascii_alphanumeric() {
+            flush(&mut tok, &mut len, &mut f);
+            prev_lower_or_digit = false;
+            continue;
+        }
+        let is_upper = b.is_ascii_uppercase();
+        if is_upper && prev_lower_or_digit && len > 0 {
+            flush(&mut tok, &mut len, &mut f);
+        }
+        if len < tok.len() {
+            tok[len] = b.to_ascii_lowercase();
+            len += 1;
+        } else {
+            // Token longer than 48 bytes: drop overflow cleanly
+            len = 0;
+            prev_lower_or_digit = false;
+            continue;
+        }
+        prev_lower_or_digit = b.is_ascii_lowercase() || b.is_ascii_digit();
+    }
+    flush(&mut tok, &mut len, &mut f);
+}
+
 /// Build a compact inverted body/docstring/string index (`{idx}.inv`) for non-noise code files.
-/// Zero external deps; caps per-file read to 32 KB and drops ultra-high-DF terms.
+/// Zero external deps; reuses buffers, zero-alloc tokenizer, caps per-file read to 32 KB.
 pub fn build_inv_index(root: &Path, inv_path: &Path) -> io::Result<()> {
     use std::collections::HashMap;
+    use std::fmt::Write as _;
     let mut files: Vec<(String, usize)> = Vec::new();
     let mut postings: HashMap<String, Vec<(u32, u16)>> = HashMap::new();
-    collect_inv_files(root, root, &mut files, &mut postings);
+    let mut buf = vec![0u8; 32768];
+    let mut tf_map: HashMap<String, u16> = HashMap::with_capacity(256);
+    collect_inv_files(root, root, &mut files, &mut postings, &mut buf, &mut tf_map);
     let n = files.len();
     let total_dl: usize = files.iter().map(|(_, dl)| *dl).sum();
     let avgdl = if n > 0 { total_dl as f32 / n as f32 } else { 1.0 };
     let max_df = if n >= 20 { (n as f32 * 0.60) as usize } else { n + 1 };
 
     let mut out = String::with_capacity(n * 32 + postings.len() * 24);
-    out.push_str(&format!("ZINV1\n{n} {avgdl:.2}\n"));
+    let _ = writeln!(out, "ZINV1\n{n} {avgdl:.2}");
     for (rel, dl) in &files {
-        out.push_str(&format!("F\t{rel}\t{dl}\n"));
+        let _ = writeln!(out, "F\t{rel}\t{dl}");
     }
-    let mut terms: Vec<String> = postings.keys().cloned().collect();
-    terms.sort();
-    for term in terms {
-        let Some(ps) = postings.get(&term) else { continue };
-        if ps.len() > max_df || ps.is_empty() {
-            continue;
-        }
+    let mut terms: Vec<(&str, &Vec<(u32, u16)>)> = postings
+        .iter()
+        .filter(|(_, ps)| !ps.is_empty() && ps.len() <= max_df)
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    terms.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (term, ps) in terms {
         out.push_str("T\t");
-        out.push_str(&term);
+        out.push_str(term);
         out.push('\t');
         for (i, (fid, tf)) in ps.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&format!("{fid}:{tf}"));
+            let _ = write!(out, "{fid}:{tf}");
         }
         out.push('\n');
     }
@@ -909,6 +951,8 @@ fn collect_inv_files(
     dir: &Path,
     files: &mut Vec<(String, usize)>,
     postings: &mut std::collections::HashMap<String, Vec<(u32, u16)>>,
+    buf: &mut Vec<u8>,
+    tf_map: &mut std::collections::HashMap<String, u16>,
 ) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
@@ -918,7 +962,7 @@ fn collect_inv_files(
             if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
                 continue;
             }
-            collect_inv_files(root, &p, files, postings);
+            collect_inv_files(root, &p, files, postings, buf, tf_map);
             continue;
         }
         let Some(lang) = detect_lang_pub(&p) else { continue };
@@ -930,44 +974,50 @@ fn collect_inv_files(
             continue;
         }
         let Ok(mut f) = fs::File::open(&p) else { continue };
-        let mut buf = vec![0u8; 32768];
-        let Ok(nread) = f.read(&mut buf) else { continue };
-        buf.truncate(nread);
-        let text = String::from_utf8_lossy(&buf);
+        buf.resize(32768, 0);
+        let Ok(nread) = f.read(buf) else { continue };
 
-        let mut tf_map: std::collections::HashMap<String, u16> = std::collections::HashMap::new();
+        tf_map.clear();
         let mut dl = 0usize;
-        for t in split_ident_tokens(&text) {
-            if t.len() < 2 || t.len() > 48 || crate::dsl::is_q_stop(t.as_str()) {
-                continue;
+        for_each_body_token(&buf[..nread], |t| {
+            if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
+                return;
             }
             dl += 1;
-            let c = tf_map.entry(t).or_insert(0);
-            *c = c.saturating_add(1);
-        }
-        // Include path tokens once with small boost
-        for t in split_ident_tokens(&rel) {
-            if t.len() < 2 || t.len() > 48 || crate::dsl::is_q_stop(t.as_str()) {
-                continue;
+            if let Some(c) = tf_map.get_mut(t) {
+                *c = c.saturating_add(1);
+            } else {
+                tf_map.insert(t.to_string(), 1);
+            }
+        });
+        // Include path tokens with small boost
+        for_each_body_token(rel.as_bytes(), |t| {
+            if crate::dsl::is_q_stop(t) || t.bytes().all(|b| b.is_ascii_digit()) {
+                return;
             }
             dl += 1;
-            let c = tf_map.entry(t).or_insert(0);
-            *c = c.saturating_add(2);
-        }
+            if let Some(c) = tf_map.get_mut(t) {
+                *c = c.saturating_add(2);
+            } else {
+                tf_map.insert(t.to_string(), 2);
+            }
+        });
         if dl == 0 {
             continue;
         }
         let fid = files.len() as u32;
         files.push((rel, dl));
-        for (term, tf) in tf_map {
+        for (term, tf) in tf_map.drain() {
             postings.entry(term).or_default().push((fid, tf));
         }
     }
 }
 
-/// Query `{idx}.inv` with BM25 (k1=1.2, b=0.75) scanning only matching posting lines.
+/// Query `{idx}.inv` with BM25 (k1=1.2, b=0.75) using streaming BufReader + early exit
+/// (terms are sorted, so reading stops right after the lexicographically largest query token).
 pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String, f32)> {
-    let Ok(raw) = fs::read_to_string(inv_path) else {
+    use std::io::{BufRead, BufReader};
+    let Ok(file) = fs::File::open(inv_path) else {
         return Vec::new();
     };
     let q_toks: Vec<String> = split_ident_tokens(query)
@@ -978,12 +1028,18 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
         return Vec::new();
     }
     let q_set: HashSet<&str> = q_toks.iter().map(String::as_str).collect();
-    let mut lines = raw.lines();
-    if lines.next() != Some("ZINV1") {
+    let max_q = q_set.iter().copied().max().unwrap_or("");
+
+    let mut reader = BufReader::with_capacity(65536, file);
+    let mut line = String::with_capacity(256);
+    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim_end() != "ZINV1" {
         return Vec::new();
     }
-    let Some(hdr) = lines.next() else { return Vec::new() };
-    let mut hp = hdr.split_whitespace();
+    line.clear();
+    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        return Vec::new();
+    }
+    let mut hp = line.split_whitespace();
     let n_files: usize = hp.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let avgdl: f32 = hp.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0).max(1.0);
     if n_files == 0 {
@@ -996,7 +1052,12 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
     let b = 0.75f32;
     let n_f = n_files as f32;
 
-    for ln in lines {
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let ln = line.trim_end_matches(&['\n', '\r'][..]);
         if let Some(rest) = ln.strip_prefix("F\t") {
             if let Some((path, dl_s)) = rest.rsplit_once('\t') {
                 let dl: f32 = dl_s.parse().unwrap_or(1.0);
@@ -1004,6 +1065,9 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
             }
         } else if let Some(rest) = ln.strip_prefix("T\t") {
             let Some((term, plist)) = rest.split_once('\t') else { continue };
+            if term > max_q {
+                break;
+            }
             if !q_set.contains(term) {
                 continue;
             }

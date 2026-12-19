@@ -294,38 +294,51 @@ impl Graph {
     }
 
     pub fn is_noise_path(p: &str) -> bool {
-        let low = p.to_lowercase();
-        let has_dir = |d: &str| {
-            let mid = format!("/{d}/");
-            let pre = format!("{d}/");
-            low.contains(&mid) || low.starts_with(&pre)
-        };
-        low.ends_with(".md")
-            || low.contains("changelog")
-            || low.contains(".stories.")
-            || low.contains(".test.")
-            || low.contains(".spec.")
-            || low.contains("/test_")
-            || low.starts_with("test_")
-            || low.contains("/mock_")
-            || low.starts_with("mock_")
-            || has_dir("tests")
-            || has_dir("testing")
-            || has_dir("test")
-            || has_dir("testutils")
-            || has_dir("mocks")
-            || has_dir("extern")
-            || has_dir("vendor")
-            || has_dir("_vendor")
-            || has_dir("vendored")
-            || has_dir("third_party")
-            || has_dir("3rdparty")
-            || has_dir("examples")
-            || has_dir("example")
-            || has_dir("doc")
-            || has_dir("docs")
-            || has_dir("benchmarks")
-            || has_dir("benchmark")
+        // Zero-alloc ASCII case-insensitive check
+        let mut parts = p.split('/').peekable();
+        while let Some(seg) = parts.next() {
+            let is_last = parts.peek().is_none();
+            if !is_last {
+                if seg.eq_ignore_ascii_case("tests")
+                    || seg.eq_ignore_ascii_case("testing")
+                    || seg.eq_ignore_ascii_case("test")
+                    || seg.eq_ignore_ascii_case("testutils")
+                    || seg.eq_ignore_ascii_case("mocks")
+                    || seg.eq_ignore_ascii_case("extern")
+                    || seg.eq_ignore_ascii_case("vendor")
+                    || seg.eq_ignore_ascii_case("_vendor")
+                    || seg.eq_ignore_ascii_case("vendored")
+                    || seg.eq_ignore_ascii_case("third_party")
+                    || seg.eq_ignore_ascii_case("3rdparty")
+                    || seg.eq_ignore_ascii_case("examples")
+                    || seg.eq_ignore_ascii_case("example")
+                    || seg.eq_ignore_ascii_case("doc")
+                    || seg.eq_ignore_ascii_case("docs")
+                    || seg.eq_ignore_ascii_case("benchmarks")
+                    || seg.eq_ignore_ascii_case("benchmark")
+                {
+                    return true;
+                }
+            } else {
+                let b = seg.as_bytes();
+                let starts = |pre: &[u8]| b.len() >= pre.len() && b[..pre.len()].eq_ignore_ascii_case(pre);
+                let ends = |suf: &[u8]| b.len() >= suf.len() && b[b.len() - suf.len()..].eq_ignore_ascii_case(suf);
+                if ends(b".md") || starts(b"test_") || starts(b"mock_") {
+                    return true;
+                }
+                if seg.len() >= 6 {
+                    let low = seg.to_ascii_lowercase();
+                    if low.contains("changelog")
+                        || low.contains(".stories.")
+                        || low.contains(".test.")
+                        || low.contains(".spec.")
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub fn is_noise_node(&self, id: u32) -> bool {

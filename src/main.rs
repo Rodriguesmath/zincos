@@ -142,17 +142,28 @@ fn main() -> ExitCode {
             }
         }
         "ctx" => {
-            if args.len() < 2 {
-                eprintln!("E:usage: zincos ctx \"<task>\" [-i idx] [-b tokens]");
+            let from_stdin = args[1..].iter().any(|a| a == "--from-stdin");
+            let task = if from_stdin {
+                match intel::draft_query_from_stdin() {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("E:{e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else if args.len() >= 2 && !args[1].starts_with('-') {
+                args[1].clone()
+            } else {
+                eprintln!("E:usage: zincos ctx \"<task>\" | --from-stdin [-i idx] [-b tokens]");
                 return ExitCode::FAILURE;
-            }
+            };
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
             let budget = find_flag(&args[1..], "-b")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(400);
-            match intel::cmd_ctx(&args[1], &idx, budget) {
+            match intel::cmd_ctx(&task, &idx, budget) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS
@@ -235,7 +246,7 @@ fn main() -> ExitCode {
         }
         "loc" => {
             if args.len() < 2 {
-                eprintln!("E:usage: zincos loc \"<goal>\" [-i idx] [-n limit]");
+                eprintln!("E:usage: zincos loc \"<goal>\" [-i idx] [-n limit] [--coarse]");
                 return ExitCode::FAILURE;
             }
             let idx = find_flag(&args[1..], "-i")
@@ -244,7 +255,8 @@ fn main() -> ExitCode {
             let limit = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
-            match tools::cmd_loc(&args[1], &idx, limit) {
+            let coarse = args[1..].iter().any(|a| a == "--coarse");
+            match tools::cmd_loc(&args[1], &idx, limit, coarse) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS
@@ -531,8 +543,10 @@ mod tests {
         assert!(q_kc.contains(":k"));
         let idx_loc = tmp.join("loc.idx");
         g.save(&idx_loc).unwrap();
-        let loc_out = tools::cmd_loc("verify token", &idx_loc, 5).unwrap();
+        let loc_out = tools::cmd_loc("verify token", &idx_loc, 5, false).unwrap();
         assert!(loc_out.contains("src/auth.py ->") && loc_out.contains("verify_token"));
+        let loc_coarse = tools::cmd_loc("verify token", &idx_loc, 5, true).unwrap();
+        assert!(loc_coarse.contains("src/auth.py") && !loc_coarse.contains("->"));
 
         let gp = tools::cmd_grep("verify_token", &tmp).unwrap();
         assert!(gp.contains("src/auth.py") && gp.contains("4:def verify_token"));

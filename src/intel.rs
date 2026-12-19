@@ -143,7 +143,79 @@ fn u_shape_order<T>(items: Vec<T>) -> Vec<T> {
     out
 }
 
-/// `zincos ctx "<task>" [-i idx] [-b tokens]` — SpecRover + CoCoMIC + RepoFuse + U-shape context pack.
+/// RIG/SPADE: extract key build/test commands from Makefile, package.json, Cargo.toml, pyproject.toml.
+pub fn project_targets(root: &Path) -> Vec<String> {
+    let mut tgts = Vec::new();
+    if let Ok(mk) = fs::read_to_string(root.join("Makefile")) {
+        for line in mk.lines() {
+            if let Some((name, _)) = line.split_once(':') {
+                let t = name.trim();
+                if matches!(t, "test" | "check" | "lint" | "build" | "format" | "frontend-test" | "backend-test") {
+                    tgts.push(format!("make {t}"));
+                }
+            }
+        }
+    }
+    for pkg in ["package.json", "frontend/package.json"] {
+        if let Ok(raw) = fs::read_to_string(root.join(pkg)) {
+            let mut in_scripts = false;
+            for line in raw.lines() {
+                let t = line.trim();
+                if t.starts_with("\"scripts\"") {
+                    in_scripts = true;
+                    continue;
+                }
+                if in_scripts && t.starts_with('}') {
+                    break;
+                }
+                if in_scripts {
+                    if let Some((k, _)) = t.split_once(':') {
+                        let key = k.trim().trim_matches('"');
+                        if matches!(key, "test" | "lint" | "build" | "typecheck") {
+                            let label = if pkg.starts_with("frontend/") {
+                                format!("pnpm --dir frontend {key}")
+                            } else {
+                                format!("pnpm {key}")
+                            };
+                            if !tgts.contains(&label) {
+                                tgts.push(label);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.join("Cargo.toml").is_file() {
+        tgts.push("cargo test".to_string());
+    }
+    if root.join("pyproject.toml").is_file() || root.join("backend/pyproject.toml").is_file() {
+        if !tgts.iter().any(|x| x.contains("test")) {
+            tgts.push("pytest".to_string());
+        }
+    }
+    tgts.truncate(4);
+    tgts
+}
+
+/// Extract query terms from a free-form draft/plan on stdin (Draft-Driven Recall).
+pub fn draft_query_from_stdin() -> Result<String, String> {
+    let mut buf = String::new();
+    io::stdin().read_to_string(&mut buf).map_err(|e| format!("stdin:{e}"))?;
+    let mut toks = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_tok in split_ident_tokens(&buf) {
+        if raw_tok.len() >= 3 && seen.insert(raw_tok.clone()) {
+            toks.push(raw_tok);
+            if toks.len() >= 18 {
+                break;
+            }
+        }
+    }
+    Ok(toks.join(" "))
+}
+
+/// `zincos ctx "<task>" [-i idx] [-b tokens] [--from-stdin]` — SpecRover + CoCoMIC + HCP + REPOREASON.
 pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<String, String> {
     let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
     let seeds = bm25_scores(&g, task);
@@ -178,9 +250,13 @@ pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<Stri
     let ordered = u_shape_order(ranked);
 
     let budget_bytes = budget_tokens.max(120) * 4;
-    let mut out = format!("CTX:{task} [U-shape,{budget_tokens}t]\n");
+    let label: String = task.chars().take(48).collect();
+    let mut out = format!("CTX:{label} [U-shape,{budget_tokens}t]\n");
     let mut dep_seen = HashSet::new();
     let mut deps = Vec::new();
+    let mut shown_files = 0usize;
+    let mut caller_set = HashSet::new();
+    let mut test_set = HashSet::new();
 
     for (path, _) in ordered {
         let mut block = format!("@ {path}\n");
@@ -203,8 +279,21 @@ pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<Stri
             break;
         }
         out.push_str(&block);
+        shown_files += 1;
 
         if let Some(&fid) = file_id_map.get(&path) {
+            for &(_, src) in &g.in_adj[fid as usize] {
+                let sn = &g.nodes[src as usize];
+                if sn.path == path {
+                    continue;
+                }
+                let low = sn.path.to_lowercase();
+                if low.contains(".test.") || low.contains(".spec.") || low.contains("test_") {
+                    test_set.insert(sn.path.clone());
+                } else if !g.is_noise_node(src) {
+                    caller_set.insert(sn.path.clone());
+                }
+            }
             for &(op, dst) in &g.out_adj[fid as usize] {
                 if op == Op::Call && deps.len() < 6 {
                     let dn = &g.nodes[dst as usize];
@@ -226,6 +315,12 @@ pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<Stri
             out.push('\n');
         }
     }
+    let tgts = project_targets(Path::new("."));
+    if !tgts.is_empty() {
+        out.push_str(&format!("TGT:{}\n", tgts.join(" | ")));
+    }
+    // REPOREASON aggregation summary line
+    out.push_str(&format!("AGG: {}f {}c {}t\n", shown_files, caller_set.len(), test_set.len()));
     Ok(out)
 }
 

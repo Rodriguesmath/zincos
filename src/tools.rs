@@ -651,8 +651,8 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
     Ok(out)
 }
 
-/// `zincos loc "<goal>" [-i idx] [-n limit]` — Agentless + LocAgent + SubgraphRAG dynamic elbow cutoff.
-pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize) -> Result<String, String> {
+/// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG.
+pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Result<String, String> {
     let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
     let seeds = bm25_scores(&g, goal);
     if seeds.iter().all(|&x| x <= 0.0) {
@@ -670,7 +670,7 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize) -> Result<String, Stri
         if s > *e {
             *e = s;
         }
-        if node.kind != Kind::File {
+        if !coarse && node.kind != Kind::File {
             file_syms
                 .entry(node.path.clone())
                 .or_default()
@@ -688,7 +688,9 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize) -> Result<String, Stri
         if score < cutoff && !out.is_empty() {
             break;
         }
-        if let Some(syms) = file_syms.get_mut(&path) {
+        if coarse {
+            out.push_str(&format!("{path}\n"));
+        } else if let Some(syms) = file_syms.get_mut(&path) {
             syms.sort_by_key(|x| x.0);
             let list: Vec<String> = syms
                 .iter()

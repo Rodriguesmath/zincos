@@ -24,6 +24,7 @@ const SKIP_DIRS: &[&str] = &[
     "dist-packages",
     "doxygen",
     "CMSIS",
+    "managed_components",
 ];
 
 const MAX_FILE_BYTES: u64 = 512 * 1024;
@@ -126,6 +127,52 @@ fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &HashMap<String, u32>) 
     None
 }
 
+fn load_simple_gitignore(root: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(root.join(".gitignore")) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+        .map(|l| l.trim_start_matches('/').trim_end_matches('/').to_string())
+        .filter(|l| !l.is_empty() && !l.contains('*'))
+        .take(64)
+        .collect()
+}
+
+fn load_ts_aliases(root: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for cfg in ["tsconfig.json", "frontend/tsconfig.json", "jsconfig.json"] {
+        let Ok(raw) = fs::read_to_string(root.join(cfg)) else { continue };
+        let prefix = if cfg.contains('/') {
+            format!("{}/", cfg.rsplit_once('/').unwrap().0)
+        } else {
+            String::new()
+        };
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.contains("/*") && t.contains(':') {
+                if let Some((k, v)) = t.split_once(':') {
+                    let key = k.trim().trim_matches('"').trim_end_matches('*').to_string();
+                    let val = v
+                        .trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches([',', ']'])
+                        .trim()
+                        .trim_matches('"')
+                        .trim_end_matches('*')
+                        .trim_start_matches("./")
+                        .to_string();
+                    if !key.is_empty() && !val.is_empty() {
+                        out.push((key, format!("{prefix}{val}")));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn scan_dir(root: &Path) -> Graph {
     let mut g = Graph::default();
     let mut files_data: Vec<FileData> = Vec::new();
@@ -133,10 +180,21 @@ pub fn scan_dir(root: &Path) -> Graph {
     let mut file_by_stem: HashMap<String, u32> = HashMap::new();
     let mut file_by_rel: HashMap<String, u32> = HashMap::new();
     let stopwords: HashSet<&str> = STOPWORDS.iter().copied().collect();
+    let ignored = load_simple_gitignore(root);
+    let ts_aliases = load_ts_aliases(root);
 
-    walk(root, root, &mut g, &mut files_data, &mut sym_by_name, &mut file_by_stem, &mut file_by_rel);
+    walk(
+        root,
+        root,
+        &mut g,
+        &mut files_data,
+        &mut sym_by_name,
+        &mut file_by_stem,
+        &mut file_by_rel,
+        &ignored,
+    );
 
-    // Pass 2: imports (relative first!), extends/impl, and high-signal call/reference edges
+    // Pass 2: imports (relative + ts aliases first!), barrel re-exports, extends/impl, calls
     for fd in &files_data {
         if fd.lang == Lang::Md {
             continue;
@@ -147,12 +205,26 @@ pub fn scan_dir(root: &Path) -> Graph {
             if trimmed.is_empty() || is_comment(trimmed, fd.lang) {
                 continue;
             }
-            // Relative imports take priority over stem fallback
             let mut matched_rel = false;
             if let Some(rel_spec) = extract_relative_import(trimmed, fd.lang) {
                 if let Some(tid) = resolve_rel_spec(&fd.rel, &rel_spec, &file_by_rel) {
-                    g.add_edge(fd.file_id, Op::Import, tid);
+                    let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
+                    g.add_edge(fd.file_id, op, tid);
                     matched_rel = true;
+                }
+            } else if fd.lang == Lang::Js && !ts_aliases.is_empty() {
+                if let Some(spec) = extract_js_spec(trimmed) {
+                    for (ak, av) in &ts_aliases {
+                        if let Some(rest) = spec.strip_prefix(ak.as_str()) {
+                            let target = format!("{av}{rest}");
+                            if let Some(tid) = resolve_rel_spec("", &target, &file_by_rel) {
+                                let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
+                                g.add_edge(fd.file_id, op, tid);
+                                matched_rel = true;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             if !matched_rel {
@@ -213,6 +285,7 @@ fn walk(
     sym_by_name: &mut HashMap<String, Vec<u32>>,
     file_by_stem: &mut HashMap<String, u32>,
     file_by_rel: &mut HashMap<String, u32>,
+    ignored: &[String],
 ) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
@@ -222,6 +295,14 @@ fn walk(
     for entry in entries.flatten() {
         let p = entry.path();
         if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            let rel_s = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if ignored.iter().any(|ig| ig == name || ig == &rel_s) {
+                continue;
+            }
             if p.is_dir() {
                 if SKIP_DIRS.contains(&name) || name.starts_with('.') || is_venv_dir(&p) {
                     continue;
@@ -235,7 +316,7 @@ fn walk(
     paths.sort();
     for p in paths {
         if p.is_dir() {
-            walk(root, &p, g, files_data, sym_by_name, file_by_stem, file_by_rel);
+            walk(root, &p, g, files_data, sym_by_name, file_by_stem, file_by_rel, ignored);
             continue;
         }
         let Some(lang) = detect_lang(&p) else { continue };
@@ -419,6 +500,15 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             None
         }
     }
+}
+
+fn extract_js_spec(t: &str) -> Option<&str> {
+    if (t.starts_with("import ") || t.starts_with("export ")) && t.contains(" from ") {
+        let pos = t.rfind(['\'', '"'])?;
+        let start = t[..pos].rfind(['\'', '"'])?;
+        return Some(&t[start + 1..pos]);
+    }
+    None
 }
 
 fn extract_relative_import(t: &str, lang: Lang) -> Option<String> {

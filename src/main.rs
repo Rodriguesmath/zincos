@@ -24,11 +24,32 @@ fn main() -> ExitCode {
         "b" | "build" => {
             let (root, out_path) = parse_build_args(&args[1..]);
             let t0 = Instant::now();
+            let mt_path = PathBuf::from(format!("{}.mtimes", out_path.display()));
+            let cur_manifest = intel::compute_manifest(&root);
+            if out_path.is_file() && mt_path.is_file() {
+                if let Ok(prev) = fs::read_to_string(&mt_path) {
+                    if prev == cur_manifest {
+                        if let Ok(g) = Graph::load(&out_path) {
+                            let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+                            println!(
+                                "UP2DATE N{} E{} F{} {}B {}ms",
+                                g.nodes.len(),
+                                g.edges.len(),
+                                g.files,
+                                bytes,
+                                t0.elapsed().as_millis()
+                            );
+                            return ExitCode::SUCCESS;
+                        }
+                    }
+                }
+            }
             let g = scan::scan_dir(&root);
             if let Err(e) = g.save(&out_path) {
                 eprintln!("E:save:{e}");
                 return ExitCode::FAILURE;
             }
+            let _ = fs::write(&mt_path, cur_manifest);
             let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             println!(
                 "N{} E{} F{} {}B {}ms",
@@ -290,6 +311,67 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        "anchor" => {
+            if args.len() < 2 {
+                eprintln!("E:usage: zincos anchor <file:line|file:sym>");
+                return ExitCode::FAILURE;
+            }
+            match intel::cmd_anchor(&args[1]) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "mem" => {
+            let mem_path = find_flag(&args[1..], "-f")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(".zincos/mem.tsv"));
+            let mut rest = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "-f" {
+                    i += 2;
+                    continue;
+                }
+                rest.push(args[i].clone());
+                i += 1;
+            }
+            match intel::cmd_mem(&rest, &mem_path) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "check" => {
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let cmd_pos = args.iter().position(|a| a == "--");
+            let argv: &[String] = match cmd_pos {
+                Some(p) => &args[p + 1..],
+                None => &args[1..],
+            };
+            match intel::cmd_check(&idx, argv) {
+                Ok((ok, out)) => {
+                    print!("{out}");
+                    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "s" | "stats" => {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
@@ -346,15 +428,17 @@ fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 
 fn print_help() {
     println!(
-        "zincos b [dir] [-o idx]                                build (denoised PR + Zipf IDs)\n\
+        "zincos b [dir] [-o idx]                                build (incremental mtime)\n\
          zincos ctx \"<task>\" [-i idx] [-b tokens]               U-shape context + DEPS pack\n\
          zincos sim <sym|term> [-i idx] [-n limit]              RepoFuse analogy finder\n\
          zincos loc \"<goal>\" [-i idx] [-n limit]                file->sym->line localization\n\
-         zincos q \"<dsl>\" [-i idx]                              graph DSL (a~b~c Steiner)\n\
+         zincos q \"<dsl>\" [-i idx]                              graph DSL (a~b~c, *elbow)\n\
          zincos m <file|dir> [limit] [-b tokens]                skeleton / knapsack repo map\n\
-         zincos sig <file>                                      full signatures, no bodies\n\
+         zincos sig <file> | anchor <file:line|sym>             signatures / unique edit anchor\n\
          zincos x <spec> [--lean] [--slice v] [--hint g] [--deps]\n\
          zincos trace [file] [-i idx] | log [file] [-n lines]   stacktrace->graph / log prune\n\
+         zincos check [-i idx] -- <cmd...>                      OK or compact log+trace\n\
+         zincos mem [add e f | clear | q] [-f file]             episodic error->fix memory\n\
          zincos g <pat> [dir] | d [args] | impact [--topo]      grep / diff / change-impact\n\
          zincos s [-i idx] | gain                               stats / token savings"
     );

@@ -446,3 +446,278 @@ pub fn file_value_density(path: &Path) -> (usize, usize, Vec<String>) {
     }
     (score, bytes, syms)
 }
+
+/// `zincos anchor <file:line|file:sym>` — minimal unique contiguous block for 1st-try edits.
+pub fn cmd_anchor(spec: &str) -> Result<String, String> {
+    let (file_s, sel) = spec
+        .rsplit_once(':')
+        .ok_or("usage: zincos anchor <file:line|file:sym>")?;
+    let p = Path::new(file_s);
+    if !p.is_file() {
+        return Err(format!("not found: {file_s}"));
+    }
+    let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
+    let lines: Vec<&str> = raw.lines().collect();
+    if lines.is_empty() {
+        return Err("empty file".to_string());
+    }
+    let target_line = if let Ok(ln) = sel.parse::<usize>() {
+        ln
+    } else {
+        let lang = detect_lang_pub(p);
+        let mut found = None;
+        for (i, line) in lines.iter().enumerate() {
+            if let Some(l) = lang {
+                if let Some((_k, name, _e)) = extract_def_pub(line, l) {
+                    if name == sel {
+                        found = Some(i + 1);
+                        break;
+                    }
+                }
+            } else if line.contains(sel) {
+                found = Some(i + 1);
+                break;
+            }
+        }
+        found.ok_or_else(|| format!("symbol not found: {sel}"))?
+    };
+    if target_line == 0 || target_line > lines.len() {
+        return Err("line out of range".to_string());
+    }
+    let center = target_line - 1;
+    let mut s = center;
+    let mut e = center;
+    for radius in 0..=6usize {
+        s = center.saturating_sub(radius);
+        e = (center + radius).min(lines.len() - 1);
+        let cand = lines[s..=e].join("\n");
+        let occ = raw.matches(&cand).count();
+        if occ == 1 {
+            return Ok(format!(
+                "{}#{}-{} [unique]\n{}\n",
+                p.display(),
+                s + 1,
+                e + 1,
+                cand
+            ));
+        }
+    }
+    let cand = lines[s..=e].join("\n");
+    Ok(format!(
+        "{}#{}-{} [ambiguous]\n{}\n",
+        p.display(),
+        s + 1,
+        e + 1,
+        cand
+    ))
+}
+
+/// `zincos mem [add <err> <fix> | clear | <query>]` — opt-in Reflexion episodic memory (.zincos/mem.tsv).
+pub fn cmd_mem(args: &[String], mem_path: &Path) -> Result<String, String> {
+    if args.is_empty() || (args[0] != "add" && args[0] != "clear") {
+        let Ok(raw) = fs::read_to_string(mem_path) else {
+            return Ok("mem:empty\n".to_string());
+        };
+        let q = args.first().map(|s| s.to_lowercase());
+        let mut out = String::new();
+        for line in raw.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(ref needle) = q {
+                if !line.to_lowercase().contains(needle) {
+                    continue;
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        return Ok(if out.is_empty() { "mem:0hit\n".to_string() } else { out });
+    }
+    if args[0] == "clear" {
+        let _ = fs::remove_file(mem_path);
+        return Ok("mem:cleared\n".to_string());
+    }
+    // add <err> <fix>
+    if args.len() < 3 {
+        return Err("usage: zincos mem add \"<err>\" \"<fix>\"".to_string());
+    }
+    if let Some(parent) = mem_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let err_s = args[1].replace(['\t', '\n'], " ");
+    let fix_s = args[2].replace(['\t', '\n'], " ");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(mem_path)
+        .map_err(|e| format!("mem:{e}"))?;
+    use std::io::Write;
+    writeln!(f, "{err_s}\t->\t{fix_s}").map_err(|e| format!("mem:{e}"))?;
+    Ok("mem:ok\n".to_string())
+}
+
+/// `zincos check [-i idx] -- <cmd...>` — RefineCoder closed-loop verify (OK=2 tok, FAIL=log+trace).
+pub fn cmd_check(idx_path: &Path, cmd_argv: &[String]) -> Result<(bool, String), String> {
+    if cmd_argv.is_empty() {
+        return Err("usage: zincos check [-i idx] -- <cmd...>".to_string());
+    }
+    let output = std::process::Command::new(&cmd_argv[0])
+        .args(&cmd_argv[1..])
+        .output()
+        .map_err(|e| format!("exec:{e}"))?;
+    if output.status.success() {
+        return Ok((true, "OK\n".to_string()));
+    }
+    let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
+    let err_s = String::from_utf8_lossy(&output.stderr);
+    if !err_s.trim().is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&err_s);
+    }
+    let code = output.status.code().unwrap_or(-1);
+    let mut out = format!("FAIL rc={code}\n");
+    out.push_str(&compact_log_str(&combined, 40));
+    if idx_path.is_file() {
+        if let Ok(tr) = trace_str(&combined, idx_path) {
+            if tr != "0frame\n" && tr != "0match\n" {
+                out.push_str("TRACE:\n");
+                out.push_str(&tr);
+            }
+        }
+    }
+    Ok((false, out))
+}
+
+fn compact_log_str(raw: &str, max_lines: usize) -> String {
+    let mut out = String::new();
+    let mut prev: Option<String> = None;
+    let mut rep = 0usize;
+    let mut ext_skipped = 0usize;
+    let mut emitted = 0usize;
+    for raw_line in raw.lines() {
+        let clean = strip_ansi(raw_line);
+        let t = clean.trim_end();
+        if t.trim().is_empty() {
+            continue;
+        }
+        if is_ext_frame(t) {
+            ext_skipped += 1;
+            continue;
+        }
+        if ext_skipped > 0 {
+            if rep > 0 {
+                out.push_str(&format!("  [x{}]\n", rep + 1));
+                rep = 0;
+                prev = None;
+            }
+            if emitted < max_lines {
+                out.push_str(&format!("...[+{ext_skipped} ext]\n"));
+                emitted += 1;
+            }
+            ext_skipped = 0;
+        }
+        if prev.as_deref() == Some(t) {
+            rep += 1;
+            continue;
+        }
+        if rep > 0 {
+            out.push_str(&format!("  [x{}]\n", rep + 1));
+            rep = 0;
+        }
+        if emitted >= max_lines {
+            out.push_str("...\n");
+            break;
+        }
+        prev = Some(t.to_string());
+        let snip: String = t.chars().take(160).collect();
+        out.push_str(&snip);
+        out.push('\n');
+        emitted += 1;
+    }
+    if rep > 0 {
+        out.push_str(&format!("  [x{}]\n", rep + 1));
+    }
+    if ext_skipped > 0 && emitted < max_lines {
+        out.push_str(&format!("...[+{ext_skipped} ext]\n"));
+    }
+    out
+}
+
+fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
+    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let frames = extract_trace_frames(raw);
+    if frames.is_empty() {
+        return Ok("0frame\n".to_string());
+    }
+    let mut seen = HashSet::new();
+    let mut out = String::new();
+    for (fp, ln) in frames {
+        let matched_file = g
+            .nodes
+            .iter()
+            .find(|n| n.kind == Kind::File && (fp == n.path || fp.ends_with(&format!("/{}", n.path))));
+        let Some(fnode) = matched_file else { continue };
+        if !seen.insert((fnode.id, ln)) {
+            continue;
+        }
+        let sym = g
+            .nodes
+            .iter()
+            .filter(|n| n.path == fnode.path && n.kind != Kind::File && n.line <= ln)
+            .max_by_key(|n| n.line);
+        let sym_desc = sym
+            .map(|s| format!("{}:{}@{}", s.kind.as_char(), s.name, s.line))
+            .unwrap_or_else(|| "file".to_string());
+        let mut callers = Vec::new();
+        for &(op, src) in g.in_adj[fnode.id as usize].iter().take(4) {
+            if matches!(op, Op::Import | Op::Call) {
+                callers.push(to_b36(src));
+            }
+        }
+        if callers.is_empty() {
+            out.push_str(&format!("{}#{} -> {sym_desc}\n", fnode.path, ln));
+        } else {
+            out.push_str(&format!("{}#{} -> {sym_desc} <{}\n", fnode.path, ln, callers.join(",")));
+        }
+        if seen.len() >= 10 {
+            break;
+        }
+    }
+    Ok(if out.is_empty() { "0match\n".to_string() } else { out })
+}
+
+/// LightRAG-style fast mtime manifest check so unchanged repos skip rescanning completely.
+pub fn compute_manifest(root: &Path) -> String {
+    let mut entries = Vec::new();
+    collect_mtimes(root, root, &mut entries);
+    entries.sort();
+    entries.join("\n")
+}
+
+fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        if p.is_dir() {
+            if crate::scan::is_skipped_dir(name) || name.starts_with('.') {
+                continue;
+            }
+            collect_mtimes(root, &p, out);
+        } else if detect_lang_pub(&p).is_some() {
+            if let Ok(meta) = fs::metadata(&p) {
+                let mt = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                out.push(format!("{rel}\t{mt}\t{}", meta.len()));
+            }
+        }
+    }
+}

@@ -61,6 +61,11 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
                 .then(a.cmp(&b))
         });
         order.truncate(limit.clamp(1, 40));
+        // SubgraphRAG-style dynamic elbow cutoff: drop weak tail (<15% of top score)
+        if let Some(&top_id) = order.first() {
+            let cutoff = ranks[top_id as usize] * 0.15;
+            order.retain(|&id| id == top_id || ranks[id as usize] >= cutoff);
+        }
         let keep: HashSet<u32> = order.iter().copied().collect();
         let mut edges = Vec::new();
         for &u in &order {

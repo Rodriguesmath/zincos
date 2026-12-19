@@ -279,6 +279,93 @@ fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<(usize, Str
     kept
 }
 
+/// LLMLingua-2 + Selective Context: collapse multi-line docstrings to 1st line and monotonous runs.
+fn lean_collapse(rows: Vec<(usize, String)>, lang: Option<Lang>) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut in_doc = false;
+    let mut doc_delim = "";
+    let mut doc_skipped = 0usize;
+    let mut run_sig: Option<(usize, char)> = None;
+    let mut run_count = 0usize;
+    let mut run_buf: Vec<(usize, String)> = Vec::new();
+
+    let flush_run = |out: &mut Vec<(usize, String)>, buf: &mut Vec<(usize, String)>| {
+        if buf.len() >= 5 {
+            out.push(buf[0].clone());
+            out.push((0, format!("...[+{}L sim]", buf.len() - 2)));
+            out.push(buf[buf.len() - 1].clone());
+        } else {
+            out.append(buf);
+        }
+        buf.clear();
+    };
+
+    for (ln, text) in rows {
+        if ln == 0 {
+            flush_run(&mut out, &mut run_buf);
+            run_sig = None;
+            run_count = 0;
+            out.push((ln, text));
+            continue;
+        }
+        let t = text.trim();
+        if matches!(lang, Some(Lang::Py)) {
+            if in_doc {
+                if t.contains(doc_delim) {
+                    in_doc = false;
+                    if doc_skipped > 0 {
+                        out.push((0, format!("...[+{doc_skipped}L doc]")));
+                        doc_skipped = 0;
+                    }
+                } else {
+                    doc_skipped += 1;
+                }
+                continue;
+            }
+            for delim in ["\"\"\"", "'''"] {
+                if t.starts_with(delim) && t.matches(delim).count() == 1 {
+                    flush_run(&mut out, &mut run_buf);
+                    run_sig = None;
+                    run_count = 0;
+                    out.push((ln, text.clone()));
+                    in_doc = true;
+                    doc_delim = delim;
+                    break;
+                }
+            }
+            if in_doc {
+                continue;
+            }
+        }
+        if is_low_entropy_comment(t, lang) {
+            continue;
+        }
+        let indent = text.bytes().take_while(|&b| b == b' ').count();
+        let last_ch = t.chars().last().unwrap_or(' ');
+        let is_data_line = matches!(last_ch, ',' | ';') && !t.starts_with("return ");
+        let sig = if is_data_line { Some((indent, last_ch)) } else { None };
+        if sig.is_some() && sig == run_sig {
+            run_count += 1;
+            run_buf.push((ln, text));
+        } else {
+            flush_run(&mut out, &mut run_buf);
+            run_sig = sig;
+            run_count = if sig.is_some() { 1 } else { 0 };
+            if sig.is_some() {
+                run_buf.push((ln, text));
+            } else {
+                out.push((ln, text));
+            }
+        }
+        let _ = run_count;
+    }
+    flush_run(&mut out, &mut run_buf);
+    if doc_skipped > 0 {
+        out.push((0, format!("...[+{doc_skipped}L doc]")));
+    }
+    out
+}
+
 fn render_block(
     block: &[(usize, &str)],
     lang: Option<Lang>,
@@ -294,6 +381,9 @@ fn render_block(
     if let Some(h) = hint {
         rows = hint_filter_lines(rows, h);
     }
+    if lean {
+        rows = lean_collapse(rows, lang);
+    }
     let mut out = String::new();
     let mut prev_text: Option<String> = None;
     let mut rep = 0usize;
@@ -305,9 +395,6 @@ fn render_block(
             }
             out.push_str(&format!("  {text}\n"));
             prev_text = None;
-            continue;
-        }
-        if lean && is_low_entropy_comment(text.trim(), lang) {
             continue;
         }
         let rendered = if lean { lean_line(&text) } else { text };

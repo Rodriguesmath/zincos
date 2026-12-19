@@ -946,6 +946,78 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
                     }
                 }
             }
+            // Stage-2 score-aware fusion (clamped z-norm, alpha=0.65): preserves sharp .inv/.ninv/PPR
+            // confidence peaks that pure rank-based RRF compresses, with zero extra I/O.
+            {
+                const ALPHA: f32 = 0.65;
+                let mut inv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+                let mut inv_top1 = 0.0f32;
+                let mut inv_top2 = 0.0f32;
+                for (path, s) in &body_ranked {
+                    if *s > 0.0 && !Graph::is_noise_path(path) {
+                        inv_raw.insert(path.as_str(), *s);
+                        if *s > inv_top1 {
+                            inv_top2 = inv_top1;
+                            inv_top1 = *s;
+                        } else if *s > inv_top2 {
+                            inv_top2 = *s;
+                        }
+                    }
+                }
+                let mut ninv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+                let mut ppr_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+                for pid in 0..np {
+                    if fg.path_noise[pid] { continue; }
+                    let p = fg.paths[pid];
+                    if fused.contains_key(p) {
+                        if p_bm25[pid] > 0.0 { ninv_raw.insert(p, p_bm25[pid]); }
+                        if p_ppr[pid] > 0.0 { ppr_raw.insert(p, p_ppr[pid]); }
+                    }
+                }
+
+                fn norm_clamped_z<'a>(m: &crate::graph::FxHashMap<&'a str, f32>) -> crate::graph::FxHashMap<&'a str, f32> {
+                    let mut out: crate::graph::FxHashMap<&'a str, f32> = crate::graph::FxHashMap::default();
+                    if m.is_empty() { return out; }
+                    let cnt = m.len() as f32;
+                    let mean = m.values().copied().sum::<f32>() / cnt;
+                    let var = m.values().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / cnt;
+                    let sigma = var.sqrt();
+                    if sigma < 1e-9 { return out; }
+                    let mut max_z = 0.0f32;
+                    for (&k, &v) in m {
+                        let z = ((v - mean) / (sigma + 1e-9)).max(0.0);
+                        if z > max_z { max_z = z; }
+                        out.insert(k, z);
+                    }
+                    if max_z > 0.0 {
+                        for v in out.values_mut() { *v /= max_z; }
+                    }
+                    out
+                }
+
+                let inv_n = norm_clamped_z(&inv_raw);
+                let ninv_n = norm_clamped_z(&ninv_raw);
+                let ppr_n = norm_clamped_z(&ppr_raw);
+
+                let sharp_peak = inv_top2 > 0.0 && (inv_top1 / inv_top2) >= 1.5;
+                let (w_inv, w_ninv, w_ppr) = if sharp_peak {
+                    (0.65f32, 0.25f32, 0.10f32)
+                } else {
+                    (0.50f32, 0.35f32, 0.15f32)
+                };
+
+                let max_rrf = fused.values().copied().fold(0.0f32, f32::max);
+                if max_rrf > 0.0 {
+                    for (&path, score) in fused.iter_mut() {
+                        let rrf_norm = *score / max_rrf;
+                        let s_inv = *inv_n.get(path).unwrap_or(&0.0);
+                        let s_ninv = *ninv_n.get(path).unwrap_or(&0.0);
+                        let s_ppr = *ppr_n.get(path).unwrap_or(&0.0);
+                        let chan = w_inv * s_inv + w_ninv * s_ninv + w_ppr * s_ppr;
+                        *score = ALPHA * rrf_norm + (1.0 - ALPHA) * chan;
+                    }
+                }
+            }
             let hints = literal_hints(goal);
             if !hints.is_empty() {
                 for (path, score) in fused.iter_mut() {
@@ -963,7 +1035,7 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
                             || (eff_stem.len() >= 5 && eff_stem == h.as_str())
                     });
                     if exact {
-                        *score += 0.015;
+                        *score += 0.18;
                     }
                 }
             }

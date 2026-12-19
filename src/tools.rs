@@ -651,6 +651,66 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
     Ok(out)
 }
 
+/// Extract traceback file paths (Python `File "...", line N` & JS/TS `at fn (path:line:col)`)
+/// with geometric decay favoring innermost repository frames.
+fn extract_traceback_frames(goal: &str) -> Vec<(String, f32)> {
+    let mut frames: Vec<String> = Vec::new();
+    for line in goal.lines() {
+        let t = line.trim();
+        // Python: File "path/to/file.py", line 123, in func
+        if let Some(rest) = t.strip_prefix("File \"") {
+            if let Some((path, _)) = rest.split_once('"') {
+                let p = path.replace('\\', "/");
+                if p.ends_with(".py")
+                    && !p.contains("site-packages/")
+                    && !p.contains("dist-packages/")
+                    && !p.contains("/lib/python")
+                    && !p.starts_with("<")
+                {
+                    frames.push(p);
+                }
+            }
+        } else if t.starts_with("at ") && t.contains(':') {
+            // JS/TS: at func (src/foo.ts:12:34) or at src/foo.ts:12:34
+            let inner = if let Some((_, rhs)) = t.rsplit_once('(') {
+                rhs.trim_end_matches(')')
+            } else {
+                t.trim_start_matches("at ").trim()
+            };
+            if let Some((path, _)) = inner.split_once(':') {
+                let p = path.replace('\\', "/");
+                if (p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+                    && !p.contains("node_modules/")
+                {
+                    frames.push(p);
+                }
+            }
+        }
+    }
+    // Innermost frames (end of traceback) get highest weight (geometric decay 0.72)
+    let mut out = Vec::new();
+    for (idx, p) in frames.into_iter().rev().enumerate() {
+        let w = 0.030 * 0.72f32.powi(idx.min(6) as i32);
+        out.push((p.to_lowercase(), w));
+    }
+    out
+}
+
+/// Measure fraction of code-like tokens (snake_case, CamelCase, paths, CLI flags) in query.
+fn code_token_density(goal: &str) -> f32 {
+    let mut total = 0usize;
+    let mut codey = 0usize;
+    for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
+        if raw.len() < 3 { continue; }
+        total += 1;
+        let has_upper_mid = raw.chars().skip(1).any(|c| c.is_ascii_uppercase());
+        if raw.contains('_') || raw.contains('/') || raw.starts_with("--") || has_upper_mid || raw.contains('.') {
+            codey += 1;
+        }
+    }
+    if total == 0 { 0.5 } else { codey as f32 / total as f32 }
+}
+
 /// Extract lowercase literal filename/path hints from a goal/issue text.
 fn literal_hints(goal: &str) -> Vec<String> {
     let mut hints = Vec::new();
@@ -856,15 +916,34 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
 
         let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
             const RRF_K: f32 = 25.0;
+            // Adaptive RRF weights based on query code-token density:
+            // symbol/path-heavy queries trust graph+.ninv more; prose queries trust body .inv more.
+            let density = code_token_density(goal);
+            let w_graph = 0.90 + 0.30 * density; // 0.90 (prose) .. 1.20 (code-heavy)
+            let w_body = 1.10 - 0.25 * density;  // 1.10 (prose) .. 0.85 (code-heavy)
             let mut fused: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
             for (i, &(path, s)) in graph_ranked.iter().take(60).enumerate() {
                 if s > 0.0 {
-                    *fused.entry(path).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
+                    *fused.entry(path).or_insert(0.0) += w_graph / (RRF_K + (i as f32) + 1.0);
                 }
             }
             for (i, (path, _)) in body_ranked.iter().enumerate() {
                 if !Graph::is_noise_path(path) {
-                    *fused.entry(path.as_str()).or_insert(0.0) += 0.95 / (RRF_K + (i as f32) + 1.0);
+                    *fused.entry(path.as_str()).or_insert(0.0) += w_body / (RRF_K + (i as f32) + 1.0);
+                }
+            }
+            // Traceback frames (innermost repo frame gets strongest boost)
+            let tb_frames = extract_traceback_frames(goal);
+            if !tb_frames.is_empty() {
+                for &p_str in &fg.paths {
+                    if Graph::is_noise_path(p_str) { continue; }
+                    let low = p_str.to_lowercase();
+                    for (fp, w) in &tb_frames {
+                        if fp.ends_with(low.as_str()) || low.ends_with(fp.as_str()) {
+                            *fused.entry(p_str).or_insert(0.0) += *w;
+                            break;
+                        }
+                    }
                 }
             }
             let hints = literal_hints(goal);

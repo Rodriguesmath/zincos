@@ -833,12 +833,157 @@ fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> Vec<f32> {
     scores
 }
 
+struct Anchors {
+    inv: crate::graph::FxHashMap<String, f32>,
+    ninv: crate::graph::FxHashMap<String, f32>,
+    path_hints: Vec<String>,
+}
+
+fn is_code_ext(s: &str) -> bool {
+    matches!(
+        s,
+        "py" | "ts" | "tsx" | "jsx" | "rs" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "rb"
+    )
+}
+
+fn is_hex_hash(s: &str) -> bool {
+    (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn add_anchor_tokens(
+    m: &mut crate::graph::FxHashMap<String, f32>,
+    text: &str,
+    w: f32,
+) {
+    for t in crate::dsl::split_ident_tokens(text) {
+        if t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()) {
+            let e = m.entry(t).or_insert(0.0);
+            if w > *e {
+                *e = w;
+            }
+        }
+    }
+}
+
+fn extract_anchors(goal: &str) -> Anchors {
+    let mut inv: crate::graph::FxHashMap<String, f32> = crate::graph::FxHashMap::default();
+    let mut ninv: crate::graph::FxHashMap<String, f32> = crate::graph::FxHashMap::default();
+    let mut path_hints: Vec<String> = Vec::new();
+
+    let bytes = goal.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' && (i + 1 >= bytes.len() || bytes[i + 1] != b'`') {
+            let start = i + 1;
+            if let Some(rel_end) = bytes[start..].iter().position(|&b| b == b'`' || b == b'\n') {
+                let end = start + rel_end;
+                let span = end - start;
+                if bytes[end] == b'`' && (2..=80).contains(&span) {
+                    if let Ok(s) = std::str::from_utf8(&bytes[start..end]) {
+                        add_anchor_tokens(&mut inv, s, 3.0);
+                        add_anchor_tokens(&mut ninv, s, 2.0);
+                    }
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    for line in goal.lines() {
+        let t = line.trim();
+        let is_tb = t.starts_with("File \"")
+            || t.starts_with("Traceback")
+            || t.contains("at 0x")
+            || t.contains("panic!");
+        if is_tb {
+            add_anchor_tokens(&mut inv, t, 4.0);
+            add_anchor_tokens(&mut ninv, t, 4.0);
+            if let Some(rest) = t.strip_prefix("File \"") {
+                if let Some((p, _)) = rest.split_once('"') {
+                    let norm = p.replace('\\', "/").to_lowercase();
+                    if norm.ends_with(".py")
+                        && !norm.contains("site-packages/")
+                        && !norm.contains("dist-packages/")
+                        && !norm.contains("/lib/python")
+                    {
+                        path_hints.push(norm);
+                    }
+                }
+            }
+        }
+    }
+
+    for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
+        let tok = raw.trim_matches(|c: char| c == '.' || c == '#');
+        if tok.len() < 3 {
+            continue;
+        }
+        let low = tok.to_ascii_lowercase();
+        let has_path = tok.contains('/')
+            && tok
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'));
+        let has_code_ext = tok
+            .rsplit_once('.')
+            .map(|(_, ext)| is_code_ext(&ext.to_ascii_lowercase()))
+            .unwrap_or(false);
+        if has_path || has_code_ext {
+            if !path_hints.contains(&low) {
+                path_hints.push(low.clone());
+            }
+            add_anchor_tokens(&mut inv, tok, 4.0);
+            add_anchor_tokens(&mut ninv, tok, 4.0);
+            continue;
+        }
+        let first_upper = tok.as_bytes()[0].is_ascii_uppercase();
+        if first_upper
+            && (tok.ends_with("Error")
+                || tok.ends_with("Exception")
+                || tok.ends_with("Warning")
+                || tok.ends_with("Timeout")
+                || tok.ends_with("Panic"))
+        {
+            add_anchor_tokens(&mut inv, tok, 3.0);
+            add_anchor_tokens(&mut ninv, tok, 3.0);
+            continue;
+        }
+        if tok.contains('.') {
+            let parts: Vec<&str> = tok.split('.').collect();
+            if (2..=3).contains(&parts.len())
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                add_anchor_tokens(&mut ninv, tok, 3.0);
+            }
+        }
+        if raw.starts_with('#') && tok.bytes().all(|b| b.is_ascii_digit()) {
+            let e = inv.entry(low.clone()).or_insert(0.0);
+            if 2.0 > *e { *e = 2.0; }
+            let en = ninv.entry(low).or_insert(0.0);
+            if 2.0 > *en { *en = 2.0; }
+        } else if is_hex_hash(&low) {
+            let e = inv.entry(low.clone()).or_insert(0.0);
+            if 2.0 > *e { *e = 2.0; }
+            let en = ninv.entry(low).or_insert(0.0);
+            if 2.0 > *en { *en = 2.0; }
+        }
+    }
+
+    Anchors { inv, ninv, path_hints }
+}
+
 /// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG + RRF(BM25F).
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Result<String, String> {
     let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
+    let anchors = extract_anchors(goal);
+    let inv_extra = if anchors.inv.is_empty() { None } else { Some(&anchors.inv) };
+    let ninv_extra = if anchors.ninv.is_empty() { None } else { Some(&anchors.ninv) };
     let body_ranked = if inv_path.is_file() {
-        crate::intel::query_inv_bm25(&inv_path, goal, 60)
+        crate::intel::query_inv_bm25_w(&inv_path, goal, 60, inv_extra)
     } else {
         Vec::new()
     };
@@ -846,7 +991,7 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
     // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
     if let Some(fg) = Graph::load_fast_loc(&raw_idx) {
         let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
-        let seeds = Graph::query_node_inv(&ninv_path, goal, fg.n_nodes())
+        let seeds = Graph::query_node_inv_w(&ninv_path, goal, fg.n_nodes(), ninv_extra)
             .unwrap_or_else(|| bm25_fast_loc(&fg, goal));
         let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
         if !has_graph_seeds && body_ranked.is_empty() {
@@ -1018,7 +1163,12 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
                     }
                 }
             }
-            let hints = literal_hints(goal);
+            let mut hints = literal_hints(goal);
+            for ph in &anchors.path_hints {
+                if !hints.contains(ph) {
+                    hints.push(ph.clone());
+                }
+            }
             if !hints.is_empty() {
                 for (path, score) in fused.iter_mut() {
                     let low = path.to_lowercase();

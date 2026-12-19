@@ -147,22 +147,68 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         return Ok(fmt_nodes(g, &ids, false));
     }
 
-    // Shortest path: id1~id2
-    if let Some((a_s, b_s)) = q.split_once('~') {
-        let a = from_b36(a_s.trim()).ok_or("bad src id")?;
-        let b = from_b36(b_s.trim()).ok_or("bad dst id")?;
-        match g.shortest_path(a, b) {
-            Some((nodes, edges, directed)) => {
-                let mut out = if directed {
-                    String::new()
-                } else {
-                    "~u\n".to_string()
-                };
-                out.push_str(&fmt_subgraph(g, &nodes, &edges));
-                return Ok(out);
-            }
-            None => return Ok("0path\n".to_string()),
+    // Shortest path / multi-terminal Steiner bridge: a~b or a~b~c...
+    if q.contains('~') {
+        let parts: Vec<&str> = q.split('~').map(str::trim).filter(|s| !s.is_empty()).collect();
+        if parts.len() < 2 {
+            return Err("bad path query".to_string());
         }
+        let mut terminals = Vec::with_capacity(parts.len());
+        for p in parts {
+            terminals.push(from_b36(p).ok_or("bad terminal id")?);
+        }
+        if terminals.len() == 2 {
+            match g.shortest_path(terminals[0], terminals[1]) {
+                Some((nodes, edges, directed)) => {
+                    let mut out = if directed { String::new() } else { "~u\n".to_string() };
+                    out.push_str(&fmt_subgraph(g, &nodes, &edges));
+                    return Ok(out);
+                }
+                None => return Ok("0path\n".to_string()),
+            }
+        }
+        // Greedy Steiner connector (G-Retriever-inspired)
+        let mut tree_nodes: Vec<u32> = vec![terminals[0]];
+        let mut seen: HashSet<u32> = [terminals[0]].into_iter().collect();
+        let mut tree_edges: Vec<Edge> = Vec::new();
+        let mut any_undir = false;
+        for &target in &terminals[1..] {
+            if seen.contains(&target) {
+                continue;
+            }
+            let mut best: Option<(Vec<u32>, Vec<Edge>, bool)> = None;
+            for &anchor in &tree_nodes {
+                if let Some(cand) = g.shortest_path(anchor, target) {
+                    let better = best
+                        .as_ref()
+                        .map_or(true, |b| cand.0.len() < b.0.len() || (cand.0.len() == b.0.len() && cand.2 && !b.2));
+                    if better {
+                        best = Some(cand);
+                    }
+                }
+            }
+            if let Some((nodes, edges, dir)) = best {
+                if !dir {
+                    any_undir = true;
+                }
+                for n in nodes {
+                    if seen.insert(n) {
+                        tree_nodes.push(n);
+                    }
+                }
+                for e in edges {
+                    if !tree_edges.contains(&e) {
+                        tree_edges.push(e);
+                    }
+                }
+            }
+        }
+        if tree_nodes.len() <= 1 {
+            return Ok("0path\n".to_string());
+        }
+        let mut out = if any_undir { "~u\n".to_string() } else { String::new() };
+        out.push_str(&fmt_subgraph(g, &tree_nodes, &tree_edges));
+        return Ok(out);
     }
 
     Err(format!("unknown query: {q}"))

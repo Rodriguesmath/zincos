@@ -1,5 +1,6 @@
 mod dsl;
 mod graph;
+mod intel;
 mod scan;
 mod tools;
 
@@ -91,16 +92,99 @@ fn main() -> ExitCode {
         }
         "x" | "extract" => {
             if args.len() < 2 {
-                eprintln!("E:usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>]");
+                eprintln!("E:usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>] [--deps]");
                 return ExitCode::FAILURE;
             }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
             let lean = args[1..].iter().any(|a| a == "--lean" || a == "-l");
+            let want_deps = args[1..].iter().any(|a| a == "--deps");
             let slice_var = find_flag(&args[1..], "--slice");
             let hint = find_flag(&args[1..], "--hint");
             match tools::cmd_extract(&args[1], &idx, lean, slice_var, hint) {
+                Ok(mut out) => {
+                    if want_deps {
+                        let file_part = args[1].rsplit_once(':').map(|(f, _)| f).unwrap_or(&args[1]);
+                        if let Some(d) = intel::deps_for_file(Path::new(file_part), &idx, 8) {
+                            out.push_str(&d);
+                        }
+                    }
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "ctx" => {
+            if args.len() < 2 {
+                eprintln!("E:usage: zincos ctx \"<task>\" [-i idx] [-b tokens]");
+                return ExitCode::FAILURE;
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let budget = find_flag(&args[1..], "-b")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(400);
+            match intel::cmd_ctx(&args[1], &idx, budget) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "sim" => {
+            if args.len() < 2 {
+                eprintln!("E:usage: zincos sim <symbol_or_term> [-i idx] [-n limit]");
+                return ExitCode::FAILURE;
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let limit = find_flag(&args[1..], "-n")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(8);
+            match intel::cmd_sim(&args[1], &idx, limit) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "trace" => {
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let input_file = args[1..].iter().find(|a| !a.starts_with('-') && Some(a.as_str()) != find_flag(&args[1..], "-i")).map(String::as_str);
+            match intel::cmd_trace(input_file, &idx) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "log" => {
+            let max_lines = find_flag(&args[1..], "-n")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(80);
+            let input_file = args[1..].iter().find(|a| !a.starts_with('-') && Some(a.as_str()) != find_flag(&args[1..], "-n")).map(String::as_str);
+            match intel::cmd_log(input_file, max_lines) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS
@@ -153,6 +237,7 @@ fn main() -> ExitCode {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let topo = args[1..].iter().any(|a| a == "--topo");
             let mut git_args = Vec::new();
             let mut i = 1;
             while i < args.len() {
@@ -160,10 +245,14 @@ fn main() -> ExitCode {
                     i += 2;
                     continue;
                 }
+                if args[i] == "--topo" {
+                    i += 1;
+                    continue;
+                }
                 git_args.push(args[i].clone());
                 i += 1;
             }
-            match tools::cmd_impact(&idx, &git_args) {
+            match tools::cmd_impact(&idx, &git_args, topo) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS
@@ -257,15 +346,17 @@ fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 
 fn print_help() {
     println!(
-        "zincos b [dir] [-o idx]                           build (denoised PR + Zipf IDs)\n\
-         zincos loc \"<goal>\" [-i idx] [-n limit]           file->sym->line localization\n\
-         zincos q \"<dsl>\" [-i idx]                         query graph\n\
-         zincos m <file|dir> [limit] [-b tokens]           symbol skeleton / repo map\n\
-         zincos sig <file>                                 signatures only (no bodies)\n\
-         zincos x <spec> [--lean] [--slice v] [--hint g]   extract / dep / hint slice\n\
-         zincos g <pat> [dir] | d [args] | impact          grep / diff / change-impact\n\
-         zincos s [-i idx] | gain                          stats / token savings\n\
-         DSL: ?bm25[:n] *ppr[:n] ^kcore !id >id[:d] <id[:d] a~b #n @K[:n]"
+        "zincos b [dir] [-o idx]                                build (denoised PR + Zipf IDs)\n\
+         zincos ctx \"<task>\" [-i idx] [-b tokens]               U-shape context + DEPS pack\n\
+         zincos sim <sym|term> [-i idx] [-n limit]              RepoFuse analogy finder\n\
+         zincos loc \"<goal>\" [-i idx] [-n limit]                file->sym->line localization\n\
+         zincos q \"<dsl>\" [-i idx]                              graph DSL (a~b~c Steiner)\n\
+         zincos m <file|dir> [limit] [-b tokens]                skeleton / knapsack repo map\n\
+         zincos sig <file>                                      full signatures, no bodies\n\
+         zincos x <spec> [--lean] [--slice v] [--hint g] [--deps]\n\
+         zincos trace [file] [-i idx] | log [file] [-n lines]   stacktrace->graph / log prune\n\
+         zincos g <pat> [dir] | d [args] | impact [--topo]      grep / diff / change-impact\n\
+         zincos s [-i idx] | gain                               stats / token savings"
     );
 }
 

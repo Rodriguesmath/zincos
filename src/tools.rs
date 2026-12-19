@@ -111,42 +111,43 @@ pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Res
     }
 
     if target.is_dir() {
-        let mut out = String::new();
         let mut files = Vec::new();
         collect_code_files(target, target, &mut files, MAX_GREP_FILES);
         let mut raw_bytes = 0usize;
-        let mut shown = 0usize;
+        // Greedy value/cost knapsack (LongCodeZip) when budget is set
+        let mut rows: Vec<(f32, String)> = Vec::new();
         for (rel, full) in &files {
-            if shown >= limit {
-                out.push_str(&format!("+{}\n", files.len() - shown));
-                break;
-            }
-            let Ok(content) = fs::read_to_string(full) else { continue };
-            raw_bytes += content.len();
-            let Some(lang) = detect_lang_pub(full) else { continue };
-            let mut syms = Vec::new();
-            for line in content.lines() {
-                if let Some((_k, name, is_exp)) = extract_def_pub(line, lang) {
-                    if is_exp || syms.len() < 4 {
-                        syms.push(name);
-                    }
-                    if syms.len() >= 6 {
-                        break;
-                    }
-                }
-            }
+            let (score, bytes, syms) = crate::intel::file_value_density(full);
+            raw_bytes += bytes;
             let row = if syms.is_empty() {
                 format!("{rel}\n")
             } else {
                 format!("{rel}: {}\n", syms.join(","))
             };
+            let density = if budget_bytes.is_some() {
+                (score as f32) / (row.len().max(1) as f32)
+            } else {
+                0.0
+            };
+            rows.push((density, row));
+        }
+        if budget_bytes.is_some() {
+            rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        let mut out = String::new();
+        let mut shown = 0usize;
+        for (_, row) in &rows {
+            if shown >= limit {
+                out.push_str(&format!("+{}\n", rows.len() - shown));
+                break;
+            }
             if let Some(bb) = budget_bytes {
                 if out.len() + row.len() > bb {
-                    out.push_str(&format!("+{}\n", files.len() - shown));
+                    out.push_str(&format!("+{}\n", rows.len() - shown));
                     break;
                 }
             }
-            out.push_str(&row);
+            out.push_str(row);
             shown += 1;
         }
         log_gain("m", raw_bytes, out.len());
@@ -615,8 +616,8 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize) -> Result<String, Stri
     Ok(out)
 }
 
-/// `zincos impact [-i idx] [git-diff-args...]` — change-impact analysis over git diff (CodePlan-style).
-pub fn cmd_impact(idx_path: &Path, git_args: &[String]) -> Result<String, String> {
+/// `zincos impact [-i idx] [--topo] [git-diff-args...]` — change-impact + UNTESTED + optional topo order.
+pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<String, String> {
     let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
     let mut cmd = Command::new("git");
     cmd.arg("diff").arg("--name-only").args(git_args);
@@ -636,37 +637,57 @@ pub fn cmd_impact(idx_path: &Path, git_args: &[String]) -> Result<String, String
     let changed_set: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
     let mut callers: BTreeSet<String> = BTreeSet::new();
     let mut tests: BTreeSet<String> = BTreeSet::new();
+    let mut untested: BTreeSet<String> = BTreeSet::new();
+    let mut depth_map: BTreeMap<String, usize> = BTreeMap::new();
     let mut matched = 0usize;
 
     for node in &g.nodes {
         if node.kind == crate::graph::Kind::File && changed_set.contains(node.path.as_str()) {
             matched += 1;
             let (ids, _) = g.bfs(node.id, 2, false, 40);
-            for cid in ids {
-                let cn = &g.nodes[cid as usize];
+            let mut has_test = false;
+            for (pos, cid) in ids.iter().enumerate() {
+                let cn = &g.nodes[*cid as usize];
                 if changed_set.contains(cn.path.as_str()) {
                     continue;
                 }
                 let low = cn.path.to_lowercase();
                 if low.contains(".test.") || low.contains(".spec.") || low.contains("test_") {
                     tests.insert(cn.path.clone());
-                } else if !g.is_noise_node(cid) {
+                    has_test = true;
+                } else if !g.is_noise_node(*cid) {
                     callers.insert(cn.path.clone());
+                    let entry = depth_map.entry(cn.path.clone()).or_insert(pos);
+                    if pos < *entry {
+                        *entry = pos;
+                    }
                 }
+            }
+            if !has_test && !g.is_noise_node(node.id) {
+                untested.insert(node.path.clone());
             }
         }
     }
 
     let mut out = format!("CHG:{} MATCH:{matched}\n", changed.len());
     if !callers.is_empty() {
-        let list: Vec<&str> = callers.iter().take(20).map(String::as_str).collect();
-        out.push_str(&format!("IMP:{}\n", list.join(" ")));
+        let mut list: Vec<String> = callers.into_iter().collect();
+        if topo {
+            list.sort_by_key(|p| (*depth_map.get(p).unwrap_or(&99), p.clone()));
+        }
+        list.truncate(20);
+        let label = if topo { "IMP[topo]" } else { "IMP" };
+        out.push_str(&format!("{label}:{}\n", list.join(" ")));
     }
     if !tests.is_empty() {
         let list: Vec<&str> = tests.iter().take(15).map(String::as_str).collect();
         out.push_str(&format!("TST:{}\n", list.join(" ")));
     }
-    if callers.is_empty() && tests.is_empty() {
+    if !untested.is_empty() {
+        let list: Vec<&str> = untested.iter().take(12).map(String::as_str).collect();
+        out.push_str(&format!("UNTESTED:{}\n", list.join(" ")));
+    }
+    if out.lines().count() == 1 {
         out.push_str("IMP:0\n");
     }
     Ok(out)

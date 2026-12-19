@@ -1,0 +1,465 @@
+use crate::graph::{Graph, Kind, Op};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".agents",
+    "graphify-out",
+    ".zincos",
+    ".next",
+    "coverage",
+    ".cache",
+    ".pytest_cache",
+    ".ruff_cache",
+];
+
+const MAX_FILE_BYTES: u64 = 512 * 1024;
+const MAX_CALLS_PER_FILE: usize = 60;
+
+const STOPWORDS: &[&str] = &[
+    "get", "set", "new", "run", "len", "str", "int", "err", "log", "map", "key", "val", "var",
+    "let", "def", "for", "try", "add", "pop", "has", "out", "tmp", "res", "req", "ret", "idx",
+    "num", "min", "max", "all", "any", "sum", "fmt", "use", "pub", "mod", "box", "vec", "opt",
+    "arg", "cmd", "url", "dir", "pos", "end", "top", "row", "col", "img", "src", "dst", "buf",
+    "data", "item", "list", "dict", "name", "type", "code", "line", "path", "file", "test", "init",
+    "self", "this", "none", "null", "true", "false", "main", "open", "read", "next", "push", "sort",
+    "join", "find", "trim", "from", "into", "with", "then", "else", "elif", "case", "loop", "send",
+    "recv", "drop", "copy", "move", "size", "keys", "vals", "text", "info", "warn", "note", "args",
+    "props", "state", "style", "class", "value", "error", "index", "count", "start", "close", "write",
+    "print", "parse", "match", "check", "apply", "clone", "strip", "split", "range", "items",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    Py,
+    Js,
+    Rs,
+    Go,
+    C,
+    Md,
+}
+
+pub fn is_skipped_dir(name: &str) -> bool {
+    SKIP_DIRS.contains(&name)
+}
+
+pub fn detect_lang_pub(path: &Path) -> Option<Lang> {
+    detect_lang(path)
+}
+
+pub fn extract_def_pub(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
+    extract_def(line, lang)
+}
+
+fn detect_lang(path: &Path) -> Option<Lang> {
+    let name = path.file_name()?.to_str()?;
+    if name.ends_with(".min.js") || name.ends_with(".min.css") || name.ends_with(".d.ts") {
+        return None;
+    }
+    match path.extension()?.to_str()? {
+        "py" => Some(Lang::Py),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::Js),
+        "rs" => Some(Lang::Rs),
+        "go" => Some(Lang::Go),
+        "c" | "h" | "cpp" | "hpp" | "cc" => Some(Lang::C),
+        "md" => Some(Lang::Md),
+        _ => None,
+    }
+}
+
+struct FileData {
+    file_id: u32,
+    lang: Lang,
+    content: String,
+}
+
+pub fn scan_dir(root: &Path) -> Graph {
+    let mut g = Graph::default();
+    let mut files_data: Vec<FileData> = Vec::new();
+    let mut sym_by_name: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut file_by_stem: HashMap<String, u32> = HashMap::new();
+    let stopwords: HashSet<&str> = STOPWORDS.iter().copied().collect();
+
+    walk(root, root, &mut g, &mut files_data, &mut sym_by_name, &mut file_by_stem);
+
+    // Pass 2: imports, extends/impl, and high-signal call/reference edges
+    for fd in &files_data {
+        if fd.lang == Lang::Md {
+            continue;
+        }
+        let mut emitted = 0usize;
+        for line in fd.content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || is_comment(trimmed, fd.lang) {
+                continue;
+            }
+            // Imports
+            for imp in extract_imports(trimmed, fd.lang) {
+                if let Some(&target_file) = file_by_stem.get(&imp) {
+                    g.add_edge(fd.file_id, Op::Import, target_file);
+                } else if let Some(ids) = sym_by_name.get(&imp) {
+                    if ids.len() == 1 {
+                        g.add_edge(fd.file_id, Op::Import, ids[0]);
+                    }
+                }
+            }
+            // Inheritance / impl
+            if let Some(base) = extract_extend(trimmed, fd.lang) {
+                if let Some(ids) = sym_by_name.get(&base) {
+                    if ids.len() <= 2 {
+                        for &tid in ids {
+                            g.add_edge(fd.file_id, Op::Extend, tid);
+                        }
+                    }
+                }
+            }
+            // Calls: ident followed by '('
+            if emitted < MAX_CALLS_PER_FILE {
+                for ident in extract_calls(trimmed) {
+                    if ident.len() < 4 || stopwords.contains(ident.as_str()) {
+                        continue;
+                    }
+                    if let Some(ids) = sym_by_name.get(&ident) {
+                        if ids.len() <= 2 {
+                            for &tid in ids {
+                                if g.nodes[tid as usize].kind == Kind::Fn
+                                    || g.nodes[tid as usize].kind == Kind::Class
+                                {
+                                    g.add_edge(fd.file_id, Op::Call, tid);
+                                    emitted += 1;
+                                }
+                            }
+                        }
+                    }
+                    if emitted >= MAX_CALLS_PER_FILE {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    g.reorder_by_pagerank()
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    g: &mut Graph,
+    files_data: &mut Vec<FileData>,
+    sym_by_name: &mut HashMap<String, Vec<u32>>,
+    file_by_stem: &mut HashMap<String, u32>,
+) {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut paths = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            if p.is_dir() {
+                if SKIP_DIRS.contains(&name) || name.starts_with('.') {
+                    continue;
+                }
+                paths.push(p);
+            } else {
+                paths.push(p);
+            }
+        }
+    }
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            walk(root, &p, g, files_data, sym_by_name, file_by_stem);
+            continue;
+        }
+        let Some(lang) = detect_lang(&p) else { continue };
+        let Ok(meta) = fs::metadata(&p) else { continue };
+        if meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&p) else { continue };
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let file_id = g.add_node(Kind::File, stem.clone(), rel.clone(), 1);
+        if lang != Lang::Md && !stem.is_empty() && stem != "index" && stem != "__init__" && stem != "mod" {
+            file_by_stem.entry(stem).or_insert(file_id);
+        }
+
+        for (idx, line) in content.lines().enumerate() {
+            let line_no = (idx + 1) as u32;
+            if let Some((kind, name, is_export)) = extract_def(line, lang) {
+                let sid = g.add_node(kind, name.clone(), rel.clone(), line_no);
+                g.add_edge(file_id, Op::Define, sid);
+                if is_export {
+                    g.add_edge(file_id, Op::Export, sid);
+                }
+                if name.len() >= 3 {
+                    sym_by_name.entry(name).or_default().push(sid);
+                }
+            }
+        }
+
+        files_data.push(FileData { file_id, lang, content });
+    }
+}
+
+fn is_comment(trimmed: &str, lang: Lang) -> bool {
+    match lang {
+        Lang::Py => trimmed.starts_with('#'),
+        Lang::Md => false,
+        _ => trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*'),
+    }
+}
+
+fn take_ident(s: &str) -> Option<String> {
+    let end = s
+        .char_indices()
+        .take_while(|(i, c)| {
+            if *i == 0 {
+                c.is_ascii_alphabetic() || *c == '_'
+            } else {
+                c.is_ascii_alphanumeric() || *c == '_'
+            }
+        })
+        .last()
+        .map(|(i, c)| i + c.len_utf8())?;
+    let id = &s[..end];
+    if id.is_empty() { None } else { Some(id.to_string()) }
+}
+
+fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
+    let t = line.trim();
+    match lang {
+        Lang::Py => {
+            if let Some(rest) = t.strip_prefix("async def ") {
+                return take_ident(rest).map(|n| (Kind::Fn, n, false));
+            }
+            if let Some(rest) = t.strip_prefix("def ") {
+                return take_ident(rest).map(|n| (Kind::Fn, n, false));
+            }
+            if let Some(rest) = t.strip_prefix("class ") {
+                return take_ident(rest).map(|n| (Kind::Class, n, false));
+            }
+            None
+        }
+        Lang::Js => {
+            let (is_exp, s) = match t.strip_prefix("export ") {
+                Some(r) => {
+                    let r = r.strip_prefix("default ").unwrap_or(r);
+                    (true, r)
+                }
+                None => (false, t),
+            };
+            let s = s.strip_prefix("async ").unwrap_or(s);
+            if let Some(r) = s.strip_prefix("function ") {
+                return take_ident(r).map(|n| (Kind::Fn, n, is_exp));
+            }
+            if let Some(r) = s.strip_prefix("class ") {
+                return take_ident(r).map(|n| (Kind::Class, n, is_exp));
+            }
+            if let Some(r) = s.strip_prefix("interface ") {
+                return take_ident(r).map(|n| (Kind::Type, n, is_exp));
+            }
+            if let Some(r) = s.strip_prefix("type ") {
+                return take_ident(r).map(|n| (Kind::Type, n, is_exp));
+            }
+            if is_exp {
+                if let Some(r) = s.strip_prefix("const ") {
+                    return take_ident(r).map(|n| {
+                        let k = if s.contains("=>") { Kind::Fn } else { Kind::Val };
+                        (k, n, true)
+                    });
+                }
+            }
+            None
+        }
+        Lang::Rs => {
+            let (is_pub, s) = if let Some(r) = t.strip_prefix("pub ") {
+                let r = r.strip_prefix("(crate) ").unwrap_or(r);
+                (true, r)
+            } else {
+                (false, t)
+            };
+            let s = s.strip_prefix("async ").unwrap_or(s);
+            if let Some(r) = s.strip_prefix("fn ") {
+                return take_ident(r).map(|n| (Kind::Fn, n, is_pub));
+            }
+            if let Some(r) = s.strip_prefix("struct ") {
+                return take_ident(r).map(|n| (Kind::Class, n, is_pub));
+            }
+            if let Some(r) = s.strip_prefix("trait ") {
+                return take_ident(r).map(|n| (Kind::Class, n, is_pub));
+            }
+            if let Some(r) = s.strip_prefix("enum ") {
+                return take_ident(r).map(|n| (Kind::Type, n, is_pub));
+            }
+            if let Some(r) = s.strip_prefix("type ") {
+                return take_ident(r).map(|n| (Kind::Type, n, is_pub));
+            }
+            None
+        }
+        Lang::Go => {
+            if let Some(r) = t.strip_prefix("func ") {
+                let r = if r.starts_with('(') {
+                    r.split(')').nth(1).map(str::trim_start).unwrap_or(r)
+                } else {
+                    r
+                };
+                return take_ident(r).map(|n| {
+                    let exp = n.chars().next().map_or(false, |c| c.is_ascii_uppercase());
+                    (Kind::Fn, n, exp)
+                });
+            }
+            if let Some(r) = t.strip_prefix("type ") {
+                return take_ident(r).map(|n| {
+                    let k = if r.contains("struct") || r.contains("interface") {
+                        Kind::Class
+                    } else {
+                        Kind::Type
+                    };
+                    (k, n, false)
+                });
+            }
+            None
+        }
+        Lang::C => {
+            if let Some(r) = t.strip_prefix("struct ") {
+                if r.contains('{') {
+                    return take_ident(r).map(|n| (Kind::Class, n, false));
+                }
+            }
+            if let Some(r) = t.strip_prefix("class ") {
+                return take_ident(r).map(|n| (Kind::Class, n, false));
+            }
+            None
+        }
+        Lang::Md => {
+            if t.starts_with("# ") || t.starts_with("## ") || t.starts_with("### ") {
+                let heading = t.trim_start_matches('#').trim();
+                if !heading.is_empty() {
+                    let short = heading.chars().take(48).collect::<String>();
+                    return Some((Kind::Heading, short, false));
+                }
+            }
+            None
+        }
+    }
+}
+
+fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
+    let mut out = Vec::new();
+    match lang {
+        Lang::Py => {
+            if let Some(r) = t.strip_prefix("from ") {
+                if let Some(mod_part) = r.split_whitespace().next() {
+                    if let Some(last) = mod_part.trim_start_matches('.').split('.').last() {
+                        if !last.is_empty() {
+                            out.push(last.to_string());
+                        }
+                    }
+                }
+            } else if let Some(r) = t.strip_prefix("import ") {
+                if let Some(mod_part) = r.split_whitespace().next() {
+                    if let Some(last) = mod_part.split('.').last() {
+                        out.push(last.trim_end_matches(',').to_string());
+                    }
+                }
+            }
+        }
+        Lang::Js => {
+            if (t.starts_with("import ") || t.starts_with("export ")) && t.contains(" from ") {
+                if let Some(pos) = t.rfind(['\'', '"']) {
+                    let before = &t[..pos];
+                    if let Some(start) = before.rfind(['\'', '"']) {
+                        let spec = &before[start + 1..];
+                        if let Some(stem) = spec.rsplit('/').next() {
+                            let clean = stem.trim_end_matches(".ts").trim_end_matches(".tsx").trim_end_matches(".js");
+                            if !clean.is_empty() && clean != "index" {
+                                out.push(clean.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Lang::Rs => {
+            if let Some(r) = t.strip_prefix("use ") {
+                for seg in r.split("::").filter(|s| !s.is_empty()) {
+                    if let Some(id) = take_ident(seg.trim_start_matches('{')) {
+                        if id != "crate" && id != "self" && id != "super" && id != "std" {
+                            out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn extract_extend(t: &str, lang: Lang) -> Option<String> {
+    match lang {
+        Lang::Py => {
+            if t.starts_with("class ") && t.contains('(') {
+                let inside = t.split('(').nth(1)?.split(')').next()?;
+                let first = inside.split(',').next()?.trim();
+                return take_ident(first);
+            }
+        }
+        Lang::Js => {
+            if let Some(pos) = t.find(" extends ") {
+                return take_ident(&t[pos + 9..]);
+            }
+        }
+        Lang::Rs => {
+            if let Some(r) = t.strip_prefix("impl ") {
+                if let Some(pos) = r.find(" for ") {
+                    return take_ident(r[pos + 5..].trim());
+                }
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+fn extract_calls(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'(' {
+                out.push(line[start..i].to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}

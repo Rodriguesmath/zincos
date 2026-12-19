@@ -1,0 +1,371 @@
+use crate::graph::{from_b36, to_b36, Edge, Graph, Kind};
+use std::collections::{HashMap, HashSet};
+
+pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
+    let q = expr.trim();
+    if q.is_empty() {
+        return Err("empty query".to_string());
+    }
+
+    // BM25 + identifier-split search: ?term[:limit]
+    if let Some(rest) = q.strip_prefix('?') {
+        let (term, limit) = split_limit(rest, 20);
+        let scores = bm25_scores(g, term);
+        let needle = term.to_lowercase();
+        let mut hits: Vec<(u32, f32)> = g
+            .nodes
+            .iter()
+            .filter_map(|n| {
+                let s = scores[n.id as usize];
+                let exact = !needle.is_empty()
+                    && (n.name.to_lowercase().contains(&needle)
+                        || n.path.to_lowercase().contains(&needle));
+                if s > 0.0 || exact {
+                    Some((n.id, s + if exact { 0.5 } else { 0.0 }))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let total = hits.len();
+        hits.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(g.degree(b.0).cmp(&g.degree(a.0)))
+                .then(a.0.cmp(&b.0))
+        });
+        hits.truncate(limit);
+        let ids: Vec<u32> = hits.into_iter().map(|(id, _)| id).collect();
+        let mut out = fmt_nodes(g, &ids, false);
+        if total > ids.len() {
+            out.push_str(&format!("+{}\n", total - ids.len()));
+        }
+        return Ok(out);
+    }
+
+    // Personalized PageRank (BM25-seeded): *query[:limit]
+    if let Some(rest) = q.strip_prefix('*') {
+        let (term, limit) = split_limit(rest, 12);
+        let seeds = bm25_scores(g, term);
+        if seeds.iter().all(|&x| x <= 0.0) {
+            return Ok("0hit\n".to_string());
+        }
+        let ranks = g.pagerank_seeded(16, 0.85, Some(&seeds));
+        let mut order: Vec<u32> = (0..g.nodes.len() as u32)
+            .filter(|&id| !g.is_noise_node(id))
+            .collect();
+        order.sort_by(|&a, &b| {
+            ranks[b as usize]
+                .partial_cmp(&ranks[a as usize])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(&b))
+        });
+        order.truncate(limit.clamp(1, 40));
+        let keep: HashSet<u32> = order.iter().copied().collect();
+        let mut edges = Vec::new();
+        for &u in &order {
+            for &(op, v) in &g.out_adj[u as usize] {
+                if keep.contains(&v) {
+                    edges.push(Edge { src: u, op, dst: v });
+                }
+            }
+        }
+        return Ok(fmt_subgraph(g, &order, &edges));
+    }
+
+    // k-core architectural nucleus: ^limit
+    if let Some(rest) = q.strip_prefix('^') {
+        let limit = if rest.is_empty() {
+            12
+        } else {
+            rest.parse::<usize>().map_err(|_| "bad limit")?
+        };
+        let cores = g.top_kcore(limit.clamp(1, 100));
+        let ids: Vec<u32> = cores.iter().map(|(id, _)| *id).collect();
+        let mut out = fmt_nodes(g, &ids, false);
+        if !cores.is_empty() {
+            let tags: Vec<String> = cores.iter().map(|(id, k)| format!("{}:k{k}", to_b36(*id))).collect();
+            out.push_str(&tags.join(" "));
+            out.push('\n');
+        }
+        return Ok(out);
+    }
+
+    // Explain node: !id
+    if let Some(rest) = q.strip_prefix('!') {
+        let id = from_b36(rest.trim()).ok_or("bad id")?;
+        if id as usize >= g.nodes.len() {
+            return Err("id out of range".to_string());
+        }
+        let mut seen = HashSet::new();
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        seen.insert(id);
+        nodes.push(id);
+        for &(op, v) in g.out_adj[id as usize].iter().take(20) {
+            if seen.insert(v) {
+                nodes.push(v);
+            }
+            edges.push(Edge { src: id, op, dst: v });
+        }
+        for &(op, u) in g.in_adj[id as usize].iter().take(20) {
+            if seen.insert(u) {
+                nodes.push(u);
+            }
+            edges.push(Edge { src: u, op, dst: id });
+        }
+        return Ok(fmt_subgraph(g, &nodes, &edges));
+    }
+
+    // Outgoing / incoming BFS: >id[:depth] or <id[:depth]
+    if q.starts_with('>') || q.starts_with('<') {
+        let outgoing = q.starts_with('>');
+        let (id_s, depth) = split_limit(&q[1..], 2);
+        let id = from_b36(id_s.trim()).ok_or("bad id")?;
+        let depth = depth.clamp(1, 5);
+        let (nodes, edges) = g.bfs(id, depth, outgoing, 35);
+        return Ok(fmt_subgraph(g, &nodes, &edges));
+    }
+
+    // Hubs: #limit
+    if let Some(rest) = q.strip_prefix('#') {
+        let limit = if rest.is_empty() {
+            15
+        } else {
+            rest.parse::<usize>().map_err(|_| "bad limit")?
+        };
+        let hubs = g.top_hubs(limit.clamp(1, 100), None);
+        return Ok(fmt_nodes(g, &hubs, true));
+    }
+
+    // Filter by kind: @K[:limit]
+    if let Some(rest) = q.strip_prefix('@') {
+        let (k_s, limit) = split_limit(rest, 20);
+        let kc = k_s.chars().next().ok_or("missing kind")?;
+        let kind = Kind::from_char(kc).ok_or("bad kind (F,C,f,t,m,v)")?;
+        let ids = g.top_hubs(limit.clamp(1, 100), Some(kind));
+        return Ok(fmt_nodes(g, &ids, false));
+    }
+
+    // Shortest path: id1~id2
+    if let Some((a_s, b_s)) = q.split_once('~') {
+        let a = from_b36(a_s.trim()).ok_or("bad src id")?;
+        let b = from_b36(b_s.trim()).ok_or("bad dst id")?;
+        match g.shortest_path(a, b) {
+            Some((nodes, edges, directed)) => {
+                let mut out = if directed {
+                    String::new()
+                } else {
+                    "~u\n".to_string()
+                };
+                out.push_str(&fmt_subgraph(g, &nodes, &edges));
+                return Ok(out);
+            }
+            None => return Ok("0path\n".to_string()),
+        }
+    }
+
+    Err(format!("unknown query: {q}"))
+}
+
+fn split_ident_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = s.chars().collect();
+    for i in 0..chars.len() {
+        let c = chars[i];
+        if !c.is_alphanumeric() {
+            if !cur.is_empty() {
+                out.push(cur.to_lowercase());
+                cur.clear();
+            }
+            continue;
+        }
+        let prev_lower = i > 0 && chars[i - 1].is_ascii_lowercase();
+        let next_lower = i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase();
+        if c.is_ascii_uppercase() && !cur.is_empty() && (prev_lower || next_lower) {
+            out.push(cur.to_lowercase());
+            cur.clear();
+        }
+        cur.push(c);
+    }
+    if !cur.is_empty() {
+        out.push(cur.to_lowercase());
+    }
+    out
+}
+
+/// Lightweight BM25 (k1=1.2, b=0.75) over identifier-split (name + path) tokens.
+fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
+    let q_toks: Vec<String> = split_ident_tokens(query)
+        .into_iter()
+        .filter(|t| t.len() >= 2)
+        .collect();
+    let n = g.nodes.len();
+    let mut scores = vec![0.0f32; n];
+    if q_toks.is_empty() || n == 0 {
+        return scores;
+    }
+
+    let mut docs: Vec<Vec<String>> = Vec::with_capacity(n);
+    let mut total_len = 0usize;
+    let mut df: HashMap<String, usize> = HashMap::new();
+    let q_set: HashSet<&str> = q_toks.iter().map(String::as_str).collect();
+
+    for node in &g.nodes {
+        let mut toks = split_ident_tokens(&node.name);
+        // Weight name tokens 2x by repeating them once
+        toks.extend(toks.clone());
+        toks.extend(split_ident_tokens(&node.path));
+        total_len += toks.len();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for t in &toks {
+            if q_set.contains(t.as_str()) && seen.insert(t.as_str()) {
+                *df.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
+        docs.push(toks);
+    }
+
+    let avgdl = (total_len as f32 / n as f32).max(1.0);
+    let k1 = 1.2f32;
+    let b = 0.75f32;
+
+    for (i, toks) in docs.iter().enumerate() {
+        let dl = toks.len() as f32;
+        let mut s = 0.0f32;
+        for qt in &q_toks {
+            let tf = toks.iter().filter(|t| *t == qt).count() as f32;
+            if tf == 0.0 {
+                continue;
+            }
+            let df_t = *df.get(qt).unwrap_or(&0) as f32;
+            let idf = ((n as f32 - df_t + 0.5) / (df_t + 0.5) + 1.0).ln();
+            s += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
+        }
+        scores[i] = s;
+    }
+    scores
+}
+
+fn split_limit(s: &str, default: usize) -> (&str, usize) {
+    match s.rsplit_once(':') {
+        Some((left, right)) => match right.parse::<usize>() {
+            Ok(n) => (left, n),
+            Err(_) => (s, default),
+        },
+        None => (s, default),
+    }
+}
+
+/// Compress repeated directory/file paths using a tiny header table:
+///   p0=dir/sub/
+///   id:K:name@p0file#line
+pub fn fmt_nodes(g: &Graph, ids: &[u32], with_degree: bool) -> String {
+    if ids.is_empty() {
+        return String::new();
+    }
+    let mut dir_counts: HashMap<&str, usize> = HashMap::new();
+    for &id in ids {
+        let p = g.nodes[id as usize].path.as_str();
+        if let Some(pos) = p.rfind('/') {
+            let dir = &p[..=pos];
+            if dir.len() >= 8 {
+                *dir_counts.entry(dir).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut dirs: Vec<(&str, usize)> = dir_counts
+        .into_iter()
+        .filter(|(d, c)| *c >= 2 && (*c * (d.len().saturating_sub(3))) > d.len() + 4)
+        .collect();
+    dirs.sort_by(|a, b| (b.1 * b.0.len()).cmp(&(a.1 * a.0.len())));
+    dirs.truncate(6);
+
+    let mut dir_map: HashMap<&str, String> = HashMap::new();
+    let mut out = String::new();
+    for (i, (dir, _)) in dirs.iter().enumerate() {
+        let alias = format!("p{i}");
+        out.push_str(&format!("{alias}={dir}\n"));
+        dir_map.insert(*dir, alias);
+    }
+
+    // Track exact file repeats for even tighter output (e.g., @= reuses previous node's path)
+    let mut last_path: Option<&str> = None;
+    for &id in ids {
+        let n = &g.nodes[id as usize];
+        let p = n.path.as_str();
+        let loc = if last_path == Some(p) {
+            "=".to_string()
+        } else if let Some((dir, alias)) = dir_map
+            .iter()
+            .filter(|(d, _)| p.starts_with(**d))
+            .max_by_key(|(d, _)| d.len())
+        {
+            format!("{alias}/{}", &p[dir.len()..])
+        } else {
+            p.to_string()
+        };
+        last_path = Some(p);
+        if with_degree {
+            out.push_str(&format!(
+                "{}:{}:{}@{}#{} D{}\n",
+                to_b36(id),
+                n.kind.as_char(),
+                n.name,
+                loc,
+                n.line,
+                g.degree(id)
+            ));
+        } else {
+            out.push_str(&format!(
+                "{}:{}:{}@{}#{}\n",
+                to_b36(id),
+                n.kind.as_char(),
+                n.name,
+                loc,
+                n.line
+            ));
+        }
+    }
+    out
+}
+
+/// Incident encoding (Talk like a Graph, ICLR 2024):
+/// groups edges by src then op -> `5o6:d5o7,5o8;x5o7,5o8;i3lw,3a6;>5oi`
+fn fmt_subgraph(g: &Graph, ids: &[u32], edges: &[Edge]) -> String {
+    let mut out = fmt_nodes(g, ids, false);
+    if edges.is_empty() {
+        return out;
+    }
+    let mut src_order: Vec<u32> = Vec::new();
+    let mut by_src: HashMap<u32, Vec<(char, u32)>> = HashMap::new();
+    for e in edges.iter().take(120) {
+        let entry = by_src.entry(e.src).or_insert_with(|| {
+            src_order.push(e.src);
+            Vec::new()
+        });
+        entry.push((e.op.as_char(), e.dst));
+    }
+    let mut groups: Vec<String> = Vec::new();
+    for src in src_order {
+        let list = &by_src[&src];
+        let mut op_order: Vec<char> = Vec::new();
+        let mut by_op: HashMap<char, Vec<String>> = HashMap::new();
+        for &(op_c, dst) in list {
+            let d = by_op.entry(op_c).or_insert_with(|| {
+                op_order.push(op_c);
+                Vec::new()
+            });
+            d.push(to_b36(dst));
+        }
+        let op_parts: Vec<String> = op_order
+            .into_iter()
+            .map(|op_c| format!("{op_c}{}", by_op[&op_c].join(",")))
+            .collect();
+        groups.push(format!("{}:{}", to_b36(src), op_parts.join(";")));
+    }
+    out.push_str(&groups.join(" "));
+    out.push('\n');
+    out
+}

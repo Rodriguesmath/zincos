@@ -1,0 +1,320 @@
+mod dsl;
+mod graph;
+mod scan;
+mod tools;
+
+use graph::Graph;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+const DEFAULT_IDX: &str = ".zincos/idx";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+
+    match args[0].as_str() {
+        "b" | "build" => {
+            let (root, out_path) = parse_build_args(&args[1..]);
+            let t0 = Instant::now();
+            let g = scan::scan_dir(&root);
+            if let Err(e) = g.save(&out_path) {
+                eprintln!("E:save:{e}");
+                return ExitCode::FAILURE;
+            }
+            let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "N{} E{} F{} {}B {}ms",
+                g.nodes.len(),
+                g.edges.len(),
+                g.files,
+                bytes,
+                t0.elapsed().as_millis()
+            );
+            ExitCode::SUCCESS
+        }
+        "q" | "query" => {
+            if args.len() < 2 {
+                eprintln!("E:missing query");
+                return ExitCode::FAILURE;
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let expr = &args[1];
+            let g = match Graph::load(&idx) {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("E:load:{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match dsl::eval(&g, expr) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "m" | "map" => {
+            let target = args
+                .get(1)
+                .filter(|s| !s.starts_with('-'))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let limit = args
+                .get(2)
+                .filter(|s| !s.starts_with('-'))
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(60);
+            let budget = find_flag(&args[1..], "-b").and_then(|s| s.parse::<usize>().ok());
+            match tools::cmd_map(&target, limit, budget) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "x" | "extract" => {
+            if args.len() < 2 {
+                eprintln!("E:usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>]");
+                return ExitCode::FAILURE;
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let lean = args[1..].iter().any(|a| a == "--lean" || a == "-l");
+            let slice_var = find_flag(&args[1..], "--slice");
+            match tools::cmd_extract(&args[1], &idx, lean, slice_var) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "impact" => {
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            let mut git_args = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "-i" {
+                    i += 2;
+                    continue;
+                }
+                git_args.push(args[i].clone());
+                i += 1;
+            }
+            match tools::cmd_impact(&idx, &git_args) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "g" | "grep" => {
+            if args.len() < 2 {
+                eprintln!("E:usage: zincos g <pat> [dir]");
+                return ExitCode::FAILURE;
+            }
+            let root = args.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            match tools::cmd_grep(&args[1], &root) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "d" | "diff" => match tools::cmd_diff(&args[1..]) {
+            Ok(out) => {
+                print!("{out}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("E:{e}");
+                ExitCode::FAILURE
+            }
+        },
+        "s" | "stats" => {
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+            match Graph::load(&idx) {
+                Ok(g) => {
+                    let bytes = fs::metadata(&idx).map(|m| m.len()).unwrap_or(0);
+                    println!("N{} E{} F{} {}B", g.nodes.len(), g.edges.len(), g.files, bytes);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:load:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "gain" => {
+            print!("{}", tools::show_gain());
+            ExitCode::SUCCESS
+        }
+        "h" | "-h" | "--help" => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        other => {
+            eprintln!("E:cmd:{other}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse_build_args(rest: &[String]) -> (PathBuf, PathBuf) {
+    let mut root = PathBuf::from(".");
+    let mut out = PathBuf::from(DEFAULT_IDX);
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == "-o" && i + 1 < rest.len() {
+            out = PathBuf::from(&rest[i + 1]);
+            i += 2;
+        } else {
+            root = PathBuf::from(&rest[i]);
+            i += 1;
+        }
+    }
+    if out == Path::new(DEFAULT_IDX) && root != Path::new(".") {
+        out = root.join(DEFAULT_IDX);
+    }
+    (root, out)
+}
+
+fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].as_str())
+}
+
+fn print_help() {
+    println!(
+        "zincos b [dir] [-o idx]                      build (denoised PR + Zipf IDs)\n\
+         zincos q \"<dsl>\" [-i idx]                    query graph\n\
+         zincos m <file|dir> [limit] [-b tokens]      symbol skeleton / repo map\n\
+         zincos x <spec> [--lean] [--slice <var>]     extract slice / dep slice\n\
+         zincos g <pat> [dir] | d [args] | impact     grep / diff / change-impact\n\
+         zincos s [-i idx] | gain                     stats / token savings\n\
+         DSL: ?bm25[:n] *ppr[:n] ^kcore !id >id[:d] <id[:d] a~b #n @K[:n]"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dsl;
+    use super::graph::{from_b36, to_b36, Graph, Kind, Op};
+    use super::scan;
+    use super::tools;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn b36_roundtrip() {
+        for n in [0u32, 1, 9, 10, 35, 36, 1295, 99999] {
+            assert_eq!(from_b36(&to_b36(n)), Some(n));
+        }
+    }
+
+    #[test]
+    fn dsl_path_compression_and_ops() {
+        let mut g = Graph::default();
+        let a = g.add_node(Kind::File, "main".into(), "src/very/long/dir/main.rs".into(), 1);
+        let b = g.add_node(Kind::Fn, "parseCfg".into(), "src/very/long/dir/main.rs".into(), 10);
+        let c = g.add_node(Kind::Class, "Store".into(), "src/very/long/dir/db.rs".into(), 5);
+        g.add_edge(a, Op::Import, b);
+        g.add_edge(b, Op::Call, c);
+
+        let search = dsl::eval(&g, "?parse").unwrap();
+        assert!(search.contains("1:f:parseCfg@src/very/long/dir/main.rs#10"));
+
+        let out_bfs = dsl::eval(&g, ">0:2").unwrap();
+        assert!(out_bfs.contains("p0=src/very/long/dir/"));
+        assert!(out_bfs.contains("@=#10"));
+        assert!(out_bfs.contains("0:i1 1:>2"));
+
+        let in_bfs = dsl::eval(&g, "<2:2").unwrap();
+        assert!(in_bfs.contains("1:>2") && in_bfs.contains("0:i1"));
+
+        let path = dsl::eval(&g, "0~2").unwrap();
+        assert!(path.contains("0:i1 1:>2"));
+
+        let hubs = dsl::eval(&g, "#2").unwrap();
+        assert!(hubs.contains("parseCfg") && hubs.contains("D2"));
+
+        let classes = dsl::eval(&g, "@C").unwrap();
+        assert!(classes.contains("2:C:Store"));
+    }
+
+    #[test]
+    fn map_extract_grep_work() {
+        let tmp = std::env::temp_dir().join("zincos_v2_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        let py = tmp.join("src/auth.py");
+        fs::write(
+            &py,
+            "class AuthMgr:\n    pass\n\ndef verify_token(x):\n    # verbose comment\n\n    if x:\n        return True\n    return False\n",
+        )
+        .unwrap();
+
+        let m = tools::cmd_map(&py, 20, None).unwrap();
+        assert!(m.contains("L1:C:AuthMgr") && m.contains("L4:f:verify_token"));
+
+        let ex = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), false, None).unwrap();
+        assert!(ex.contains("def verify_token") && ex.contains("return False") && ex.contains("# verbose comment"));
+
+        let ex_lean = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), true, None).unwrap();
+        assert!(ex_lean.contains("def verify_token") && !ex_lean.contains("# verbose comment") && ex_lean.len() < ex.len());
+
+        let ex_slice = tools::cmd_extract(&format!("{}:verify_token", py.display()), Path::new("nope"), false, Some("x")).unwrap();
+        assert!(ex_slice.contains("def verify_token") && ex_slice.contains("if x:"));
+
+        // BM25 camelCase/snake_case + PPR + k-core
+        let g = scan::scan_dir(&tmp);
+        let q_bm = dsl::eval(&g, "?auth token").unwrap();
+        assert!(q_bm.contains("verify_token") || q_bm.contains("AuthMgr"));
+        let q_ppr = dsl::eval(&g, "*verify token:3").unwrap();
+        assert!(q_ppr.contains("verify_token"));
+        let q_kc = dsl::eval(&g, "^5").unwrap();
+        assert!(q_kc.contains(":k"));
+
+        let gp = tools::cmd_grep("verify_token", &tmp).unwrap();
+        assert!(gp.contains("src/auth.py") && gp.contains("4:def verify_token"));
+
+        let g = scan::scan_dir(&tmp);
+        let idx = tmp.join("idx");
+        g.save(&idx).unwrap();
+        let loaded = Graph::load(&idx).unwrap();
+        assert_eq!(loaded.nodes.len(), g.nodes.len());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

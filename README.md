@@ -15,7 +15,7 @@ install -m 755 target/release/zincos ~/.local/bin/zincos
 ```bash
 zincos b [dir] [-o idx]                                # build graph (incremental mtime, Z2 lossless)
 zincos ctx "<task>" | --from-stdin [-i idx] [-b tok]   # U-shape pack + DEPS + WHY + TGT + AGG
-zincos loc "<goal>" [-i idx] [-n limit] [--coarse]     # file->sym->line localization (elbow cutoff)
+zincos loc "<goal>" [-i idx] [-n limit] [--coarse] [--conf] [--cascade K2]  # file->sym->line localization + adaptive cascade
 zincos sim <sym|term> [-i idx] [-n limit]              # RepoFuse analogy finder
 zincos q "<dsl>" [-i idx]                              # graph DSL (p0=, @=, incident, a~b~c)
 zincos m <file|dir> [limit] [-b tokens]                # skeleton / knapsack repo map

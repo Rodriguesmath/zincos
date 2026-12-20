@@ -870,7 +870,16 @@ fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> Vec<f32> {
 }
 
 /// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG + RRF(BM25F).
-pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Result<String, String> {
+/// Options for `cmd_loc` (cascade experiment).
+#[derive(Default, Clone, Copy)]
+pub struct LocOpts {
+    /// Print intrinsic confidence signals (`zconf=<top>:<peak>:<share>:<near>`).
+    pub conf: bool,
+    /// Cascade: expand list to this K2 when confidence is below `CASC_THRESH`.
+    pub cascade: Option<usize>,
+}
+
+pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
     let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
     let body_ranked = if inv_path.is_file() {
@@ -1177,14 +1186,40 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
         let Some(&(_, top_score)) = ranked.first() else {
             return Ok("0hit\n".to_string());
         };
+        // Cascade confidence — intrinsic signals from the final score
+        // distribution (no gold knowledge): top score, peak ratio (top1/top2),
+        // top-1 share of top-5 mass, and near-peak crowd count (within 80%).
+        let second_score = ranked.get(1).map(|&(_, s)| s).unwrap_or(0.0);
+        let peak_ratio = if ranked.len() >= 2 {
+            top_score / (second_score + 1e-9)
+        } else {
+            999.0
+        };
+        let top5_mass: f32 = ranked.iter().take(5).map(|&(_, s)| s).sum();
+        let share = top_score / (top5_mass + 1e-9);
+        let near = ranked.iter().take(20).filter(|&&(_, s)| s >= top_score * 0.8).count();
+        // CASCADE_THRESH: pre-registered on gate300 (--conf calibration run):
+        // expand to K2 when the absolute fused top score is below 0.97
+        // (max coverage s.t. avg_list <= 16; ~15% expansion on gate300).
+        // Frozen BEFORE Full n=2294 validation.
+        const CASCADE_THRESH: f32 = 0.97;
+        let cascaded = opts.cascade.is_some() && top_score < CASCADE_THRESH;
+        let eff_limit = if cascaded { opts.cascade.unwrap() } else { limit };
+        let cap = opts.cascade.map_or(20, |k2| k2.max(20)).min(200);
+        let conf_line = if opts.conf {
+            format!("zconf={top_score:.4}:{peak_ratio:.4}:{share:.4}:{near}\n")
+        } else {
+            String::new()
+        };
         let cutoff = top_score * 0.15;
         let top_paths: Vec<&str> = ranked
             .into_iter()
-            .take(limit.clamp(1, 20))
+            .take(eff_limit.clamp(1, cap))
             .take_while(|&(_, s)| s >= cutoff)
             .map(|(p, _)| p)
             .collect();
         let mut out = String::new();
+        out.push_str(&conf_line);
         if coarse {
             for p in top_paths {
                 out.push_str(p);

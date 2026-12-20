@@ -257,7 +257,11 @@ fn main() -> ExitCode {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
             let coarse = args[1..].iter().any(|a| a == "--coarse");
-            match tools::cmd_loc(&args[1], &idx, limit, coarse) {
+            let loc_opts = tools::LocOpts {
+                conf: args[1..].iter().any(|a| a == "--conf"),
+                cascade: find_flag(&args[1..], "--cascade").and_then(|s| s.parse::<usize>().ok()),
+            };
+            match tools::cmd_loc(&args[1], &idx, limit, coarse, &loc_opts) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS
@@ -544,9 +548,9 @@ mod tests {
         assert!(q_kc.contains(":k"));
         let idx_loc = tmp.join("loc.idx");
         g.save(&idx_loc).unwrap();
-        let loc_out = tools::cmd_loc("verify token", &idx_loc, 5, false).unwrap();
+        let loc_out = tools::cmd_loc("verify token", &idx_loc, 5, false, &tools::LocOpts::default()).unwrap();
         assert!(loc_out.contains("src/auth.py ->") && loc_out.contains("verify_token"));
-        let loc_coarse = tools::cmd_loc("verify token", &idx_loc, 5, true).unwrap();
+        let loc_coarse = tools::cmd_loc("verify token", &idx_loc, 5, true, &tools::LocOpts::default()).unwrap();
         assert!(loc_coarse.contains("src/auth.py") && !loc_coarse.contains("->"));
 
         let gp = tools::cmd_grep("verify_token", &tmp).unwrap();
@@ -614,7 +618,7 @@ mod tests {
         assert_eq!(probe_toks.len(), 24);
         assert!(probe_toks[0] == "auth");
 
-        let out = tools::cmd_loc(&goal, &idx, 5, true).unwrap();
+        let out = tools::cmd_loc(&goal, &idx, 5, true, &tools::LocOpts::default()).unwrap();
         let lines: Vec<&str> = out.lines().filter(|l| !l.is_empty() && *l != "0hit").collect();
         assert!(
             lines.first().is_some_and(|l| l.contains("src/auth.py")),
@@ -622,11 +626,52 @@ mod tests {
         );
 
         // Short-goal behavior unchanged: "auth login" finds auth.py first.
-        let out_short = tools::cmd_loc("auth login", &idx, 5, true).unwrap();
+        let out_short = tools::cmd_loc("auth login", &idx, 5, true, &tools::LocOpts::default()).unwrap();
         assert!(
             out_short.lines().take(3).any(|l| l.contains("src/auth.py")),
             "short-goal regression: {out_short}"
         );
+
+        // Cascade mechanism (dedicated fixture: 1 sharp match + 7 generic files).
+        let tmp2 = std::env::temp_dir().join("zincos_casc_test");
+        let _ = fs::remove_dir_all(&tmp2);
+        fs::create_dir_all(tmp2.join("src")).unwrap();
+        fs::write(
+            tmp2.join("src/auth.py"),
+            "class AuthMgr:\n    def login(user, pw):\n        return True\n",
+        )
+        .unwrap();
+        for i in 0..7 {
+            fs::write(
+                tmp2.join(format!("gen{i}.py")),
+                format!("def generic_fn_{i}(a, b):\n    return a + b\n"),
+            )
+            .unwrap();
+        }
+        let g2 = scan::scan_dir_with_inv(&tmp2, Some(&tmp2.join("casc.idx.inv")));
+        let idx2 = tmp2.join("casc.idx");
+        g2.save(&idx2).unwrap();
+
+        // Read the intrinsic confidence of a vague query, then verify the
+        // --cascade K2 decision is exactly what the confidence dictates.
+        let opts_conf = tools::LocOpts { conf: true, cascade: None };
+        let out_conf = tools::cmd_loc("generic function returns sum", &idx2, 3, true, &opts_conf).unwrap();
+        let conf_line = out_conf.lines().next().unwrap();
+        assert!(conf_line.starts_with("zconf="), "missing zconf header: {out_conf}");
+        let top: f32 = conf_line["zconf=".len()..].split(':').next().unwrap().parse().unwrap();
+        let opts_casc = tools::LocOpts { conf: false, cascade: Some(50) };
+        let out_casc = tools::cmd_loc("generic function returns sum", &idx2, 3, true, &opts_casc).unwrap();
+        let got = out_casc.lines().filter(|l| !l.is_empty() && !l.starts_with("zconf=")).count();
+        if top < 0.97 {
+            assert!(got > 3, "cascade should expand past limit (top={top}): {out_casc}");
+        } else {
+            assert!(got <= 3, "cascade must respect limit when confident (top={top}): {out_casc}");
+        }
+
+        // Without --cascade the behavior is unchanged: never more than `limit`.
+        let out_plain = tools::cmd_loc("generic function returns sum", &idx2, 3, true, &tools::LocOpts::default()).unwrap();
+        assert!(out_plain.lines().filter(|l| !l.is_empty() && !l.starts_with("zconf=")).count() <= 3);
+        let _ = fs::remove_dir_all(&tmp2);
         let _ = fs::remove_dir_all(&tmp);
     }
 }

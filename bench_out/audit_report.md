@@ -104,3 +104,26 @@ Correção de narrativa: no gate300 (n=300) o controle parecia REGREDIR @1 (53.7
 |---|---:|---:|---:|---:|
 | `e3adbe0` | 1050.2 | 426.6 | 492.3 | 5.41 |
 | `6d8e74a` | 1059.6 | 310.0 | 492.3 | 4.36 |
+
+## 6. Cascade Adaptativo — coverage@budget (métrica PRÓPRIA, separada das tabelas top-k)
+
+> **Natureza:** camada de produto com métrica própria. A cobertura@adaptativa é SUPERSET construído
+> da cobertura@10 (listas expandidas contêm o top-10) — NÃO comparável nem reportável como Any@10.
+
+**Regra pré-registrada** (calibrada SÓ no gate300, congelada antes do Full):
+`--cascade K2` expande a lista de `limit`(10) para K2(50) quando o score absoluto do top-1
+da lista final < `CASCADE_THRESH = 0.97`. Critério: máxima cobertura s.t. avg_list ≤ 16.
+Sinais avaliados no gate300 (top/peak/share/near do `zconf`): `top` venceu a curva custo-cobertura.
+
+| Cenário | Expansão | avg_list | Cobertura |
+|---|---:|---:|---|
+| fixo @10 (baseline) | 0% | 10.0 | 88.97% |
+| fixo @50 (teto, gate300) | 100% | 50.0 | 97.3% (gate300) |
+| **cascade Full n=2294** | **17.7%** | **17.0** | **91.54% (+2.57pp, 59 resgates)** |
+| cascade Holdout n=470 | 16.8% | — | 88.51% → 91.70% (+15 resgates) |
+
+- Gold resgatado: mediana no rank 19 (faixa 11–50).
+- Gate300 modo produto == simulação exata (15% / 15,9 / 93,3%).
+- **Desvio reportado:** avg_list Full 17,0 vs orçamento pré-registrado ≤16 (shift de expansão 15%→17,7%). Re-tuning pós-Full seria pós-hoc; fica registrado para a próxima iteração se orçamento estrito for exigido.
+- Por repo: nenhum regresso; pylint (pior @10) mais expande (36,8%), flask/requests quase não expandem.
+- Artefatos: `bench_out/casc_prod_full2294.jsonl` (produto), `bench_out/gate300/casc_cal_gate300.jsonl` (calibração top-50+zconf), `bench_out/gate300/casc_prod_gate300.jsonl`.

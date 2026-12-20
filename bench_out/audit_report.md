@@ -6,12 +6,35 @@
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Full | `e3adbe0` | 2294 | 48.56% | 41.21% | 36.62% | 77.99% | 69.17% | 62.29% | 85.48% | 77.96% | 71.36% | 0.6110 | 5.41 |
 | Full | `6d8e74a` | 2294 | 53.49% | 45.26% | 40.10% | 79.21% | 70.62% | 63.91% | 86.88% | 79.46% | 73.02% | 0.6447 | 4.36 |
+| Full | `dqp2` | 2294 | 55.23% | — | — | 82.82% | — | — | 88.97% | — | — | 0.6685 | 3.97 |
 | Verified | `e3adbe0` | 500 | 49.00% | 45.34% | 42.40% | 78.20% | 74.82% | 71.60% | 87.00% | 83.86% | 80.40% | 0.6178 | 5.92 |
 | Verified | `6d8e74a` | 500 | 54.40% | 50.02% | 46.60% | 80.20% | 76.20% | 72.40% | 89.80% | 86.85% | 83.80% | 0.6558 | 4.61 |
+| Verified | `dqp2` | 500 | 55.40% | — | — | 83.80% | — | — | 89.60% | — | — | — | — |
 | Lite | `e3adbe0` | 300 | 45.33% | 45.33% | 45.33% | 76.00% | 76.00% | 76.00% | 81.67% | 81.67% | 81.67% | 0.5870 | 5.67 |
 | Lite | `6d8e74a` | 300 | 49.33% | 49.33% | 49.33% | 77.67% | 77.67% | 77.67% | 83.00% | 83.00% | 83.00% | 0.6120 | 4.63 |
+| Lite | `dqp2` | 300 | 51.67% | — | — | 78.67% | — | — | 85.33% | — | — | — | — |
 | HoldoutRepo20 | `e3adbe0` | 470 | 42.98% | 35.32% | 30.43% | 76.17% | 65.67% | 57.02% | 86.17% | 76.96% | 68.09% | 0.5722 | 2.76 |
 | HoldoutRepo20 | `6d8e74a` | 470 | 47.87% | 39.13% | 33.62% | 78.30% | 68.28% | 59.79% | 87.23% | 77.93% | 68.72% | 0.6064 | 2.40 |
+| HoldoutRepo20 | `dqp2` | 470 | 48.30% | — | — | 81.49% | — | — | 88.51% | — | — | — | — |
+
+> **`dqp2` = full-issue query protocol + head-probe consensus boost (PROBE_W=0.08).**
+> Protocolo: `loc` recebe a `problem_statement` completa (sem truncar em 600 chars / 24 tokens);
+> o probe compacto (24 word tokens do head) vota +0.08 nos arquivos top-5 de `.inv`/`.ninv`.
+> Baseline `6d8e74a` usa o protocolo canônico (24 tokens de `ps[:600]`).
+> Arquivo de resultados: `bench_out/dqp2_fullps_full2294.jsonl`. Gate300 dev: `bench_out/gate300/dqp2_fullps.jsonl`.
+
+## 1b. McNemar Pareado: `6d8e74a` vs `dqp2` (Full n=2294, protocolo diferente)
+
+| Métrica | `6d8e74a` | `dqp2` | a (só novo) | b (só antigo) | p McNemar |
+|---|---|---:|---:|---:|---:|
+| Any@1 | 0.5349 | 0.5523 | 273 | 233 | 8.29e-02 |
+| Any@5 | 0.7921 | 0.8282 | 200 | 117 | 3.64e-06 *** |
+| Any@10 | 0.8688 | 0.8897 | 131 | 83 | 1.26e-03 ** |
+
+Por tier: CITADO (n=1361) @1 +3.60pp (p=9.7e-03), @5 +5.95pp (p=4.2e-09), @10 +4.33pp (p=2.3e-08).
+NÃO CITADO (n=933): sem diferença significativa (@1 -0.96pp, p=0.53). HOLDOUT_REPO_20 (n=470): @5 +3.19pp (p=0.105), sem regressão.
+
+Gate300 dev (braços pareados, n=300): baseline 55.0/81.0/90.7 MRR 0.6400 · main@fullps 53.7/84.7/89.7 MRR 0.6445 · **dqp2 56.0/86.0/90.7 MRR 0.6625** (@5 p=2.4e-02 vs baseline; dqp2 domina o controle main@fullps em todas as métricas → o ganho não é só do protocolo full-text, é do consenso probe).
 
 ## 2. McNemar Pareado Exato + Wilson 95% + Tabela 2x2
 
@@ -37,8 +60,10 @@
 |---|---|---:|---:|---:|---:|---:|
 | citado | `e3adbe0` | 1361 | 57.38% | 84.72% | 90.45% | 0.6927 |
 | citado | `6d8e74a` | 1361 | 62.31% | 85.53% | 91.26% | 0.7231 |
+| citado | `dqp2` | 1361 | 65.91% | 91.48% | 95.59% | — |
 | não citado | `e3adbe0` | 933 | 35.69% | 68.17% | 78.24% | 0.4920 |
 | não citado | `6d8e74a` | 933 | 40.62% | 69.99% | 80.49% | 0.5304 |
+| não citado | `dqp2` | 933 | 39.66% | 70.20% | 79.31% | — |
 
 ## 4. Breakdown por Repositório (`6d8e74a`)
 

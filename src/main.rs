@@ -579,4 +579,54 @@ mod tests {
         assert_eq!(loaded.edges, g.edges);
         let _ = fs::remove_file(&idx);
     }
+
+    #[test]
+    fn loc_dqp_head_probe_consensus() {
+        // Full-text goal: head carries the sharp lexical signal ("auth login"),
+        // tail carries extra prose; the head-probe consensus must keep the
+        // head-match file on top (full-text dilution alone would blur it).
+        let tmp = std::env::temp_dir().join("zincos_dqp_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::create_dir_all(tmp.join("other")).unwrap();
+        fs::write(
+            tmp.join("src/auth.py"),
+            "class AuthMgr:\n    def login(user, pw):\n        return True\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("other/misc.py"),
+            "def misc(a, b):\n    return a + b\n",
+        )
+        .unwrap();
+
+        let g = scan::scan_dir_with_inv(&tmp, Some(&tmp.join("dqp.idx.inv")));
+        let idx = tmp.join("dqp.idx");
+        g.save(&idx).unwrap();
+
+        let head = "auth login password session cookie middleware issue description ".repeat(12);
+        let goal = format!("{head}plus long tail prose with unrelated words about deployment and performance and many more words here to fill space beyond the head region of the issue text");
+        assert!(goal.len() > 600);
+
+        // head_probe: first 24 word tokens, >=3 chars, capped at head-600.
+        let probe = tools::head_probe(&goal);
+        let probe_toks: Vec<&str> = probe.split(' ').collect();
+        assert_eq!(probe_toks.len(), 24);
+        assert!(probe_toks[0] == "auth");
+
+        let out = tools::cmd_loc(&goal, &idx, 5, true).unwrap();
+        let lines: Vec<&str> = out.lines().filter(|l| !l.is_empty() && *l != "0hit").collect();
+        assert!(
+            lines.first().is_some_and(|l| l.contains("src/auth.py")),
+            "head-probe failed to keep sharp top-1: {out}"
+        );
+
+        // Short-goal behavior unchanged: "auth login" finds auth.py first.
+        let out_short = tools::cmd_loc("auth login", &idx, 5, true).unwrap();
+        assert!(
+            out_short.lines().take(3).any(|l| l.contains("src/auth.py")),
+            "short-goal regression: {out_short}"
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

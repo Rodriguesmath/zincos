@@ -735,6 +735,42 @@ fn literal_hints(goal: &str) -> Vec<String> {
     hints
 }
 
+/// Compact head probe (DQP consensus): first 24 word tokens (>=3 chars, ASCII)
+/// of the goal's head (600 chars) — mirrors the curated short-query protocol.
+pub fn head_probe(goal: &str) -> String {
+    let head_end = {
+        let mut c = goal.len().min(600);
+        while c > 0 && !goal.is_char_boundary(c) {
+            c -= 1;
+        }
+        c
+    };
+    let head = &goal[..head_end];
+    let b = head.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut count = 0;
+    while i < b.len() && count < 24 {
+        // token start: [A-Za-z_]
+        if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if i - start >= 3 {
+                if count > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&head[start..i]);
+                count += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Fast-path BM25 over `FastLocGraph` SoA byte slices (zero-String-alloc on 40k+ nodes).
 fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> Vec<f32> {
     let q_toks: Vec<String> = crate::dsl::split_ident_tokens(goal)
@@ -1036,6 +1072,48 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool) -> Resul
                     });
                     if exact {
                         *score += 0.18;
+                    }
+                }
+            }
+            // DQP consensus boost: files ranked top-5 by the compact head probe
+            // (24 word tokens) in .inv/.ninv get a small boost — restores the
+            // sharp top-1 of curated short queries on top of full-text recall.
+            {
+                const PROBE_W: f32 = 0.08;
+                const PROBE_TOP: usize = 5;
+                let probe = head_probe(goal);
+                if !probe.is_empty() {
+                    let mut probe_paths: Vec<&str> = Vec::with_capacity(2 * PROBE_TOP);
+                    let body_probe = crate::intel::query_inv_bm25(&inv_path, &probe, PROBE_TOP);
+                    for (p, _) in body_probe.iter() {
+                        if !Graph::is_noise_path(p) && !probe_paths.contains(&p.as_str()) {
+                            probe_paths.push(p.as_str());
+                        }
+                    }
+                    let seeds_p = Graph::query_node_inv(&ninv_path, &probe, fg.n_nodes())
+                        .unwrap_or_else(|| bm25_fast_loc(&fg, &probe));
+                    if seeds_p.iter().any(|&x| x > 0.0) {
+                        let mut idxs: Vec<usize> = (0..fg.n_nodes()).collect();
+                        idxs.sort_unstable_by(|&a, &b| {
+                            seeds_p[b].partial_cmp(&seeds_p[a]).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        for &ni in idxs.iter() {
+                            if seeds_p[ni] <= 0.0 || fg.is_noise(ni) {
+                                continue;
+                            }
+                            let p = fg.paths[fg.path_ids[ni] as usize];
+                            if !Graph::is_noise_path(p) && !probe_paths.contains(&p) {
+                                probe_paths.push(p);
+                            }
+                            if probe_paths.len() >= 2 * PROBE_TOP {
+                                break;
+                            }
+                        }
+                    }
+                    for (path, score) in fused.iter_mut() {
+                        if probe_paths.contains(&path) {
+                            *score += PROBE_W;
+                        }
                     }
                 }
             }

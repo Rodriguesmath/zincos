@@ -36,6 +36,22 @@ NÃO CITADO (n=933): sem diferença significativa (@1 -0.96pp, p=0.53). HOLDOUT_
 
 Gate300 dev (braços pareados, n=300): baseline 55.0/81.0/90.7 MRR 0.6400 · main@fullps 53.7/84.7/89.7 MRR 0.6445 · **dqp2 56.0/86.0/90.7 MRR 0.6625** (@5 p=2.4e-02 vs baseline; dqp2 domina o controle main@fullps em todas as métricas → o ganho não é só do protocolo full-text, é do consenso probe).
 
+## 1c. Isolamento de Componentes no Full n=2294 (braço controle `main@fullps`)
+
+| Braço | Any@1 | Any@5 | Any@10 | MRR@10 |
+|---|---:|---:|---:|---:|
+| `6d8e74a` (protocolo canônico 600/24tok) | 53.49% | 79.21% | 86.88% | 0.6447 |
+| `main@fullps` (protocolo full-text, código baseline) | 54.32% | 81.17% | 88.10% | 0.6582 |
+| `dqp2` (full-text + probe consensus +0.08) | 55.23% | 82.82% | 88.97% | 0.6685 |
+
+| Contraste | Δ@1 | Δ@5 | Δ@10 | Fonte do ganho |
+|---|---|---|---|---|
+| main@fullps vs baseline | +0.83pp (p=0.43) | +1.96pp (p=0.020 *) | +1.22pp (p=0.082) | protocolo full-text |
+| dqp2 vs main@fullps | **+0.91pp (p=0.0046 \*\*)** | **+1.65pp (p=3.2e-05 \*\*\*)** | **+0.87pp (p=0.0022 \*\*)** | probe consensus |
+
+Artefatos: `bench_out/main_fullps_full2294.jsonl` (controle), `bench_out/dqp2_fullps_full2294.jsonl` (candidato).
+Correção de narrativa: no gate300 (n=300) o controle parecia REGREDIR @1 (53.7); no Full n=2294 o protocolo full-text sozinho já é levemente positivo em @1 (+0.83pp) — amostra pequena enganou. Os DOIS componentes contribuem; o probe consensus adiciona ganho significativo em todas as métricas (p<0.005).
+
 ## 2. McNemar Pareado Exato + Wilson 95% + Tabela 2x2
 
 ### Full: `e3adbe0` vs `6d8e74a` (n=2294)

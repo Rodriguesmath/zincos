@@ -127,3 +127,25 @@ Sinais avaliados no gate300 (top/peak/share/near do `zconf`): `top` venceu a cur
 - **Desvio reportado:** avg_list Full 17,0 vs orçamento pré-registrado ≤16 (shift de expansão 15%→17,7%). Re-tuning pós-Full seria pós-hoc; fica registrado para a próxima iteração se orçamento estrito for exigido.
 - Por repo: nenhum regresso; pylint (pior @10) mais expande (36,8%), flask/requests quase não expandem.
 - Artefatos: `bench_out/casc_prod_full2294.jsonl` (produto), `bench_out/gate300/casc_cal_gate300.jsonl` (calibração top-50+zconf), `bench_out/gate300/casc_prod_gate300.jsonl`.
+
+## 7. Benchmark Isolado DeepSWE-113 (localização multi-linguagem, corpus inédito)
+
+**Protocolo:** regras do corpus DeepSWE (datacurve-ai/deep-swe) aplicadas sem LLM —
+query = `instruction.md` integral (o prompt exato que o agente vê); gold = arquivos do
+`solution/solution.patch` (gabarito oficial, nunca mostrado ao zincos); repo clonado no
+`base_commit_hash`. 113 tasks: 35 TS / 34 Go / 34 Python / 5 Rust / 5 JS, 92 repos,
+106/113 feature requests (sem traceback), gold médio de ~7 arquivos (1..36).
+
+| Braço | Any@1 | Any@5 | Any@10 | Rec@10 | MRR | avg_q |
+|---|---:|---:|---:|---:|---:|---:|
+| `dqp2+cascade` (main) | **61.1%** | **88.5%** | **92.9%** | **43.3%** | **0.7309** | 2.18ms |
+| `6d8e74a` (protocolo 600/24tok) | 49.6% | 79.6% | 83.2% | 39.1% | 0.6260 | 1.47ms |
+
+- McNemar Any@10 pareado: +13/-2, **p=0.007** — o ganho do protocolo full-PS + probe
+  consensus TRANSFERE para corpus out-of-distribution, ampliado (+11.5pp Any@1 vs
+  +1.7pp no SWE-bench): instruções de feature longas beneficiam mais do que bug reports.
+- Cascade (coverage@budget): 20% expansão, avg_list 17.7 → Any 92.9%→94.7%; nos
+  expandidos o Recall de arquivos sobe 29.7%→54.5%.
+- Por linguagem (CUR Any@10): TS 100% · JS 100% · Python 97.1% · **Go 82.4%** · **Rust 80%**
+  (Any@1 em Go só 41.2% → scanner Go é o próximo alvo técnico).
+- Artefatos: `bench_out/deepswe113/{results.jsonl,run_deepswe113.py,analyze.py}`.

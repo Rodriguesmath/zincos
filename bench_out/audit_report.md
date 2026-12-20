@@ -149,3 +149,19 @@ query = `instruction.md` integral (o prompt exato que o agente vê); gold = arqu
 - Por linguagem (CUR Any@10): TS 100% · JS 100% · Python 97.1% · **Go 82.4%** · **Rust 80%**
   (Any@1 em Go só 41.2% → scanner Go é o próximo alvo técnico).
 - Artefatos: `bench_out/deepswe113/{results.jsonl,run_deepswe113.py,analyze.py}`.
+
+## 8. Orçamento de Tokens até o Ponto de Partida (demo do pitch central)
+
+Amostra estratificada determinística (seed 42) de 20 tasks DeepSWE (4/linguagem).
+Pergunta: "onde trabalhar e o que existe lá" — custo em tokens do caminho com vs sem zincos.
+
+| Caminho | Tokens |
+|---|---:|
+| Ler conteúdo bruto dos gold files (solução de referência) | 498.914 |
+| `zincos loc` + `zincos sig` dos mesmos arquivos | **16.334** |
+
+**Compressão 31× (zincos = 3,3% do orçamento).** Mediana por task 2,4%; por linguagem:
+TS 106× · JS 81× · Rust 48× · Python 23× · Go 10×. Limite inferior conservador — não
+contabiliza leituras de arquivos errados durante exploração sem mapa (o que o `loc`
+elimina), nem o `ctx`/`x` que substitui leituras integrais posteriores.
+Artefatos: `bench_out/deepswe113/{token_demo.py,token_demo.jsonl}`.

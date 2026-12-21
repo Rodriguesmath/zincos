@@ -843,7 +843,6 @@ impl Graph {
                     || starts(b"mock_")
                     || ends(b"_test.go")
                     || ends(b"_test.rs")
-                    || ends(b"_test.py")
                     || ends(b"_test.js")
                     || ends(b"_test.ts")
                 {
@@ -1437,7 +1436,6 @@ mod tests {
             "pkg/testdata/fixture.go",
             "crates/wasmi/benches/benches.rs",
             "crates/foo/bar_test.rs",
-            "src/auth_test.py",
             "src/test_auth.py",
             "src/app.spec.ts",
             "src/app.test.js",
@@ -1449,6 +1447,7 @@ mod tests {
             "pkg/server/handler.go",
             "src/attest.go",
             "crates/wasmi/src/engine/code_map.rs",
+            "mobly/base_test.py",
             "src/auth.py",
             "src/app.ts",
         ] {

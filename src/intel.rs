@@ -1252,11 +1252,17 @@ fn gather_inv_paths(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(
 }
 
 /// Query binary `ZINV2` with O(log T) binary search per query token + delta-varint decode.
+#[allow(dead_code)]
 pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String, f32)> {
-    use crate::graph::read_varint;
     let Ok(data) = fs::read(inv_path) else {
         return Vec::new();
     };
+    query_inv_bm25_bytes(&data, query, limit)
+}
+
+/// Zero-IO variant of `query_inv_bm25` reusing an already-loaded `ZINV2` buffer.
+pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(String, f32)> {
+    use crate::graph::read_varint;
     let q_toks: Vec<String> = split_ident_tokens(query)
         .into_iter()
         .filter(|t| t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()))

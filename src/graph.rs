@@ -426,8 +426,15 @@ impl Graph {
     }
 
     /// O(log T) BM25 lookup over `{idx}.ninv` returning dense seed weights for `FastLocGraph`.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn query_node_inv(inv_path: &Path, goal: &str, n_nodes: usize) -> Option<Vec<f32>> {
         let data = fs::read(inv_path).ok()?;
+        Self::query_node_inv_bytes(&data, goal, n_nodes)
+    }
+
+    /// Zero-IO variant of `query_node_inv` reusing an already-loaded `NINV1` buffer.
+    pub fn query_node_inv_bytes(data: &[u8], goal: &str, n_nodes: usize) -> Option<Vec<f32>> {
         if data.len() < 30 || !data.starts_with(b"NINV1\0") {
             return None;
         }

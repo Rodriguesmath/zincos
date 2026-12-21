@@ -995,16 +995,19 @@ pub struct LocOpts {
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
     let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
-    let body_ranked = if inv_path.is_file() {
-        crate::intel::query_inv_bm25(&inv_path, goal, 60)
-    } else {
-        Vec::new()
+    let inv_data = fs::read(&inv_path).ok();
+    let body_ranked = match inv_data.as_deref() {
+        Some(buf) => crate::intel::query_inv_bm25_bytes(buf, goal, 60),
+        None => Vec::new(),
     };
 
     // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
     if let Some(fg) = Graph::load_fast_loc(&raw_idx) {
         let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
-        let seeds = Graph::query_node_inv(&ninv_path, goal, fg.n_nodes())
+        let ninv_data = fs::read(&ninv_path).ok();
+        let seeds = ninv_data
+            .as_deref()
+            .and_then(|buf| Graph::query_node_inv_bytes(buf, goal, fg.n_nodes()))
             .unwrap_or_else(|| bm25_fast_loc(&fg, goal));
         let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
         if !has_graph_seeds && body_ranked.is_empty() {
@@ -1206,13 +1209,18 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                 let probe = head_probe(goal);
                 if !probe.is_empty() {
                     let mut probe_paths: Vec<&str> = Vec::with_capacity(2 * PROBE_TOP);
-                    let body_probe = crate::intel::query_inv_bm25(&inv_path, &probe, PROBE_TOP);
+                    let body_probe = match inv_data.as_deref() {
+                        Some(buf) => crate::intel::query_inv_bm25_bytes(buf, &probe, PROBE_TOP),
+                        None => Vec::new(),
+                    };
                     for (p, _) in body_probe.iter() {
                         if !Graph::is_noise_path(p) && !probe_paths.contains(&p.as_str()) {
                             probe_paths.push(p.as_str());
                         }
                     }
-                    let seeds_p = Graph::query_node_inv(&ninv_path, &probe, fg.n_nodes())
+                    let seeds_p = ninv_data
+                        .as_deref()
+                        .and_then(|buf| Graph::query_node_inv_bytes(buf, &probe, fg.n_nodes()))
                         .unwrap_or_else(|| bm25_fast_loc(&fg, &probe));
                     if seeds_p.iter().any(|&x| x > 0.0) {
                         let mut idxs: Vec<usize> = (0..fg.n_nodes()).collect();
@@ -1823,8 +1831,35 @@ fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
     None
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn count_newlines_avx2(bytes: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let v_nl = _mm256_set1_epi8(b'\n' as i8);
+    let mut c = 0usize;
+    let mut i = 0usize;
+    while i + 32 <= bytes.len() {
+        let chunk = _mm256_loadu_si256(bytes.as_ptr().add(i) as *const __m256i);
+        let eq = _mm256_cmpeq_epi8(chunk, v_nl);
+        c += (_mm256_movemask_epi8(eq) as u32).count_ones() as usize;
+        i += 32;
+    }
+    for &b in &bytes[i..] {
+        if b == b'\n' {
+            c += 1;
+        }
+    }
+    c
+}
+
 #[inline]
 fn count_newlines(bytes: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 32 && is_x86_feature_detected!("avx2") {
+            return unsafe { count_newlines_avx2(bytes) };
+        }
+    }
     let mut c = 0usize;
     let splat = u64::from_ne_bytes([b'\n'; 8]);
     let mut i = 0;
@@ -1912,25 +1947,11 @@ fn grep_one_file(
     needle_bytes: &[&[u8]],
     all_ascii: bool,
     opts: &GrepOpts,
+    raw_buf: &mut Vec<u8>,
 ) -> FileGrepRes {
     const MAX_GREP_FILE_BYTES: u64 = 1_048_576; // 1 MB (matches scan.rs; skips giant generated JSON/logs)
-    if !single {
-        if let Ok(meta) = fs::metadata(full) {
-            if meta.len() > MAX_GREP_FILE_BYTES {
-                return FileGrepRes {
-                    file_hits: 0,
-                    raw_est: 0,
-                    rendered: None,
-                    snip_trunc: 0,
-                    hit_trunc: false,
-                    unreadable: false,
-                    single_err: None,
-                };
-            }
-        }
-    }
-    let raw = match fs::read(full) {
-        Ok(b) => b,
+    let mut f = match fs::File::open(full) {
+        Ok(f) => f,
         Err(e) if single => {
             return FileGrepRes {
                 file_hits: 0,
@@ -1954,6 +1975,53 @@ fn grep_one_file(
             };
         }
     };
+    let meta_len = if !single {
+        match f.metadata() {
+            Ok(m) if m.len() > MAX_GREP_FILE_BYTES => {
+                return FileGrepRes {
+                    file_hits: 0,
+                    raw_est: 0,
+                    rendered: None,
+                    snip_trunc: 0,
+                    hit_trunc: false,
+                    unreadable: false,
+                    single_err: None,
+                };
+            }
+            Ok(m) => m.len() as usize,
+            Err(_) => 0,
+        }
+    } else {
+        0
+    };
+    raw_buf.clear();
+    if meta_len > raw_buf.capacity() {
+        raw_buf.reserve(meta_len - raw_buf.capacity());
+    }
+    use std::io::Read;
+    if let Err(e) = f.read_to_end(raw_buf) {
+        if single {
+            return FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: false,
+                single_err: Some(format!("cannot read {}: {e}", full.display())),
+            };
+        }
+        return FileGrepRes {
+            file_hits: 0,
+            raw_est: 0,
+            rendered: None,
+            snip_trunc: 0,
+            hit_trunc: false,
+            unreadable: true,
+            single_err: None,
+        };
+    }
+    let raw: &[u8] = raw_buf.as_slice();
     // Ultra-fast whole-buffer AVX2/SWAR path for single ASCII needle, no context, no word-boundary.
     if all_ascii && opts.context == 0 && !opts.word && needle_bytes.len() == 1 {
         let needle = needle_bytes[0];
@@ -2095,7 +2163,7 @@ fn grep_one_file(
             single_err: None,
         };
     }
-    let content = match String::from_utf8(raw) {
+    let content = match String::from_utf8(raw.to_vec()) {
         Ok(c) => c,
         Err(e) if single => {
             return FileGrepRes {
@@ -2246,7 +2314,8 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     let mut scan_capped = false;
     let (scanned, results): (usize, Vec<FileGrepRes>) = if single {
         let rel = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let r = grep_one_file(&rel, root, true, &needles, &needle_bytes, all_ascii, opts);
+        let mut raw_buf = Vec::new();
+        let r = grep_one_file(&rel, root, true, &needles, &needle_bytes, all_ascii, opts, &mut raw_buf);
         (1, vec![r])
     } else if root.is_dir() {
         use std::sync::{Condvar, Mutex};
@@ -2255,12 +2324,14 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
         struct WorkState {
             dirs: Vec<std::path::PathBuf>,
             active: usize,
+            waiting: usize,
             scanned: usize,
             capped: bool,
         }
         let state = Mutex::new(WorkState {
             dirs: vec![root.to_path_buf()],
             active: 0,
+            waiting: 0,
             scanned: 0,
             capped: false,
         });
@@ -2284,6 +2355,7 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
                         let mut local_unreadable = 0usize;
                         let mut local_files: Vec<(String, std::path::PathBuf)> = Vec::new();
                         let mut local_dirs: Vec<std::path::PathBuf> = Vec::new();
+                        let mut raw_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
                         loop {
                             let dir = {
                                 let mut g = st.lock().unwrap();
@@ -2296,10 +2368,14 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
                                         break d;
                                     }
                                     if g.active == 0 {
-                                        cv_r.notify_all();
+                                        if g.waiting > 0 {
+                                            cv_r.notify_all();
+                                        }
                                         return (local_hits, local_unreadable);
                                     }
+                                    g.waiting += 1;
                                     g = cv_r.wait(g).unwrap();
+                                    g.waiting -= 1;
                                 }
                             };
                             local_files.clear();
@@ -2344,15 +2420,19 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
                                 g.active -= 1;
                                 if !local_dirs.is_empty() && !g.capped {
                                     g.dirs.append(&mut local_dirs);
-                                    cv_r.notify_all();
-                                } else if g.active == 0 && g.dirs.is_empty() {
+                                    if g.waiting > 0 {
+                                        cv_r.notify_all();
+                                    }
+                                } else if g.active == 0 && g.dirs.is_empty() && g.waiting > 0 {
                                     cv_r.notify_all();
                                 }
                                 let rem = MAX_GREP_FILES.saturating_sub(g.scanned);
                                 if local_files.len() > rem {
                                     g.capped = true;
                                     g.scanned = MAX_GREP_FILES;
-                                    cv_r.notify_all();
+                                    if g.waiting > 0 {
+                                        cv_r.notify_all();
+                                    }
                                     rem
                                 } else {
                                     g.scanned += local_files.len();
@@ -2360,7 +2440,7 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
                                 }
                             };
                             for (rel, full) in local_files.drain(..allowed) {
-                                let res = grep_one_file(&rel, &full, false, n_ref, nb_ref, all_ascii, opts);
+                                let res = grep_one_file(&rel, &full, false, n_ref, nb_ref, all_ascii, opts, &mut raw_buf);
                                 if res.unreadable {
                                     local_unreadable += 1;
                                 } else if res.file_hits > 0 {

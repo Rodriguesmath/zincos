@@ -207,7 +207,7 @@
 | H139 | Z2C Flat CSR `[x]` | Grafo pré-compilado flat CSR + noise bitset sem decode de varint no load. | `sympy` query: `29.5ms → 14.3ms`. |
 | H140 | NINV1 Node Inverted Index `[x]` | Índice invertido de nós `O(log T)` (`idx.ninv`). | `sympy` query: `14.3ms → 3.8ms` (44× vs inicial). |
 | H141 | LightRAG Incremental Manifest `[x]` | Manifesto de mtimes para pular re-scan em repos inalterados. | Rebuild instantâneo quando nada mudou. |
-| H142 | Parallel File Walk & Scan `[ ]` | Paralelizar leitura/parse/tokenização por threads `std::thread::scope` (zero dep!) acima de 500 arquivos. | Corta tempo de build em repos enormes (`django`, `linux`, `chromium`). |
+| H142 | Parallel File Walk & Scan `[x]` | Paralelizar leitura/parse/tokenização por threads `std::thread::scope` (zero dep!) acima de 32 arquivos. | Grafo 100% determinístico (`N915 E2178 F55 52454B` idêntico); `ferrum` `19ms → 16ms`, escala em repos grandes. |
 | H143 | Memory-Mapped Index Read (`mmap`-free `read_exact` slice) `[ ]` | Reduzir alocações intermediárias no `load_fast_loc` e reutilizar buffers entre `.inv` e `.ninv`. | Corta latência de cold-start por chamada CLI (~0.3–1ms). |
 | H144 | Single-File Archive Bundle (`idx` único) `[ ]` | Empacotar `Z2C + INV + NINV + HIST + MTIMES` em um único arquivo `.git/zincos/index` com offset table. | Simplifica distribuição/cache/backup e evita 4 `open()` por query. |
 | H145 | Posting List Compression (Delta+VByte) `[ ]` | Usar delta-encoding ordenado nas posting lists do `.inv`/`.ninv` com skip pointers a cada 128 docs. | Reduz tamanho do índice em 30–50% e acelera interseção de termos frequentes. |

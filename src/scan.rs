@@ -320,21 +320,13 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
     g.reorder_by_pagerank()
 }
 
-fn walk(
+fn collect_scan_candidates(
     root: &Path,
     dir: &Path,
-    g: &mut Graph,
-    files_data: &mut Vec<FileData>,
-    sym_by_name: &mut FxHashMap<String, Vec<u32>>,
-    file_by_stem: &mut FxHashMap<String, u32>,
-    file_by_rel: &mut FxHashMap<String, u32>,
     ignored: &[String],
+    out: &mut Vec<(String, String, std::path::PathBuf, Lang)>,
 ) {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    // H147: pick up nested `.gitignore` entries when entering subdirectories.
+    let Ok(entries) = fs::read_dir(dir) else { return };
     let local_ignored: Vec<String>;
     let eff_ignored: &[String] = if dir != root && dir.join(".gitignore").is_file() {
         let mut merged = ignored.to_vec();
@@ -351,91 +343,160 @@ fn walk(
     } else {
         ignored
     };
-    let mut paths = Vec::new();
+    let has_ig = !eff_ignored.is_empty();
+    let mut subdirs = Vec::new();
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
         let p = entry.path();
-        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-            let rel_s = p
-                .strip_prefix(root)
-                .unwrap_or(&p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if is_gitignored(eff_ignored, name, &rel_s) {
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        if ft.is_dir() {
+            if SKIP_DIRS.contains(&name) || name.starts_with('.') || is_venv_dir(&p) {
                 continue;
             }
-            if p.is_dir() {
-                if SKIP_DIRS.contains(&name) || name.starts_with('.') || is_venv_dir(&p) {
+            if has_ig {
+                let rel_s = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                if is_gitignored(eff_ignored, name, &rel_s) {
                     continue;
                 }
-                paths.push(p);
-            } else {
-                paths.push(p);
             }
+            subdirs.push(p);
+        } else if ft.is_file() {
+            let Some(lang) = detect_lang(&p) else { continue };
+            let rel_s = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            if has_ig && is_gitignored(eff_ignored, name, &rel_s) {
+                continue;
+            }
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            out.push((rel_s, stem, p, lang));
         }
     }
-    paths.sort();
-    for p in paths {
-        if p.is_dir() {
-            walk(root, &p, g, files_data, sym_by_name, file_by_stem, file_by_rel, eff_ignored);
-            continue;
-        }
-        let Some(lang) = detect_lang(&p) else { continue };
-        let Ok(meta) = fs::metadata(&p) else { continue };
-        if meta.len() > MAX_FILE_BYTES {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&p) else { continue };
-        // H148: skip binary/minified files (\0 in prefix or very long average line length).
-        if is_binary_or_minified(&content) {
-            continue;
-        }
-        let rel = p
-            .strip_prefix(root)
-            .unwrap_or(&p)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let stem = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let file_id = g.add_node(Kind::File, stem.clone(), rel.clone(), 1);
-        file_by_rel.insert(rel.clone(), file_id);
-        if lang != Lang::Md && !stem.is_empty() && stem != "index" && stem != "__init__" && stem != "mod" {
-            file_by_stem.entry(stem).or_insert(file_id);
-        }
+    for sub in subdirs {
+        collect_scan_candidates(root, &sub, eff_ignored, out);
+    }
+}
 
-        let mut skip_next_rs_fn = false;
-        for (idx, line) in content.lines().enumerate() {
-            if lang == Lang::Rs {
-                let lt = line.trim();
-                if lt.starts_with("#[cfg(test)]") {
-                    break;
-                }
-                if lt.starts_with("#[test]") || lt.starts_with("#[tokio::test") || lt.starts_with("#[async_std::test") {
-                    skip_next_rs_fn = true;
-                    continue;
-                }
+struct ParsedFile {
+    rel: String,
+    stem: String,
+    lang: Lang,
+    content: String,
+    defs: Vec<(u32, Kind, String, bool)>,
+}
+
+fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedFile> {
+    let meta = fs::metadata(p).ok()?;
+    if meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let content = fs::read_to_string(p).ok()?;
+    // H148: skip binary/minified files (\0 in prefix or very long average line length).
+    if is_binary_or_minified(&content) {
+        return None;
+    }
+    let mut defs = Vec::new();
+    let mut skip_next_rs_fn = false;
+    for (idx, line) in content.lines().enumerate() {
+        if lang == Lang::Rs {
+            let lt = line.trim();
+            if lt.starts_with("#[cfg(test)]") {
+                break;
             }
-            let line_no = (idx + 1) as u32;
-            if let Some((kind, name, is_export)) = extract_def(line, lang) {
-                if skip_next_rs_fn && kind == Kind::Fn {
-                    skip_next_rs_fn = false;
-                    continue;
-                }
+            if lt.starts_with("#[test]") || lt.starts_with("#[tokio::test") || lt.starts_with("#[async_std::test") {
+                skip_next_rs_fn = true;
+                continue;
+            }
+        }
+        let line_no = (idx + 1) as u32;
+        if let Some((kind, name, is_export)) = extract_def(line, lang) {
+            if skip_next_rs_fn && kind == Kind::Fn {
                 skip_next_rs_fn = false;
-                let sid = g.add_node(kind, name.clone(), rel.clone(), line_no);
-                g.add_edge(file_id, Op::Define, sid);
-                if is_export {
-                    g.add_edge(file_id, Op::Export, sid);
-                }
-                if name.len() >= 3 {
-                    sym_by_name.entry(name).or_default().push(sid);
-                }
+                continue;
+            }
+            skip_next_rs_fn = false;
+            defs.push((line_no, kind, name, is_export));
+        }
+    }
+    Some(ParsedFile {
+        rel: rel.to_string(),
+        stem: stem.to_string(),
+        lang,
+        content,
+        defs,
+    })
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    g: &mut Graph,
+    files_data: &mut Vec<FileData>,
+    sym_by_name: &mut FxHashMap<String, Vec<u32>>,
+    file_by_stem: &mut FxHashMap<String, u32>,
+    file_by_rel: &mut FxHashMap<String, u32>,
+    ignored: &[String],
+) {
+    let mut cands = Vec::new();
+    collect_scan_candidates(root, dir, ignored, &mut cands);
+    cands.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+    let parsed: Vec<ParsedFile> = if cands.len() >= 32 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8);
+        let chunk_sz = (cands.len() + workers - 1) / workers;
+        let mut chunks: Vec<Vec<ParsedFile>> = Vec::with_capacity(workers);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = cands
+                .chunks(chunk_sz)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        chunk
+                            .iter()
+                            .filter_map(|(rel, stem, p, lang)| parse_one_file(rel, stem, p, *lang))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for h in handles {
+                chunks.push(h.join().unwrap_or_default());
+            }
+        });
+        chunks.into_iter().flatten().collect()
+    } else {
+        cands
+            .iter()
+            .filter_map(|(rel, stem, p, lang)| parse_one_file(rel, stem, p, *lang))
+            .collect()
+    };
+
+    for pf in parsed {
+        let file_id = g.add_node(Kind::File, pf.stem.clone(), pf.rel.clone(), 1);
+        file_by_rel.insert(pf.rel.clone(), file_id);
+        if pf.lang != Lang::Md
+            && !pf.stem.is_empty()
+            && pf.stem != "index"
+            && pf.stem != "__init__"
+            && pf.stem != "mod"
+        {
+            file_by_stem.entry(pf.stem).or_insert(file_id);
+        }
+        for (line_no, kind, name, is_export) in pf.defs {
+            let sid = g.add_node(kind, name.clone(), pf.rel.clone(), line_no);
+            g.add_edge(file_id, Op::Define, sid);
+            if is_export {
+                g.add_edge(file_id, Op::Export, sid);
+            }
+            if name.len() >= 3 {
+                sym_by_name.entry(name).or_default().push(sid);
             }
         }
-
-        files_data.push(FileData { file_id, rel, lang, content });
+        files_data.push(FileData {
+            file_id,
+            rel: pf.rel,
+            lang: pf.lang,
+            content: pf.content,
+        });
     }
 }
 

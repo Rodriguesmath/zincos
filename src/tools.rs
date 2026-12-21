@@ -1724,6 +1724,12 @@ fn is_word_byte(b: u8) -> bool {
 }
 
 #[inline]
+fn has_byte_u64(word: u64, splat: u64) -> bool {
+    let x = word ^ splat;
+    (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) != 0
+}
+
+#[inline]
 fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
     let nlen = needle_low.len();
     if nlen == 0 || hay.len() < nlen {
@@ -1732,26 +1738,38 @@ fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
     let first_lo = needle_low[0];
     let first_hi = first_lo.to_ascii_uppercase();
     let end = hay.len() - nlen + 1;
+    let splat_lo = u64::from_ne_bytes([first_lo; 8]);
+    let splat_hi = u64::from_ne_bytes([first_hi; 8]);
+    let same = first_lo == first_hi;
     let mut i = 0;
-    if first_lo == first_hi {
-        while i < end {
-            if hay[i] == first_lo {
-                if nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]) {
-                    return Some(i);
-                }
-            }
-            i += 1;
+    while i + 8 <= end {
+        let w = u64::from_ne_bytes([
+            hay[i], hay[i + 1], hay[i + 2], hay[i + 3],
+            hay[i + 4], hay[i + 5], hay[i + 6], hay[i + 7],
+        ]);
+        if !has_byte_u64(w, splat_lo) && (same || !has_byte_u64(w, splat_hi)) {
+            i += 8;
+            continue;
         }
-    } else {
-        while i < end {
+        let lim = i + 8;
+        while i < lim {
             let b = hay[i];
-            if b == first_lo || b == first_hi {
+            if b == first_lo || (!same && b == first_hi) {
                 if nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]) {
                     return Some(i);
                 }
             }
             i += 1;
         }
+    }
+    while i < end {
+        let b = hay[i];
+        if b == first_lo || (!same && b == first_hi) {
+            if nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]) {
+                return Some(i);
+            }
+        }
+        i += 1;
     }
     None
 }
@@ -2067,64 +2085,160 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     }
     let all_ascii = needles.iter().all(|n| n.is_ascii());
     let needle_bytes: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
-    let mut files = Vec::new();
     let single = root.is_file();
     let mut scan_capped = false;
-    if single {
+    let (scanned, results): (usize, Vec<FileGrepRes>) = if single {
         let rel = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        files.push((rel, root.to_path_buf()));
+        let r = grep_one_file(&rel, root, true, &needles, &needle_bytes, all_ascii, opts);
+        (1, vec![r])
     } else if root.is_dir() {
+        use std::sync::{Condvar, Mutex};
         let ignored = load_simple_gitignore(root);
-        // Collect one extra so hitting the cap is detected exactly, not guessed.
-        collect_search_files(root, root, &ignored, &mut files, MAX_GREP_FILES + 1);
-        if files.len() > MAX_GREP_FILES {
-            files.truncate(MAX_GREP_FILES);
-            scan_capped = true;
+        let has_ig = !ignored.is_empty();
+        struct WorkState {
+            dirs: Vec<std::path::PathBuf>,
+            active: usize,
+            scanned: usize,
+            capped: bool,
         }
-    } else {
-        return Err(format!("path not found: {}", root.display()));
-    }
-    if opts.code_only {
-        files.retain(|(rel, _)| !Graph::is_noise_path(rel));
-    }
-    if !opts.globs.is_empty() {
-        files.retain(|(rel, _)| path_allowed_by_globs(rel, &opts.globs));
-    }
-
-    let scanned = files.len();
-    let results: Vec<FileGrepRes> = if scanned >= 48 {
+        let state = Mutex::new(WorkState {
+            dirs: vec![root.to_path_buf()],
+            active: 0,
+            scanned: 0,
+            capped: false,
+        });
+        let cv = Condvar::new();
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1)
             .clamp(1, 8);
-        let chunk_sz = (scanned + workers - 1) / workers;
-        let mut chunks: Vec<Vec<FileGrepRes>> = Vec::with_capacity(workers);
+        let mut all_hits: Vec<(String, FileGrepRes)> = Vec::new();
+        let mut total_unreadable = 0usize;
         std::thread::scope(|s| {
-            let handles: Vec<_> = files
-                .chunks(chunk_sz)
-                .map(|chunk| {
-                    let needles_ref = &needles;
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    let st = &state;
+                    let cv_r = &cv;
+                    let ig = &ignored;
+                    let n_ref = &needles;
                     let nb_ref = &needle_bytes;
                     s.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|(rel, full)| {
-                                grep_one_file(rel, full, false, needles_ref, nb_ref, all_ascii, opts)
-                            })
-                            .collect::<Vec<_>>()
+                        let mut local_hits: Vec<(String, FileGrepRes)> = Vec::new();
+                        let mut local_unreadable = 0usize;
+                        let mut local_files: Vec<(String, std::path::PathBuf)> = Vec::new();
+                        let mut local_dirs: Vec<std::path::PathBuf> = Vec::new();
+                        loop {
+                            let dir = {
+                                let mut g = st.lock().unwrap();
+                                loop {
+                                    if g.capped {
+                                        return (local_hits, local_unreadable);
+                                    }
+                                    if let Some(d) = g.dirs.pop() {
+                                        g.active += 1;
+                                        break d;
+                                    }
+                                    if g.active == 0 {
+                                        cv_r.notify_all();
+                                        return (local_hits, local_unreadable);
+                                    }
+                                    g = cv_r.wait(g).unwrap();
+                                }
+                            };
+                            local_files.clear();
+                            local_dirs.clear();
+                            if let Ok(entries) = fs::read_dir(&dir) {
+                                for e in entries.flatten() {
+                                    let Ok(ft) = e.file_type() else { continue };
+                                    let p = e.path();
+                                    let Some(name) = p.file_name().and_then(|x| x.to_str()) else { continue };
+                                    if ft.is_dir() {
+                                        if is_skipped_dir(name) || name.starts_with('.') {
+                                            continue;
+                                        }
+                                        if has_ig {
+                                            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy();
+                                            if is_gitignored(ig, name, &rel) {
+                                                continue;
+                                            }
+                                        }
+                                        local_dirs.push(p);
+                                    } else if ft.is_file() && is_searchable_file(&p) {
+                                        let rel_cow = p.strip_prefix(root).unwrap_or(&p).to_string_lossy();
+                                        #[cfg(windows)]
+                                        let rel = rel_cow.replace('\\', "/");
+                                        #[cfg(not(windows))]
+                                        let rel = rel_cow.into_owned();
+                                        if has_ig && is_gitignored(ig, name, &rel) {
+                                            continue;
+                                        }
+                                        if opts.code_only && Graph::is_noise_path(&rel) {
+                                            continue;
+                                        }
+                                        if !opts.globs.is_empty() && !path_allowed_by_globs(&rel, &opts.globs) {
+                                            continue;
+                                        }
+                                        local_files.push((rel, p));
+                                    }
+                                }
+                            }
+                            let allowed = {
+                                let mut g = st.lock().unwrap();
+                                g.active -= 1;
+                                if !local_dirs.is_empty() && !g.capped {
+                                    g.dirs.append(&mut local_dirs);
+                                    cv_r.notify_all();
+                                } else if g.active == 0 && g.dirs.is_empty() {
+                                    cv_r.notify_all();
+                                }
+                                let rem = MAX_GREP_FILES.saturating_sub(g.scanned);
+                                if local_files.len() > rem {
+                                    g.capped = true;
+                                    g.scanned = MAX_GREP_FILES;
+                                    cv_r.notify_all();
+                                    rem
+                                } else {
+                                    g.scanned += local_files.len();
+                                    local_files.len()
+                                }
+                            };
+                            for (rel, full) in local_files.drain(..allowed) {
+                                let res = grep_one_file(&rel, &full, false, n_ref, nb_ref, all_ascii, opts);
+                                if res.unreadable {
+                                    local_unreadable += 1;
+                                } else if res.file_hits > 0 {
+                                    local_hits.push((rel, res));
+                                }
+                            }
+                        }
                     })
                 })
                 .collect();
             for h in handles {
-                chunks.push(h.join().unwrap_or_default());
+                if let Ok((lh, lu)) = h.join() {
+                    all_hits.extend(lh);
+                    total_unreadable += lu;
+                }
             }
         });
-        chunks.into_iter().flatten().collect()
+        let g = state.into_inner().unwrap();
+        scan_capped = g.capped;
+        all_hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut flat: Vec<FileGrepRes> = all_hits.into_iter().map(|(_, r)| r).collect();
+        for _ in 0..total_unreadable {
+            flat.push(FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: true,
+                single_err: None,
+            });
+        }
+        (g.scanned, flat)
     } else {
-        files
-            .iter()
-            .map(|(rel, full)| grep_one_file(rel, full, single, &needles, &needle_bytes, all_ascii, opts))
-            .collect()
+        return Err(format!("path not found: {}", root.display()));
     };
 
     let mut out = String::new();

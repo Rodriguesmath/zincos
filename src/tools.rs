@@ -637,10 +637,56 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
     let lines: Vec<&str> = raw.lines().collect();
     let mut out = format!("{} {}L [sig]\n", target.display(), lines.len());
     let mut i = 0;
+    let mut brace_depth: usize = 0;
+    let mut cur_impl: Option<(String, usize)> = None;
+    let update_braces = |line: &str, depth: &mut usize, cur_impl: &mut Option<(String, usize)>| {
+        for b in line.bytes() {
+            if b == b'{' {
+                *depth += 1;
+            } else if b == b'}' {
+                *depth = depth.saturating_sub(1);
+                if let Some((_, open_d)) = cur_impl.as_ref() {
+                    if *depth <= *open_d {
+                        *cur_impl = None;
+                    }
+                }
+            }
+        }
+    };
     while i < lines.len() {
         let line = lines[i];
+        let trimmed = line.trim();
+        if lang == Lang::Rs && brace_depth == 0 && trimmed.starts_with("impl") {
+            let after_impl = trimmed.strip_prefix("impl").unwrap_or("").trim_start();
+            if after_impl.starts_with('<') || after_impl.starts_with(' ') || trimmed.starts_with("impl ") {
+                let header = trimmed.split('{').next().unwrap_or(trimmed).trim();
+                let target_part = if let Some((_, rhs)) = header.rsplit_once(" for ") {
+                    rhs.trim()
+                } else {
+                    header.strip_prefix("impl").unwrap_or(header).trim()
+                };
+                // Skip generic params prefix like `impl<T> Foo<T>`
+                let ty_clean = target_part
+                    .split('<')
+                    .next()
+                    .unwrap_or(target_part)
+                    .trim();
+                let ty_name: String = ty_clean
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+                    .collect();
+                if !ty_name.is_empty() && trimmed.contains('{') {
+                    out.push_str(&format!("L{}:I: {header}\n", i + 1));
+                    let open_d = brace_depth;
+                    update_braces(line, &mut brace_depth, &mut cur_impl);
+                    cur_impl = Some((ty_name, open_d));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
         if let Some((kind, _name, _exp)) = extract_def_pub(line, lang) {
-            let mut sig = line.trim().to_string();
+            let mut sig = trimmed.to_string();
             let mut j = i;
             let needs_close = match lang {
                 Lang::Py => !sig.ends_with(':'),
@@ -669,9 +715,24 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
                     sig = sig.trim_end().to_string();
                 }
             }
-            out.push_str(&format!("L{}:{}: {}\n", i + 1, kind.as_char(), sig));
+            let prefix = if lang == Lang::Rs && kind == crate::graph::Kind::Fn {
+                if let Some((ref ty, _)) = cur_impl {
+                    format!("  {ty}:: ")
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("L{}:{}: {prefix}{sig}\n", i + 1, kind.as_char()));
+            for k in i..=j {
+                update_braces(lines[k], &mut brace_depth, &mut cur_impl);
+            }
             i = j + 1;
             continue;
+        }
+        if lang == Lang::Rs {
+            update_braces(line, &mut brace_depth, &mut cur_impl);
         }
         i += 1;
     }
@@ -700,17 +761,41 @@ fn extract_traceback_frames(goal: &str) -> Vec<(String, f32)> {
             }
         } else if t.starts_with("at ") && t.contains(':') {
             // JS/TS: at func (src/foo.ts:12:34) or at src/foo.ts:12:34
+            // Rust backtrace: at ./src/foo.rs:45:9
             let inner = if let Some((_, rhs)) = t.rsplit_once('(') {
                 rhs.trim_end_matches(')')
             } else {
                 t.trim_start_matches("at ").trim()
             };
             if let Some((path, _)) = inner.split_once(':') {
-                let p = path.replace('\\', "/");
-                if (p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
-                    && !p.contains("node_modules/")
+                let p = path.trim_start_matches("./").replace('\\', "/");
+                if ((p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+                    && !p.contains("node_modules/"))
+                    || (p.ends_with(".rs") && !p.contains("/rustc/") && !p.contains(".cargo/registry/"))
                 {
                     frames.push(p);
+                }
+            }
+        } else if t.contains(".go:") || t.contains(".rs:") {
+            // Go stack trace: `/path/file.go:123 +0x1a` or Rust panic: `panicked at src/foo.rs:45:9:`
+            for tok in t.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '\'' | '"')) {
+                if let Some((path, rest)) = tok.split_once(':') {
+                    let has_line = rest.bytes().next().map_or(false, |b| b.is_ascii_digit());
+                    if !has_line {
+                        continue;
+                    }
+                    let p = path.trim_start_matches("./").replace('\\', "/");
+                    if p.ends_with(".go")
+                        && !p.contains("/go/src/")
+                        && !p.contains("/pkg/mod/")
+                    {
+                        frames.push(p);
+                    } else if p.ends_with(".rs")
+                        && !p.contains("/rustc/")
+                        && !p.contains(".cargo/registry/")
+                    {
+                        frames.push(p);
+                    }
                 }
             }
         }
@@ -1252,21 +1337,48 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                 out.push('\n');
             }
         } else {
-            // Collect symbols ONLY for the final top-K files (zero work on the other 99%!)
+            // H087+H088: rank symbols within each top-K file against query tokens
+            // instead of blindly showing the first 5 lines in file order.
+            let q_toks: HashSet<String> = split_ident_tokens(goal).into_iter().filter(|t| t.len() >= 2).collect();
+            let sym_score = |name: &str, kind: char| -> u32 {
+                if q_toks.is_empty() {
+                    return 0;
+                }
+                let mut sc = 0u32;
+                let low = name.to_ascii_lowercase();
+                if q_toks.contains(&low) {
+                    sc += 8;
+                }
+                for tok in split_ident_tokens(name) {
+                    if q_toks.contains(&tok) {
+                        sc += 4;
+                    } else if tok.len() >= 3 && q_toks.iter().any(|qt| qt.len() >= 3 && (tok.contains(qt.as_str()) || qt.contains(tok.as_str()))) {
+                        sc += 1;
+                    }
+                }
+                if sc > 0 && kind == 'C' {
+                    sc += 1;
+                }
+                sc
+            };
             for p in top_paths {
-                let mut syms: Vec<(u32, char, &str)> = Vec::new();
+                let mut syms: Vec<(u32, u32, char, &str)> = Vec::new();
                 for i in 0..fg.n_nodes() {
                     if fg.kinds[i] != b'F' && fg.kinds[i] != b'm' && fg.paths[fg.path_ids[i] as usize] == p {
                         if let Ok(ns) = std::str::from_utf8(fg.names[i]) {
-                            syms.push((fg.lines[i], fg.kinds[i] as char, ns));
+                            let k = fg.kinds[i] as char;
+                            syms.push((sym_score(ns, k), fg.lines[i], k, ns));
                         }
                     }
                 }
-                syms.sort_unstable_by_key(|x| x.0);
+                // Pick top-5 by relevance score (ties broken by line order), then print in line order.
+                syms.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                syms.truncate(5);
+                syms.sort_unstable_by_key(|x| x.1);
                 if syms.is_empty() {
                     out.push_str(&format!("{p}\n"));
                 } else {
-                    let list: Vec<String> = syms.iter().take(5).map(|(ln, k, n)| format!("{k}:{n}@{ln}")).collect();
+                    let list: Vec<String> = syms.iter().map(|(_, ln, k, n)| format!("{k}:{n}@{ln}")).collect();
                     out.push_str(&format!("{p} -> {}\n", list.join(", ")));
                 }
             }
@@ -1917,5 +2029,23 @@ fn collect_code_files(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec
                 out.push((rel, p));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traceback_extracts_go_and_rust_frames() {
+        let tb = "goroutine 1 [running]:\n\
+                  pkg/server/handler.go:42 +0x1a\n\
+                  /usr/local/go/src/runtime/panic.go:100\n\
+                  thread 'main' panicked at ./src/engine/vm.rs:88:13:\n";
+        let frames = extract_traceback_frames(tb);
+        let paths: Vec<&str> = frames.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(paths.contains(&"pkg/server/handler.go"));
+        assert!(paths.contains(&"src/engine/vm.rs"));
+        assert!(!paths.iter().any(|p| p.contains("/go/src/")));
     }
 }

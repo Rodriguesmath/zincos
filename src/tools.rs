@@ -1502,13 +1502,105 @@ pub struct GrepOut {
     pub hits: usize,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct GrepOpts {
+    pub files_only: bool,
+    pub count_only: bool,
+    pub word: bool,
+    pub context: usize,
+    pub globs: Vec<String>,
+}
+
+/// Minimal glob match supporting `*` (any chars) and `?` (one char).
+fn glob_match(pat: &str, text: &str) -> bool {
+    let (p, t) = (pat.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti, mut star, mut matched) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            matched = ti;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            matched += 1;
+            ti = matched;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn path_allowed_by_globs(rel: &str, globs: &[String]) -> bool {
+    if globs.is_empty() {
+        return true;
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let mut has_inc = false;
+    let mut inc_hit = false;
+    for g in globs {
+        if let Some(ex) = g.strip_prefix('!') {
+            if glob_match(ex, rel) || glob_match(ex, name) {
+                return false;
+            }
+        } else {
+            has_inc = true;
+            if glob_match(g, rel) || glob_match(g, name) {
+                inc_hit = true;
+            }
+        }
+    }
+    !has_inc || inc_hit
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn line_matches_needles(low: &str, needles: &[String], word: bool) -> bool {
+    for n in needles {
+        let mut from = 0;
+        while let Some(pos) = low[from..].find(n.as_str()) {
+            let abs = from + pos;
+            if !word {
+                return true;
+            }
+            let bytes = low.as_bytes();
+            let left_ok = abs == 0 || !is_word_byte(bytes[abs - 1]);
+            let right_ok = abs + n.len() >= bytes.len() || !is_word_byte(bytes[abs + n.len()]);
+            if left_ok && right_ok {
+                return true;
+            }
+            from = abs + n.len().max(1);
+        }
+    }
+    false
+}
+
 /// `zincos g <pat> [dir|file]` — compact grouped literal search (case-insensitive substring).
-/// Not a regex engine: `|`, `.*` etc. are matched literally (use `rg` for those).
 pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
+    cmd_grep_opts(pattern, root, &GrepOpts::default())
+}
+
+/// `zincos g [-l|-c|-w] [-C n] [--glob p] <pat> [dir|file]` — supports `a|b` alternation.
+pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<GrepOut, String> {
     if pattern.is_empty() {
         return Err("empty pattern".to_string());
     }
-    let needle = pattern.to_lowercase();
+    let needles: Vec<String> = pattern
+        .split('|')
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return Err("empty pattern".to_string());
+    }
     let mut files = Vec::new();
     let single = root.is_file();
     let mut scan_capped = false;
@@ -1525,6 +1617,9 @@ pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
         }
     } else {
         return Err(format!("path not found: {}", root.display()));
+    }
+    if !opts.globs.is_empty() {
+        files.retain(|(rel, _)| path_allowed_by_globs(rel, &opts.globs));
     }
 
     let scanned = files.len();
@@ -1546,36 +1641,49 @@ pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
                 continue;
             }
         };
-        let mut hits = Vec::new();
-        let mut file_hits = 0usize;
-        for (idx, line) in content.lines().enumerate() {
-            if line.to_lowercase().contains(&needle) {
-                file_hits += 1;
+        let lines: Vec<&str> = content.lines().collect();
+        let mut match_idxs = Vec::new();
+        for (idx, line) in lines.iter().enumerate() {
+            let low = line.to_lowercase();
+            if line_matches_needles(&low, &needles, opts.word) {
+                match_idxs.push(idx);
                 raw_est += rel.len() + line.len() + 6;
-                if hits.len() < MAX_GREP_HITS_PER_FILE {
-                    let t = line.trim();
-                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
-                    if t.chars().count() > GREP_SNIPPET_CHARS {
-                        snip.push('…');
-                        snip_trunc += 1;
-                    }
-                    hits.push(format!("  {}:{}", idx + 1, snip));
-                }
             }
         }
+        let file_hits = match_idxs.len();
         if file_hits == 0 {
             continue;
         }
         total_hits += file_hits;
         if matched_files < MAX_GREP_TOTAL_FILES {
-            out.push_str(&format!("{rel}\n"));
-            for h in hits {
-                out.push_str(&h);
-                out.push('\n');
-            }
-            if file_hits > MAX_GREP_HITS_PER_FILE {
-                out.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
-                hit_trunc_files += 1;
+            if opts.files_only {
+                out.push_str(&format!("{rel}\n"));
+            } else if opts.count_only {
+                out.push_str(&format!("{rel}: {file_hits}\n"));
+            } else {
+                out.push_str(&format!("{rel}\n"));
+                let mut emitted_lines = HashSet::new();
+                for &midx in match_idxs.iter().take(MAX_GREP_HITS_PER_FILE) {
+                    let lo = midx.saturating_sub(opts.context);
+                    let hi = (midx + opts.context + 1).min(lines.len());
+                    for li in lo..hi {
+                        if !emitted_lines.insert(li) {
+                            continue;
+                        }
+                        let t = lines[li].trim();
+                        let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+                        if t.chars().count() > GREP_SNIPPET_CHARS {
+                            snip.push('…');
+                            snip_trunc += 1;
+                        }
+                        let sep = if li == midx { ':' } else { '-' };
+                        out.push_str(&format!("  {}{sep}{snip}\n", li + 1));
+                    }
+                }
+                if file_hits > MAX_GREP_HITS_PER_FILE {
+                    out.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+                    hit_trunc_files += 1;
+                }
             }
         } else {
             more_files += 1;
@@ -1607,9 +1715,6 @@ pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
     }
     if unreadable > 0 {
         notes.push(format!("{unreadable} files unreadable as text"));
-    }
-    if pattern.contains('|') {
-        notes.push("'|' is literal here, not alternation; use rg".to_string());
     }
     if !notes.is_empty() {
         foot.push_str(&format!("; {}", notes.join("; ")));

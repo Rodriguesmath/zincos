@@ -506,6 +506,22 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             if let Some(r) = t.strip_prefix("class ") {
                 return take_ident(r).map(|n| (Kind::Class, n, false));
             }
+            // Top-level C/C++ function definition: `ret_type name(...) {` (not control flow).
+            if !line.starts_with(' ') && !line.starts_with('\t') && t.contains('(') && !t.ends_with(';') && !t.starts_with('#') {
+                if let Some(paren) = t.find('(') {
+                    let before = t[..paren].trim_end();
+                    let name = before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+                    if name.len() >= 2
+                        && !matches!(name, "if" | "for" | "while" | "switch" | "return" | "sizeof" | "else" | "catch")
+                        && name.bytes().next().map_or(false, |b| b.is_ascii_alphabetic() || b == b'_')
+                    {
+                        let prefix = before[..before.len() - name.len()].trim();
+                        if !prefix.is_empty() && !prefix.ends_with('=') {
+                            return Some((Kind::Fn, name.to_string(), !prefix.starts_with("static ")));
+                        }
+                    }
+                }
+            }
             None
         }
         Lang::Md => {
@@ -719,5 +735,10 @@ mod tests {
         assert_eq!(extract_def("pub(crate) async fn run_job() {}", Lang::Rs), Some((Kind::Fn, "run_job".into(), true)));
         assert_eq!(extract_def("pub trait Locator {", Lang::Rs), Some((Kind::Class, "Locator".into(), true)));
         assert_eq!(extract_def("pub enum Status {", Lang::Rs), Some((Kind::Type, "Status".into(), true)));
+        // C functions
+        assert_eq!(extract_def("int parse_packet(const char *buf) {", Lang::C), Some((Kind::Fn, "parse_packet".into(), true)));
+        assert_eq!(extract_def("static void reset_state(void) {", Lang::C), Some((Kind::Fn, "reset_state".into(), false)));
+        assert_eq!(extract_def("    if (ok) {", Lang::C), None);
+        assert_eq!(extract_def("int forward_decl(int x);", Lang::C), None);
     }
 }

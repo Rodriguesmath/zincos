@@ -1723,7 +1723,64 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn line_matches_needles(low: &str, needles: &[String], word: bool) -> bool {
+#[inline]
+fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
+    let nlen = needle_low.len();
+    if nlen == 0 || hay.len() < nlen {
+        return None;
+    }
+    let first_lo = needle_low[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let end = hay.len() - nlen + 1;
+    let mut i = 0;
+    if first_lo == first_hi {
+        while i < end {
+            if hay[i] == first_lo {
+                if nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]) {
+                    return Some(i);
+                }
+            }
+            i += 1;
+        }
+    } else {
+        while i < end {
+            let b = hay[i];
+            if b == first_lo || b == first_hi {
+                if nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]) {
+                    return Some(i);
+                }
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+#[inline]
+fn bytes_match_needles(hay: &[u8], needles: &[&[u8]], word: bool) -> bool {
+    for &n in needles {
+        let mut from = 0;
+        while let Some(rel) = find_ci_ascii(&hay[from..], n) {
+            let abs = from + rel;
+            if !word {
+                return true;
+            }
+            let left_ok = abs == 0 || !is_word_byte(hay[abs - 1]);
+            let right_ok = abs + n.len() >= hay.len() || !is_word_byte(hay[abs + n.len()]);
+            if left_ok && right_ok {
+                return true;
+            }
+            from = abs + 1;
+        }
+    }
+    false
+}
+
+fn line_matches_needles(line: &str, needles: &[String], needle_bytes: &[&[u8]], all_ascii: bool, word: bool) -> bool {
+    if all_ascii {
+        return bytes_match_needles(line.as_bytes(), needle_bytes, word);
+    }
+    let low = line.to_lowercase();
     for n in needles {
         let mut from = 0;
         while let Some(pos) = low[from..].find(n.as_str()) {
@@ -1741,6 +1798,151 @@ fn line_matches_needles(low: &str, needles: &[String], word: bool) -> bool {
         }
     }
     false
+}
+
+struct FileGrepRes {
+    file_hits: usize,
+    raw_est: usize,
+    rendered: Option<String>,
+    snip_trunc: usize,
+    hit_trunc: bool,
+    unreadable: bool,
+    single_err: Option<String>,
+}
+
+fn grep_one_file(
+    rel: &str,
+    full: &Path,
+    single: bool,
+    needles: &[String],
+    needle_bytes: &[&[u8]],
+    all_ascii: bool,
+    opts: &GrepOpts,
+) -> FileGrepRes {
+    let content = match fs::read_to_string(full) {
+        Ok(c) => c,
+        Err(e) if single => {
+            return FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: false,
+                single_err: Some(format!("cannot read {}: {e}", full.display())),
+            };
+        }
+        Err(_) => {
+            return FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: true,
+                single_err: None,
+            };
+        }
+    };
+    // Whole-file fast-reject: skip splitting lines when no needle occurs anywhere.
+    if all_ascii && !bytes_match_needles(content.as_bytes(), needle_bytes, opts.word) {
+        return FileGrepRes {
+            file_hits: 0,
+            raw_est: 0,
+            rendered: None,
+            snip_trunc: 0,
+            hit_trunc: false,
+            unreadable: false,
+            single_err: None,
+        };
+    }
+    let mut match_idxs = Vec::new();
+    let mut raw_est = 0usize;
+    let mut line_count = 0usize;
+    for (idx, line) in content.lines().enumerate() {
+        line_count = idx + 1;
+        if line_matches_needles(line, needles, needle_bytes, all_ascii, opts.word) {
+            match_idxs.push(idx);
+            raw_est += rel.len() + line.len() + 6;
+        }
+    }
+    let file_hits = match_idxs.len();
+    if file_hits == 0 {
+        return FileGrepRes {
+            file_hits: 0,
+            raw_est: 0,
+            rendered: None,
+            snip_trunc: 0,
+            hit_trunc: false,
+            unreadable: false,
+            single_err: None,
+        };
+    }
+    let mut snip_trunc = 0usize;
+    let mut hit_trunc = false;
+    let rendered = if opts.files_only {
+        format!("{rel}\n")
+    } else if opts.count_only {
+        format!("{rel}: {file_hits}\n")
+    } else {
+        let lines: Vec<&str> = if opts.context > 0 {
+            content.lines().collect()
+        } else {
+            Vec::new()
+        };
+        let mut buf = format!("{rel}\n");
+        let mut emitted_lines = HashSet::new();
+        if opts.context > 0 {
+            for &midx in match_idxs.iter().take(MAX_GREP_HITS_PER_FILE) {
+                let lo = midx.saturating_sub(opts.context);
+                let hi = (midx + opts.context + 1).min(line_count);
+                for li in lo..hi {
+                    if !emitted_lines.insert(li) {
+                        continue;
+                    }
+                    let t = lines[li].trim();
+                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+                    if t.chars().count() > GREP_SNIPPET_CHARS {
+                        snip.push('…');
+                        snip_trunc += 1;
+                    }
+                    let sep = if li == midx { ':' } else { '-' };
+                    buf.push_str(&format!("  {}{sep}{snip}\n", li + 1));
+                }
+            }
+        } else {
+            let mut cur_take = 0usize;
+            for (idx, line) in content.lines().enumerate() {
+                if cur_take >= MAX_GREP_HITS_PER_FILE.min(file_hits) {
+                    break;
+                }
+                if match_idxs[cur_take] == idx {
+                    let t = line.trim();
+                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+                    if t.chars().count() > GREP_SNIPPET_CHARS {
+                        snip.push('…');
+                        snip_trunc += 1;
+                    }
+                    buf.push_str(&format!("  {}:{snip}\n", idx + 1));
+                    cur_take += 1;
+                }
+            }
+        }
+        if file_hits > MAX_GREP_HITS_PER_FILE {
+            buf.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+            hit_trunc = true;
+        }
+        buf
+    };
+    FileGrepRes {
+        file_hits,
+        raw_est,
+        rendered: Some(rendered),
+        snip_trunc,
+        hit_trunc,
+        unreadable: false,
+        single_err: None,
+    }
 }
 
 /// `zincos g <pat> [dir|file]` — compact grouped literal search (case-insensitive substring).
@@ -1762,6 +1964,8 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     if needles.is_empty() {
         return Err("empty pattern".to_string());
     }
+    let all_ascii = needles.iter().all(|n| n.is_ascii());
+    let needle_bytes: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
     let mut files = Vec::new();
     let single = root.is_file();
     let mut scan_capped = false;
@@ -1787,6 +1991,41 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     }
 
     let scanned = files.len();
+    let results: Vec<FileGrepRes> = if scanned >= 64 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 4);
+        let chunk_sz = (scanned + workers - 1) / workers;
+        let mut chunks: Vec<Vec<FileGrepRes>> = Vec::with_capacity(workers);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = files
+                .chunks(chunk_sz)
+                .map(|chunk| {
+                    let needles_ref = &needles;
+                    let nb_ref = &needle_bytes;
+                    s.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|(rel, full)| {
+                                grep_one_file(rel, full, false, needles_ref, nb_ref, all_ascii, opts)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for h in handles {
+                chunks.push(h.join().unwrap_or_default());
+            }
+        });
+        chunks.into_iter().flatten().collect()
+    } else {
+        files
+            .iter()
+            .map(|(rel, full)| grep_one_file(rel, full, single, &needles, &needle_bytes, all_ascii, opts))
+            .collect()
+    };
+
     let mut out = String::new();
     let mut raw_est = 0usize;
     let mut total_hits = 0usize;
@@ -1796,58 +2035,26 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     let mut hit_trunc_files = 0usize;
     let mut unreadable = 0usize;
 
-    for (rel, full) in files {
-        let content = match fs::read_to_string(&full) {
-            Ok(c) => c,
-            Err(e) if single => return Err(format!("cannot read {}: {e}", full.display())),
-            Err(_) => {
-                unreadable += 1;
-                continue;
-            }
-        };
-        let lines: Vec<&str> = content.lines().collect();
-        let mut match_idxs = Vec::new();
-        for (idx, line) in lines.iter().enumerate() {
-            let low = line.to_lowercase();
-            if line_matches_needles(&low, &needles, opts.word) {
-                match_idxs.push(idx);
-                raw_est += rel.len() + line.len() + 6;
-            }
+    for r in results {
+        if let Some(e) = r.single_err {
+            return Err(e);
         }
-        let file_hits = match_idxs.len();
-        if file_hits == 0 {
+        if r.unreadable {
+            unreadable += 1;
             continue;
         }
-        total_hits += file_hits;
+        if r.file_hits == 0 {
+            continue;
+        }
+        raw_est += r.raw_est;
+        total_hits += r.file_hits;
         if matched_files < MAX_GREP_TOTAL_FILES {
-            if opts.files_only {
-                out.push_str(&format!("{rel}\n"));
-            } else if opts.count_only {
-                out.push_str(&format!("{rel}: {file_hits}\n"));
-            } else {
-                out.push_str(&format!("{rel}\n"));
-                let mut emitted_lines = HashSet::new();
-                for &midx in match_idxs.iter().take(MAX_GREP_HITS_PER_FILE) {
-                    let lo = midx.saturating_sub(opts.context);
-                    let hi = (midx + opts.context + 1).min(lines.len());
-                    for li in lo..hi {
-                        if !emitted_lines.insert(li) {
-                            continue;
-                        }
-                        let t = lines[li].trim();
-                        let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
-                        if t.chars().count() > GREP_SNIPPET_CHARS {
-                            snip.push('…');
-                            snip_trunc += 1;
-                        }
-                        let sep = if li == midx { ':' } else { '-' };
-                        out.push_str(&format!("  {}{sep}{snip}\n", li + 1));
-                    }
-                }
-                if file_hits > MAX_GREP_HITS_PER_FILE {
-                    out.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
-                    hit_trunc_files += 1;
-                }
+            if let Some(txt) = r.rendered {
+                out.push_str(&txt);
+            }
+            snip_trunc += r.snip_trunc;
+            if r.hit_trunc {
+                hit_trunc_files += 1;
             }
         } else {
             more_files += 1;

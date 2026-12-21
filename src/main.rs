@@ -12,8 +12,39 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 const DEFAULT_IDX: &str = ".zincos/idx";
+const GIT_IDX: &str = ".git/zincos/idx";
+
+#[cfg(unix)]
+fn restore_sigpipe() {
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    // SIGPIPE = 13, SIG_DFL = 0: exit silently instead of panicking on BrokenPipe (`| head`).
+    unsafe {
+        signal(13, 0);
+    }
+}
+
+fn default_build_idx(root: &Path) -> PathBuf {
+    if root.join(".git").is_dir() {
+        root.join(GIT_IDX)
+    } else {
+        root.join(DEFAULT_IDX)
+    }
+}
+
+fn default_read_idx() -> PathBuf {
+    let git_idx = Path::new(GIT_IDX);
+    if git_idx.is_file() {
+        git_idx.to_path_buf()
+    } else {
+        PathBuf::from(DEFAULT_IDX)
+    }
+}
 
 fn main() -> ExitCode {
+    #[cfg(unix)]
+    restore_sigpipe();
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         print_help();
@@ -50,6 +81,8 @@ fn main() -> ExitCode {
                 eprintln!("E:save:{e}");
                 return ExitCode::FAILURE;
             }
+            let hist_path = PathBuf::from(format!("{}.hist", out_path.display()));
+            intel::build_hist_index(&root, &hist_path);
             let _ = fs::write(&mt_path, cur_manifest);
             let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             println!(
@@ -69,7 +102,7 @@ fn main() -> ExitCode {
             }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let expr = &args[1];
             let g = match Graph::load(&idx) {
                 Ok(g) => g,
@@ -119,7 +152,7 @@ fn main() -> ExitCode {
             }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let lean = args[1..].iter().any(|a| a == "--lean" || a == "-l");
             let want_deps = args[1..].iter().any(|a| a == "--deps");
             let use_seen = args[1..].iter().any(|a| a == "--seen");
@@ -160,7 +193,7 @@ fn main() -> ExitCode {
             };
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let budget = find_flag(&args[1..], "-b")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(400);
@@ -182,7 +215,7 @@ fn main() -> ExitCode {
             }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let limit = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
@@ -200,7 +233,7 @@ fn main() -> ExitCode {
         "trace" => {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let input_file = args[1..].iter().find(|a| !a.starts_with('-') && Some(a.as_str()) != find_flag(&args[1..], "-i")).map(String::as_str);
             match intel::cmd_trace(input_file, &idx) {
                 Ok(out) => {
@@ -252,7 +285,7 @@ fn main() -> ExitCode {
             }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let limit = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
@@ -275,7 +308,7 @@ fn main() -> ExitCode {
         "impact" => {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let topo = args[1..].iter().any(|a| a == "--topo");
             let mut git_args = Vec::new();
             let mut i = 1;
@@ -302,21 +335,59 @@ fn main() -> ExitCode {
                 }
             }
         }
-        "g" | "grep" => {
+        "f" | "find" => {
             if args.len() < 2 {
-                eprintln!("E:usage: zincos g <pat> [dir]");
-                return ExitCode::FAILURE;
+                eprintln!("ERR: usage: zincos f <pat> [dir]  (case-insensitive, supports a|b)");
+                return ExitCode::from(2);
             }
             let root = args.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-            match tools::cmd_grep(&args[1], &root) {
-                Ok(out) => {
-                    print!("{out}");
-                    ExitCode::SUCCESS
+            match tools::cmd_find(&args[1], &root) {
+                Ok(r) => {
+                    print!("{}", r.out);
+                    if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
                 }
                 Err(e) => {
-                    eprintln!("E:{e}");
-                    ExitCode::FAILURE
+                    eprintln!("ERR: {e}");
+                    ExitCode::from(2)
                 }
+            }
+        }
+        "g" | "grep" => {
+            if args.get(1).map(String::as_str) == Some("--help")
+                || args.get(1).map(String::as_str) == Some("-h")
+            {
+                println!(
+                    "usage: zincos g [-l|-c|-w] [--code] [-C n] [--glob pat] <pat> [dir|file]\n\
+                     \n\
+                     Compact literal search (case-insensitive substring; supports a|b alternation).\n\
+                     Flags:\n\
+                       -l          file paths only\n\
+                       -c          hit counts per file\n\
+                       -w          whole-word match ([A-Za-z0-9_] boundaries)\n\
+                       --code      exclude docs, *.md, tests, benchmarks, fixtures\n\
+                       -C <n>      show n lines of context around each hit (max 5)\n\
+                       --glob <p>  include glob (or !<p> to exclude), repeatable\n\
+                       --          end flags\n\
+                     Exit codes: 0 = hits, 1 = 0 hits, 2 = error."
+                );
+                return ExitCode::SUCCESS;
+            }
+            // rc: 0 = hits, 1 = no hits, 2 = error (bad usage / flag / path).
+            match parse_grep_args(&args[1..]) {
+                Err(e) => {
+                    eprintln!("ERR: {e}");
+                    ExitCode::from(2)
+                }
+                Ok((pat, root, opts)) => match tools::cmd_grep_opts(&pat, &root, &opts) {
+                    Ok(r) => {
+                        print!("{}", r.out);
+                        if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                    }
+                    Err(e) => {
+                        eprintln!("ERR: {e}");
+                        ExitCode::from(2)
+                    }
+                },
             }
         }
         "d" | "diff" => match tools::cmd_diff(&args[1..]) {
@@ -373,7 +444,7 @@ fn main() -> ExitCode {
         "check" => {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             let cmd_pos = args.iter().position(|a| a == "--");
             let argv: &[String] = match cmd_pos {
                 Some(p) => &args[p + 1..],
@@ -393,7 +464,7 @@ fn main() -> ExitCode {
         "s" | "stats" => {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_IDX));
+                .unwrap_or_else(default_read_idx);
             match Graph::load(&idx) {
                 Ok(g) => {
                     let bytes = fs::metadata(&idx).map(|m| m.len()).unwrap_or(0);
@@ -410,6 +481,10 @@ fn main() -> ExitCode {
             print!("{}", tools::show_gain());
             ExitCode::SUCCESS
         }
+        "-V" | "--version" => {
+            println!("zincos {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         "h" | "-h" | "--help" => {
             print_help();
             ExitCode::SUCCESS
@@ -423,21 +498,62 @@ fn main() -> ExitCode {
 
 fn parse_build_args(rest: &[String]) -> (PathBuf, PathBuf) {
     let mut root = PathBuf::from(".");
-    let mut out = PathBuf::from(DEFAULT_IDX);
+    let mut explicit_out: Option<PathBuf> = None;
     let mut i = 0;
     while i < rest.len() {
         if rest[i] == "-o" && i + 1 < rest.len() {
-            out = PathBuf::from(&rest[i + 1]);
+            explicit_out = Some(PathBuf::from(&rest[i + 1]));
             i += 2;
         } else {
             root = PathBuf::from(&rest[i]);
             i += 1;
         }
     }
-    if out == Path::new(DEFAULT_IDX) && root != Path::new(".") {
-        out = root.join(DEFAULT_IDX);
-    }
+    let out = explicit_out.unwrap_or_else(|| default_build_idx(&root));
     (root, out)
+}
+
+/// `zincos g` argv: `[-l|-c|-w] [-C n] [--glob p] <pat> [dir|file]`. Unknown flags are rejected.
+fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts), String> {
+    const USAGE: &str = "usage: zincos g [-l|-c|-w] [-C n] [--glob pat] <pat> [dir|file]  (see `zincos g --help`)";
+    let mut opts = tools::GrepOpts::default();
+    let mut pos: Vec<&String> = Vec::new();
+    let mut flags_done = false;
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        if !flags_done && a == "--" {
+            flags_done = true;
+        } else if !flags_done && a == "-l" {
+            opts.files_only = true;
+        } else if !flags_done && a == "-c" {
+            opts.count_only = true;
+        } else if !flags_done && a == "-w" {
+            opts.word = true;
+        } else if !flags_done && a == "--code" {
+            opts.code_only = true;
+        } else if !flags_done && a == "-C" {
+            let n = rest.get(i + 1).ok_or_else(|| format!("missing value for -C; {USAGE}"))?;
+            let val: usize = n.parse().map_err(|_| format!("invalid -C value '{n}'; {USAGE}"))?;
+            opts.context = val.min(5);
+            i += 1;
+        } else if !flags_done && a == "--glob" {
+            let pat = rest.get(i + 1).ok_or_else(|| format!("missing value for --glob; {USAGE}"))?;
+            opts.globs.push(pat.clone());
+            i += 1;
+        } else if !flags_done && a.starts_with('-') && a.len() > 1 {
+            return Err(format!("unknown flag '{a}'; {USAGE}"));
+        } else {
+            pos.push(a);
+        }
+        i += 1;
+    }
+    match pos.as_slice() {
+        [] => Err(USAGE.to_string()),
+        [p] => Ok(((*p).clone(), PathBuf::from("."), opts)),
+        [p, d] => Ok(((*p).clone(), PathBuf::from(d), opts)),
+        _ => Err(format!("too many arguments; {USAGE}")),
+    }
 }
 
 fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -457,7 +573,8 @@ fn print_help() {
          zincos trace [file] [-i idx] | log [file] [-n lines]   stacktrace->graph / log prune\n\
          zincos check [-i idx] -- <cmd...>                      OK or compact log+trace\n\
          zincos mem [add e f | clear | q] [-f file]             episodic error->fix memory\n\
-         zincos g <pat> [dir] | d [args] | impact [--topo]      grep / diff / change-impact\n\
+         zincos f <pat> [dir]                                   find files by path (a|b)\n\
+         zincos g <pat> [dir|file] | d [args] | impact [--topo] grep / diff / change-impact\n\
          zincos s [-i idx] | gain                               stats / token savings"
     );
 }
@@ -554,7 +671,7 @@ mod tests {
         assert!(loc_coarse.contains("src/auth.py") && !loc_coarse.contains("->"));
 
         let gp = tools::cmd_grep("verify_token", &tmp).unwrap();
-        assert!(gp.contains("src/auth.py") && gp.contains("4:def verify_token"));
+        assert!(gp.out.contains("src/auth.py") && gp.out.contains("4:def verify_token") && gp.hits >= 1);
 
         let g = scan::scan_dir(&tmp);
         let idx = tmp.join("idx");
@@ -672,6 +789,78 @@ mod tests {
         let out_plain = tools::cmd_loc("generic function returns sum", &idx2, 3, true, &tools::LocOpts::default()).unwrap();
         assert!(out_plain.lines().filter(|l| !l.is_empty() && !l.starts_with("zconf=")).count() <= 3);
         let _ = fs::remove_dir_all(&tmp2);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn grep_cli_ux_contract() {
+        let tmp = std::env::temp_dir().join("zincos_g_ux_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::create_dir_all(tmp.join("target")).unwrap();
+        fs::create_dir_all(tmp.join("gen")).unwrap();
+        let long = format!("fn alpha() {{ let x = \"{}\"; }}\n", "z".repeat(100));
+        fs::write(tmp.join("src/a.rs"), format!("{long}fn beta() {{}}\n")).unwrap();
+        fs::write(tmp.join("target/t.rs"), "fn alpha() {}\n").unwrap();
+        fs::write(tmp.join("gen/g.rs"), "fn alpha() {}\n").unwrap();
+        fs::write(tmp.join(".gitignore"), "/gen\n").unwrap();
+
+        // hit: footer present, snippet cut marked, target/ and .gitignore'd gen/ excluded
+        let r = tools::cmd_grep("alpha", &tmp).unwrap();
+        assert_eq!(r.hits, 1);
+        assert!(r.out.contains("src/a.rs") && !r.out.contains("target/") && !r.out.contains("gen/"));
+        assert!(r.out.contains('…') && r.out.contains("-- 1 hits in 1 / 1 files") && r.out.contains("cut at 72"));
+
+        // alternation `alpha|beta` now matches both lines
+        let r = tools::cmd_grep("alpha|beta", &tmp).unwrap();
+        assert_eq!(r.hits, 2);
+        assert!(r.out.contains("-- 2 hits in 1 / 1 files"));
+
+        // true miss: rc=1 path (hits==0) with explicit footer
+        let r = tools::cmd_grep("no_such_symbol_xyz", &tmp).unwrap();
+        assert_eq!(r.hits, 0);
+        assert!(r.out.contains("-- 0 hits / 1 files"));
+
+        // -l, -c, -w, -C 1, --glob
+        let r_l = tools::cmd_grep_opts("alpha", &tmp, &tools::GrepOpts { files_only: true, ..Default::default() }).unwrap();
+        assert!(r_l.out.starts_with("src/a.rs\n-- 1 hits"));
+        let r_c = tools::cmd_grep_opts("alpha|beta", &tmp, &tools::GrepOpts { count_only: true, ..Default::default() }).unwrap();
+        assert!(r_c.out.contains("src/a.rs: 2"));
+        let r_w = tools::cmd_grep_opts("bet", &tmp, &tools::GrepOpts { word: true, ..Default::default() }).unwrap();
+        assert_eq!(r_w.hits, 0);
+        let r_ctx = tools::cmd_grep_opts("beta", &tmp, &tools::GrepOpts { context: 1, ..Default::default() }).unwrap();
+        assert!(r_ctx.out.contains("1-") && r_ctx.out.contains("2:"));
+
+        // single file as 2nd arg (extension-agnostic: explicit file is always read)
+        let r = tools::cmd_grep("beta", &tmp.join("src/a.rs")).unwrap();
+        assert_eq!(r.hits, 1);
+        assert!(r.out.starts_with("a.rs\n") && r.out.contains("-- 1 hits in 1 / 1 files"));
+
+        // missing path -> error (rc=2 in main)
+        assert!(tools::cmd_grep("x", Path::new("/nao/existe")).unwrap_err().contains("path not found"));
+
+        // per-file hit cap is signalled, and --glob excludes it
+        let many: String = (0..9).map(|i| format!("needle {i}\n")).collect();
+        fs::write(tmp.join("src/m.rs"), many).unwrap();
+        let r = tools::cmd_grep("needle", &tmp).unwrap();
+        assert!(r.out.contains("+3h") && r.out.contains("capped at 6"));
+        let r_g = tools::cmd_grep_opts("needle", &tmp, &tools::GrepOpts { globs: vec!["!*m.rs".into()], ..Default::default() }).unwrap();
+        assert_eq!(r_g.hits, 0);
+
+        // argv: unknown flag / extra args rejected, `--` allows dash-patterns, flags parsed
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(super::parse_grep_args(&v(&["foo", "-i", "idx"])).is_err());
+        assert!(super::parse_grep_args(&v(&["a", "b", "c"])).is_err());
+        assert!(super::parse_grep_args(&v(&[])).is_err());
+        let (p, _, o) = super::parse_grep_args(&v(&["-w", "-l", "-C", "2", "--glob", "!*test*", "foo"])).unwrap();
+        assert_eq!(p, "foo");
+        assert!(o.word && o.files_only && o.context == 2 && o.globs == vec!["!*test*"]);
+        assert_eq!(super::parse_grep_args(&v(&["--", "-x", "d"])).unwrap().0, "-x");
+
+        // default_build_idx uses .git/zincos/idx inside git repos and .zincos/idx otherwise
+        assert_eq!(super::default_build_idx(&tmp), tmp.join(".zincos/idx"));
+        fs::create_dir_all(tmp.join(".git")).unwrap();
+        assert_eq!(super::default_build_idx(&tmp), tmp.join(".git/zincos/idx"));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

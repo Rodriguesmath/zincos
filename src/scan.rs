@@ -56,6 +56,11 @@ pub fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name)
 }
 
+/// Same matching the index walk uses: bare name or root-relative path from the simple .gitignore.
+pub fn is_gitignored(ignored: &[String], name: &str, rel: &str) -> bool {
+    ignored.iter().any(|ig| ig == name || ig == rel)
+}
+
 pub fn is_venv_dir(path: &Path) -> bool {
     path.join("pyvenv.cfg").is_file()
 }
@@ -126,7 +131,7 @@ fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &FxHashMap<String, u32>
     None
 }
 
-fn load_simple_gitignore(root: &Path) -> Vec<String> {
+pub fn load_simple_gitignore(root: &Path) -> Vec<String> {
     let Ok(raw) = fs::read_to_string(root.join(".gitignore")) else {
         return Vec::new();
     };
@@ -311,7 +316,7 @@ fn walk(
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if ignored.iter().any(|ig| ig == name || ig == &rel_s) {
+            if is_gitignored(ignored, name, &rel_s) {
                 continue;
             }
             if p.is_dir() {
@@ -352,9 +357,25 @@ fn walk(
             file_by_stem.entry(stem).or_insert(file_id);
         }
 
+        let mut skip_next_rs_fn = false;
         for (idx, line) in content.lines().enumerate() {
+            if lang == Lang::Rs {
+                let lt = line.trim();
+                if lt.starts_with("#[cfg(test)]") {
+                    break;
+                }
+                if lt.starts_with("#[test]") || lt.starts_with("#[tokio::test") || lt.starts_with("#[async_std::test") {
+                    skip_next_rs_fn = true;
+                    continue;
+                }
+            }
             let line_no = (idx + 1) as u32;
             if let Some((kind, name, is_export)) = extract_def(line, lang) {
+                if skip_next_rs_fn && kind == Kind::Fn {
+                    skip_next_rs_fn = false;
+                    continue;
+                }
+                skip_next_rs_fn = false;
                 let sid = g.add_node(kind, name.clone(), rel.clone(), line_no);
                 g.add_edge(file_id, Op::Define, sid);
                 if is_export {
@@ -441,8 +462,11 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             None
         }
         Lang::Rs => {
-            let (is_pub, s) = if let Some(r) = t.strip_prefix("pub ") {
-                let r = r.strip_prefix("(crate) ").unwrap_or(r);
+            let (is_pub, s) = if let Some(r) = t.strip_prefix("pub(crate) ") {
+                (true, r)
+            } else if let Some(r) = t.strip_prefix("pub(super) ") {
+                (true, r)
+            } else if let Some(r) = t.strip_prefix("pub ") {
                 (true, r)
             } else {
                 (false, t)
@@ -497,6 +521,22 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             }
             if let Some(r) = t.strip_prefix("class ") {
                 return take_ident(r).map(|n| (Kind::Class, n, false));
+            }
+            // Top-level C/C++ function definition: `ret_type name(...) {` (not control flow).
+            if !line.starts_with(' ') && !line.starts_with('\t') && t.contains('(') && !t.ends_with(';') && !t.starts_with('#') {
+                if let Some(paren) = t.find('(') {
+                    let before = t[..paren].trim_end();
+                    let name = before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+                    if name.len() >= 2
+                        && !matches!(name, "if" | "for" | "while" | "switch" | "return" | "sizeof" | "else" | "catch")
+                        && name.bytes().next().map_or(false, |b| b.is_ascii_alphabetic() || b == b'_')
+                    {
+                        let prefix = before[..before.len() - name.len()].trim();
+                        if !prefix.is_empty() && !prefix.ends_with('=') {
+                            return Some((Kind::Fn, name.to_string(), !prefix.starts_with("static ")));
+                        }
+                    }
+                }
             }
             None
         }
@@ -593,11 +633,47 @@ fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
             }
         }
         Lang::Rs => {
-            if let Some(r) = t.strip_prefix("use ") {
+            if let Some(r) = t.strip_prefix("mod ").or_else(|| t.strip_prefix("pub mod ")).or_else(|| t.strip_prefix("pub(crate) mod ")) {
+                if r.trim_end().ends_with(';') {
+                    if let Some(id) = take_ident(r) {
+                        out.push(id);
+                    }
+                }
+            } else if let Some(r) = t.strip_prefix("use ").or_else(|| t.strip_prefix("pub use ")) {
                 for seg in r.split("::").filter(|s| !s.is_empty()) {
-                    if let Some(id) = take_ident(seg.trim_start_matches('{')) {
+                    let s = seg.trim();
+                    if let Some(inner) = s.strip_prefix('{') {
+                        for item in inner.split(['}', ';']).next().unwrap_or(inner).split(',') {
+                            if let Some(id) = take_ident(item.trim()) {
+                                if id != "self" && id != "super" && id != "crate" && id != "std" {
+                                    out.push(id);
+                                }
+                            }
+                        }
+                    } else if let Some(id) = take_ident(s) {
                         if id != "crate" && id != "self" && id != "super" && id != "std" {
                             out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        Lang::Go => {
+            let spec = if let Some(r) = t.strip_prefix("import ") {
+                Some(r)
+            } else if t.starts_with('"') || t.contains(" \"") {
+                Some(t)
+            } else {
+                None
+            };
+            if let Some(s) = spec {
+                if let Some(pos) = s.rfind('"') {
+                    if let Some(start) = s[..pos].rfind('"') {
+                        let pkg = &s[start + 1..pos];
+                        if let Some(last) = pkg.rsplit('/').next() {
+                            if !last.is_empty() && !last.contains('.') {
+                                out.push(last.to_string());
+                            }
                         }
                     }
                 }
@@ -651,5 +727,34 @@ fn for_each_call(line: &str, mut f: impl FnMut(&str)) {
         } else {
             i += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_def_and_imports_go_rust() {
+        // Go methods & types
+        assert_eq!(extract_def("func (s *Server) Handle(w ResponseWriter) {", Lang::Go), Some((Kind::Fn, "Handle".into(), true)));
+        assert_eq!(extract_def("func helper() {}", Lang::Go), Some((Kind::Fn, "helper".into(), false)));
+        assert_eq!(extract_def("type Config struct {", Lang::Go), Some((Kind::Class, "Config".into(), false)));
+        // Go imports (single & block line)
+        assert_eq!(extract_imports(r#"import "github.com/org/repo/pkg/router""#, Lang::Go), vec!["router"]);
+        assert_eq!(extract_imports(r#"    mux "github.com/org/repo/http/mux""#, Lang::Go), vec!["mux"]);
+        // Rust mod & grouped use
+        assert_eq!(extract_imports("mod scanner;", Lang::Rs), vec!["scanner"]);
+        assert_eq!(extract_imports("pub mod intel;", Lang::Rs), vec!["intel"]);
+        assert_eq!(extract_imports("use crate::graph::{Graph, Kind, Op};", Lang::Rs), vec!["graph", "Graph", "Kind", "Op"]);
+        // Rust defs
+        assert_eq!(extract_def("pub(crate) async fn run_job() {}", Lang::Rs), Some((Kind::Fn, "run_job".into(), true)));
+        assert_eq!(extract_def("pub trait Locator {", Lang::Rs), Some((Kind::Class, "Locator".into(), true)));
+        assert_eq!(extract_def("pub enum Status {", Lang::Rs), Some((Kind::Type, "Status".into(), true)));
+        // C functions
+        assert_eq!(extract_def("int parse_packet(const char *buf) {", Lang::C), Some((Kind::Fn, "parse_packet".into(), true)));
+        assert_eq!(extract_def("static void reset_state(void) {", Lang::C), Some((Kind::Fn, "reset_state".into(), false)));
+        assert_eq!(extract_def("    if (ok) {", Lang::C), None);
+        assert_eq!(extract_def("int forward_decl(int x);", Lang::C), None);
     }
 }

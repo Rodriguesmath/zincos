@@ -833,21 +833,26 @@ fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
 /// LightRAG-style fast mtime manifest check so unchanged repos skip rescanning completely.
 pub fn compute_manifest(root: &Path) -> String {
     let mut entries = Vec::new();
-    collect_mtimes(root, root, &mut entries);
+    let ignored = crate::scan::load_simple_gitignore(root);
+    collect_mtimes(root, root, &ignored, &mut entries);
     entries.sort();
     entries.join("\n")
 }
 
-fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
+fn collect_mtimes(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<String>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        if crate::scan::is_gitignored(ignored, name, &rel) {
+            continue;
+        }
         if p.is_dir() {
             if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
                 continue;
             }
-            collect_mtimes(root, &p, out);
+            collect_mtimes(root, &p, ignored, out);
         } else if detect_lang_pub(&p).is_some() {
             if let Ok(meta) = fs::metadata(&p) {
                 let mt = meta
@@ -856,7 +861,6 @@ fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
                 out.push(format!("{rel}\t{mt}\t{}", meta.len()));
             }
         }
@@ -1069,7 +1073,8 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
 pub fn build_inv_index(root: &Path, inv_path: &Path) -> io::Result<()> {
     use crate::graph::{write_varint, FxHashMap};
     let mut paths: Vec<(std::path::PathBuf, String)> = Vec::new();
-    gather_inv_paths(root, root, &mut paths);
+    let ignored = crate::scan::load_simple_gitignore(root);
+    gather_inv_paths(root, root, &ignored, &mut paths);
     paths.sort_by(|a, b| a.1.cmp(&b.1));
 
     let n = paths.len();
@@ -1215,23 +1220,26 @@ pub fn build_inv_index(root: &Path, inv_path: &Path) -> io::Result<()> {
     fs::write(inv_path, out)
 }
 
-fn gather_inv_paths(root: &Path, dir: &Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+fn gather_inv_paths(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(std::path::PathBuf, String)>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        if crate::scan::is_gitignored(ignored, name, &rel) {
+            continue;
+        }
         if p.is_dir() {
             if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
                 continue;
             }
-            gather_inv_paths(root, &p, out);
+            gather_inv_paths(root, &p, ignored, out);
             continue;
         }
         let Some(lang) = detect_lang_pub(&p) else { continue };
         if matches!(lang, Lang::Md) {
             continue;
         }
-        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
         if Graph::is_noise_path(&rel) {
             continue;
         }
@@ -1367,4 +1375,156 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
             Some((p.to_string(), s))
         })
         .collect()
+}
+
+fn is_hist_stop(t: &str) -> bool {
+    matches!(
+        t,
+        "this" | "that" | "with" | "from" | "into" | "when" | "then" | "than"
+            | "have" | "been" | "more" | "only" | "also" | "some" | "what"
+            | "feat" | "chore" | "docs" | "test" | "tests" | "merge" | "pull"
+            | "request" | "commit" | "branch" | "update" | "updates" | "refactor"
+            | "cleanup" | "clean" | "bump" | "version" | "minor" | "major"
+            | "fix" | "fixes" | "fixed" | "add" | "adds" | "added" | "remove"
+            | "make" | "use" | "using" | "used" | "support" | "change" | "changes"
+    )
+}
+
+/// Build lightweight git history sidecar (`idx.hist`):
+/// - `CO a\tb\tw`: co-change pairs weighted by `1/sqrt(commit_files)` (H073+H083)
+/// - `MSG file\ttok1 tok2...`: commit-message tokens per file (H076)
+/// Single `git log -n 500` call; silently skipped if not a git repo or `git` unavailable.
+pub fn build_hist_index(root: &Path, hist_path: &Path) {
+    use crate::graph::FxHashMap;
+    if !root.join(".git").exists() {
+        return;
+    }
+    let out = match std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["log", "-n", "500", "--name-only", "--pretty=format:__Z__%s"])
+        .output()
+    {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => return,
+    };
+    let text = String::from_utf8_lossy(&out);
+    let mut co: FxHashMap<(String, String), f32> = FxHashMap::default();
+    let mut msg_toks: FxHashMap<String, FxHashMap<String, u32>> = FxHashMap::default();
+
+    let flush_commit = |subj: &str,
+                        files: &[String],
+                        co: &mut FxHashMap<(String, String), f32>,
+                        msg_toks: &mut FxHashMap<String, FxHashMap<String, u32>>| {
+        if files.is_empty() || files.len() > 20 {
+            return;
+        }
+        let w = 1.0f32 / (files.len() as f32).sqrt();
+        for i in 0..files.len() {
+            for j in (i + 1)..files.len() {
+                let (a, b) = if files[i] <= files[j] {
+                    (files[i].as_str(), files[j].as_str())
+                } else {
+                    (files[j].as_str(), files[i].as_str())
+                };
+                *co.entry((a.to_string(), b.to_string())).or_insert(0.0) += w;
+            }
+        }
+        let mut toks: Vec<String> = Vec::new();
+        for raw in subj.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if raw.len() < 4 {
+                continue;
+            }
+            let low = raw.to_ascii_lowercase();
+            if !is_hist_stop(&low) {
+                toks.push(low);
+            }
+        }
+        toks.sort();
+        toks.dedup();
+        if !toks.is_empty() {
+            for f in files {
+                let entry = msg_toks.entry(f.clone()).or_default();
+                for t in &toks {
+                    *entry.entry(t.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+    };
+
+    let mut cur_subj = String::new();
+    let mut cur_files: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if let Some(s) = line.strip_prefix("__Z__") {
+            flush_commit(&cur_subj, &cur_files, &mut co, &mut msg_toks);
+            cur_subj = s.to_string();
+            cur_files.clear();
+        } else {
+            let f = line.trim();
+            if !f.is_empty() && !Graph::is_noise_path(f) && cur_files.len() <= 21 {
+                cur_files.push(f.to_string());
+            }
+        }
+    }
+    flush_commit(&cur_subj, &cur_files, &mut co, &mut msg_toks);
+
+    let mut co_vec: Vec<((String, String), f32)> = co.into_iter().filter(|(_, w)| *w >= 0.5).collect();
+    co_vec.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    co_vec.truncate(200);
+
+    let mut buf = String::new();
+    for ((a, b), w) in co_vec {
+        buf.push_str(&format!("CO\t{a}\t{b}\t{w:.3}\n"));
+    }
+    let mut files_sorted: Vec<(String, FxHashMap<String, u32>)> = msg_toks.into_iter().collect();
+    files_sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    for (f, tm) in files_sorted {
+        let mut tv: Vec<(String, u32)> = tm.into_iter().collect();
+        tv.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        tv.truncate(12);
+        if !tv.is_empty() {
+            let joined: Vec<&str> = tv.iter().map(|(t, _)| t.as_str()).collect();
+            buf.push_str(&format!("MSG\t{f}\t{}\n", joined.join(" ")));
+        }
+    }
+    let _ = fs::write(hist_path, buf);
+}
+
+/// Query `idx.hist` for conservative co-change and commit-message boosts.
+pub fn query_hist_boost(hist_path: &Path, query: &str, seeds: &[&str]) -> Vec<(String, f32)> {
+    use crate::graph::FxHashMap;
+    let Ok(raw) = fs::read_to_string(hist_path) else {
+        return Vec::new();
+    };
+    let q_toks: HashSet<String> = crate::dsl::split_ident_tokens(query)
+        .into_iter()
+        .filter(|t| t.len() >= 4 && !is_hist_stop(t))
+        .collect();
+    let mut boosts: FxHashMap<String, f32> = FxHashMap::default();
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("CO\t") {
+            let mut p = rest.split('\t');
+            let (Some(a), Some(b), Some(ws)) = (p.next(), p.next(), p.next()) else { continue };
+            let Ok(w) = ws.parse::<f32>() else { continue };
+            let add = 0.03 * w.min(2.0);
+            if seeds.contains(&a) {
+                *boosts.entry(b.to_string()).or_insert(0.0) += add;
+            }
+            if seeds.contains(&b) {
+                *boosts.entry(a.to_string()).or_insert(0.0) += add;
+            }
+        } else if let Some(rest) = line.strip_prefix("MSG\t") {
+            if q_toks.is_empty() {
+                continue;
+            }
+            let mut p = rest.split('\t');
+            let (Some(f), Some(toks_s)) = (p.next(), p.next()) else { continue };
+            let hits = toks_s.split(' ').filter(|t| q_toks.contains(*t)).count();
+            if hits > 0 {
+                let add = (0.015 * hits as f32).min(0.06);
+                *boosts.entry(f.to_string()).or_insert(0.0) += add;
+            }
+        }
+    }
+    boosts.into_iter().map(|(k, v)| (k, v.min(0.08))).collect()
 }

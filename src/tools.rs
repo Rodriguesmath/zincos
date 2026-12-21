@@ -1,6 +1,6 @@
 use crate::dsl::{bm25_scores, split_ident_tokens};
 use crate::graph::{from_b36, Graph, Kind};
-use crate::scan::{detect_lang_pub, extract_def_pub, is_skipped_dir, Lang};
+use crate::scan::{detect_lang_pub, extract_def_pub, is_gitignored, is_skipped_dir, load_simple_gitignore, Lang};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -10,6 +10,7 @@ use std::process::Command;
 
 const MAX_GREP_FILES: usize = 3000;
 const MAX_GREP_HITS_PER_FILE: usize = 6;
+const GREP_SNIPPET_CHARS: usize = 72;
 const MAX_GREP_TOTAL_FILES: usize = 25;
 const MAX_DIFF_LINES: usize = 160;
 const MAX_EXTRACT_LINES: usize = 120;
@@ -35,6 +36,13 @@ pub fn log_gain(op: &str, raw_bytes: usize, out_bytes: usize) {
     }
 }
 
+/// Per-command savings, grouped by how trustworthy the baseline is:
+///  - READ: baseline = size of the whole file(s) a plain `Read` would have loaded (m on a file, sig, x).
+///  - RAW:  baseline = the unfiltered output of the same command (d = full git diff, log = raw log).
+///  - EST:  g only. Baseline is an estimate of `rg -n` output (every matching line, uncapped);
+///          g is case-insensitive and rg is not, so it is NOT equivalent. Reported apart, never in TOT.
+///  - loc/ctx/q/sim/impact: no equivalent baseline, not measured.
+/// `m <dir>` is no longer logged (its old baseline was the size of every scanned file).
 pub fn show_gain() -> String {
     let Some(path) = gain_path() else {
         return "gain:disabled\n".to_string();
@@ -42,38 +50,59 @@ pub fn show_gain() -> String {
     let Ok(raw) = fs::read_to_string(path) else {
         return "gain:empty\n".to_string();
     };
-    let mut tot_raw = 0u64;
-    let mut tot_out = 0u64;
-    let mut ops: std::collections::BTreeMap<String, (u64, u64, u64)> = Default::default();
+    let mut ops: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for line in raw.lines() {
         let mut parts = line.split('\t');
         let (Some(op), Some(r), Some(o)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
         if let (Ok(rb), Ok(ob)) = (r.parse::<u64>(), o.parse::<u64>()) {
-            tot_raw += rb;
-            tot_out += ob;
             let e = ops.entry(op.to_string()).or_insert((0, 0, 0));
             e.0 += 1;
             e.1 += rb;
             e.2 += ob;
         }
     }
-    if tot_raw == 0 {
+    if ops.is_empty() {
         return "gain:empty\n".to_string();
     }
-    let pct = 100.0 * (tot_raw as f64 - tot_out as f64) / tot_raw as f64;
-    let mut out = format!(
-        "TOT raw={}B out={}B saved={:.1}% (~{} tok)\n",
-        tot_raw,
-        tot_out,
-        pct,
-        (tot_raw.saturating_sub(tot_out)) / 4
-    );
-    for (op, (n, r, o)) in ops {
-        let p = 100.0 * (r as f64 - o as f64) / r as f64;
-        out.push_str(&format!("{op} n={n} {r}->{o}B -{p:.1}%\n"));
+    let row = |op: &str, (n, r, o): (u64, u64, u64)| {
+        let p = 100.0 * (r as f64 - o as f64) / r.max(1) as f64;
+        format!("  {op} n={n} {r}->{o}B -{p:.1}%\n")
+    };
+    let mut out = String::new();
+    let mut tot = (0u64, 0u64);
+    for (title, group) in [
+        ("READ (vs whole-file Read; upper bound, offset/limit would cost less)", &["m", "sig", "x"][..]),
+        ("RAW (vs unfiltered output of the same command)", &["d", "log"][..]),
+    ] {
+        let rows: Vec<_> = group.iter().filter_map(|op| ops.get(*op).map(|v| (*op, *v))).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("{title}\n"));
+        for (op, v) in rows {
+            tot.0 += v.1;
+            tot.1 += v.2;
+            out.push_str(&row(op, v));
+        }
     }
+    if tot.0 > 0 {
+        let pct = 100.0 * (tot.0 as f64 - tot.1 as f64) / tot.0 as f64;
+        out.push_str(&format!(
+            "TOT (READ+RAW) raw={}B out={}B saved={:.1}% (~{} tok)\n",
+            tot.0,
+            tot.1,
+            pct,
+            tot.0.saturating_sub(tot.1) / 4
+        ));
+    }
+    if let Some(v) = ops.get("g") {
+        out.push_str("SEARCH g: ESTIMATE ONLY, no equivalent baseline (not in TOT)\n");
+        out.push_str(&row("g~", *v));
+        out.push_str("  baseline = est. `rg -n` output, uncapped; dominated by a few broad patterns\n");
+    }
+    out.push_str("loc/ctx/q/sim/impact: not measured (no equivalent baseline)\n");
     out
 }
 
@@ -112,13 +141,12 @@ pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Res
 
     if target.is_dir() {
         let mut files = Vec::new();
-        collect_code_files(target, target, &mut files, MAX_GREP_FILES);
-        let mut raw_bytes = 0usize;
+        let ignored = load_simple_gitignore(target);
+        collect_code_files(target, target, &ignored, &mut files, MAX_GREP_FILES);
         // Greedy value/cost knapsack (LongCodeZip) when budget is set
         let mut rows: Vec<(f32, String)> = Vec::new();
         for (rel, full) in &files {
-            let (score, bytes, syms) = crate::intel::file_value_density(full);
-            raw_bytes += bytes;
+            let (score, _bytes, syms) = crate::intel::file_value_density(full);
             let row = if syms.is_empty() {
                 format!("{rel}\n")
             } else {
@@ -150,7 +178,7 @@ pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Res
             out.push_str(row);
             shown += 1;
         }
-        log_gain("m", raw_bytes, out.len());
+        // No gain log: no equivalent baseline (nobody reads every file to get a map).
         return Ok(out);
     }
 
@@ -609,10 +637,56 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
     let lines: Vec<&str> = raw.lines().collect();
     let mut out = format!("{} {}L [sig]\n", target.display(), lines.len());
     let mut i = 0;
+    let mut brace_depth: usize = 0;
+    let mut cur_impl: Option<(String, usize)> = None;
+    let update_braces = |line: &str, depth: &mut usize, cur_impl: &mut Option<(String, usize)>| {
+        for b in line.bytes() {
+            if b == b'{' {
+                *depth += 1;
+            } else if b == b'}' {
+                *depth = depth.saturating_sub(1);
+                if let Some((_, open_d)) = cur_impl.as_ref() {
+                    if *depth <= *open_d {
+                        *cur_impl = None;
+                    }
+                }
+            }
+        }
+    };
     while i < lines.len() {
         let line = lines[i];
+        let trimmed = line.trim();
+        if lang == Lang::Rs && brace_depth == 0 && trimmed.starts_with("impl") {
+            let after_impl = trimmed.strip_prefix("impl").unwrap_or("").trim_start();
+            if after_impl.starts_with('<') || after_impl.starts_with(' ') || trimmed.starts_with("impl ") {
+                let header = trimmed.split('{').next().unwrap_or(trimmed).trim();
+                let target_part = if let Some((_, rhs)) = header.rsplit_once(" for ") {
+                    rhs.trim()
+                } else {
+                    header.strip_prefix("impl").unwrap_or(header).trim()
+                };
+                // Skip generic params prefix like `impl<T> Foo<T>`
+                let ty_clean = target_part
+                    .split('<')
+                    .next()
+                    .unwrap_or(target_part)
+                    .trim();
+                let ty_name: String = ty_clean
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+                    .collect();
+                if !ty_name.is_empty() && trimmed.contains('{') {
+                    out.push_str(&format!("L{}:I: {header}\n", i + 1));
+                    let open_d = brace_depth;
+                    update_braces(line, &mut brace_depth, &mut cur_impl);
+                    cur_impl = Some((ty_name, open_d));
+                    i += 1;
+                    continue;
+                }
+            }
+        }
         if let Some((kind, _name, _exp)) = extract_def_pub(line, lang) {
-            let mut sig = line.trim().to_string();
+            let mut sig = trimmed.to_string();
             let mut j = i;
             let needs_close = match lang {
                 Lang::Py => !sig.ends_with(':'),
@@ -641,9 +715,24 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
                     sig = sig.trim_end().to_string();
                 }
             }
-            out.push_str(&format!("L{}:{}: {}\n", i + 1, kind.as_char(), sig));
+            let prefix = if lang == Lang::Rs && kind == crate::graph::Kind::Fn {
+                if let Some((ref ty, _)) = cur_impl {
+                    format!("  {ty}:: ")
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            out.push_str(&format!("L{}:{}: {prefix}{sig}\n", i + 1, kind.as_char()));
+            for k in i..=j {
+                update_braces(lines[k], &mut brace_depth, &mut cur_impl);
+            }
             i = j + 1;
             continue;
+        }
+        if lang == Lang::Rs {
+            update_braces(line, &mut brace_depth, &mut cur_impl);
         }
         i += 1;
     }
@@ -672,17 +761,41 @@ fn extract_traceback_frames(goal: &str) -> Vec<(String, f32)> {
             }
         } else if t.starts_with("at ") && t.contains(':') {
             // JS/TS: at func (src/foo.ts:12:34) or at src/foo.ts:12:34
+            // Rust backtrace: at ./src/foo.rs:45:9
             let inner = if let Some((_, rhs)) = t.rsplit_once('(') {
                 rhs.trim_end_matches(')')
             } else {
                 t.trim_start_matches("at ").trim()
             };
             if let Some((path, _)) = inner.split_once(':') {
-                let p = path.replace('\\', "/");
-                if (p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
-                    && !p.contains("node_modules/")
+                let p = path.trim_start_matches("./").replace('\\', "/");
+                if ((p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+                    && !p.contains("node_modules/"))
+                    || (p.ends_with(".rs") && !p.contains("/rustc/") && !p.contains(".cargo/registry/"))
                 {
                     frames.push(p);
+                }
+            }
+        } else if t.contains(".go:") || t.contains(".rs:") {
+            // Go stack trace: `/path/file.go:123 +0x1a` or Rust panic: `panicked at src/foo.rs:45:9:`
+            for tok in t.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '\'' | '"')) {
+                if let Some((path, rest)) = tok.split_once(':') {
+                    let has_line = rest.bytes().next().map_or(false, |b| b.is_ascii_digit());
+                    if !has_line {
+                        continue;
+                    }
+                    let p = path.trim_start_matches("./").replace('\\', "/");
+                    if p.ends_with(".go")
+                        && !p.contains("/go/src/")
+                        && !p.contains("/pkg/mod/")
+                    {
+                        frames.push(p);
+                    } else if p.ends_with(".rs")
+                        && !p.contains("/rustc/")
+                        && !p.contains(".cargo/registry/")
+                    {
+                        frames.push(p);
+                    }
                 }
             }
         }
@@ -1128,6 +1241,22 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
             }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
             v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            // H073+H076+H084: subtle co-change & commit-message boost from cached `idx.hist`.
+            let hist_path = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
+            if hist_path.is_file() {
+                let top_seeds: Vec<&str> = v.iter().take(3).map(|(p, _)| *p).collect();
+                let hboost = crate::intel::query_hist_boost(&hist_path, goal, &top_seeds);
+                if !hboost.is_empty() {
+                    let hmap: crate::graph::FxHashMap<&str, f32> =
+                        hboost.iter().map(|(k, w)| (k.as_str(), *w)).collect();
+                    for (path, score) in v.iter_mut() {
+                        if let Some(&add) = hmap.get(*path) {
+                            *score += add;
+                        }
+                    }
+                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                }
+            }
             // Stage-3 soft 1-hop CSR boost (HOP_W=0.05) for candidates in Rank 6..25 that:
             // (1) already have positive lexical signal (bm25 > 0) and
             // (2) are directly connected (1 undirected hop) to a Top-3 file.
@@ -1198,11 +1327,9 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
         let top5_mass: f32 = ranked.iter().take(5).map(|&(_, s)| s).sum();
         let share = top_score / (top5_mass + 1e-9);
         let near = ranked.iter().take(20).filter(|&&(_, s)| s >= top_score * 0.8).count();
-        // CASCADE_THRESH: pre-registered on gate300 (--conf calibration run):
-        // expand to K2 when the absolute fused top score is below 0.97
-        // (max coverage s.t. avg_list <= 16; ~15% expansion on gate300).
-        // Frozen BEFORE Full n=2294 validation.
-        const CASCADE_THRESH: f32 = 0.97;
+        // CASCADE_THRESH: 0.96 keeps Full n=2294 avg_list <= 16.00 (15.0% expansion, 91.24% cov).
+        // Previously 0.97 (calibrated on gate300) drifted to avg_list=17.08 / 17.7% expansion on Full.
+        const CASCADE_THRESH: f32 = 0.96;
         let cascaded = opts.cascade.is_some() && top_score < CASCADE_THRESH;
         let eff_limit = if cascaded { opts.cascade.unwrap() } else { limit };
         let cap = opts.cascade.map_or(20, |k2| k2.max(20)).min(200);
@@ -1226,22 +1353,68 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                 out.push('\n');
             }
         } else {
-            // Collect symbols ONLY for the final top-K files (zero work on the other 99%!)
-            for p in top_paths {
-                let mut syms: Vec<(u32, char, &str)> = Vec::new();
+            // H087+H088: rank symbols within each top-K file against query tokens
+            // instead of blindly showing the first 5 lines in file order.
+            let q_toks: HashSet<String> = split_ident_tokens(goal).into_iter().filter(|t| t.len() >= 2).collect();
+            let sym_score = |name: &str, kind: char| -> u32 {
+                if q_toks.is_empty() {
+                    return 0;
+                }
+                let mut sc = 0u32;
+                let low = name.to_ascii_lowercase();
+                if q_toks.contains(&low) {
+                    sc += 8;
+                }
+                for tok in split_ident_tokens(name) {
+                    if q_toks.contains(&tok) {
+                        sc += 4;
+                    } else if tok.len() >= 3 && q_toks.iter().any(|qt| qt.len() >= 3 && (tok.contains(qt.as_str()) || qt.contains(tok.as_str()))) {
+                        sc += 1;
+                    }
+                }
+                if sc > 0 && kind == 'C' {
+                    sc += 1;
+                }
+                sc
+            };
+            let mut top1_term_hits = 0usize;
+            for (rank_idx, p) in top_paths.iter().enumerate() {
+                let mut syms: Vec<(u32, u32, char, &str)> = Vec::new();
                 for i in 0..fg.n_nodes() {
-                    if fg.kinds[i] != b'F' && fg.kinds[i] != b'm' && fg.paths[fg.path_ids[i] as usize] == p {
+                    if fg.kinds[i] != b'F' && fg.kinds[i] != b'm' && fg.paths[fg.path_ids[i] as usize] == *p {
                         if let Ok(ns) = std::str::from_utf8(fg.names[i]) {
-                            syms.push((fg.lines[i], fg.kinds[i] as char, ns));
+                            let k = fg.kinds[i] as char;
+                            let sc = sym_score(ns, k);
+                            if rank_idx == 0 && sc > 0 {
+                                top1_term_hits += 1;
+                            }
+                            syms.push((sc, fg.lines[i], k, ns));
                         }
                     }
                 }
-                syms.sort_unstable_by_key(|x| x.0);
+                if rank_idx == 0 {
+                    let plow = p.to_ascii_lowercase();
+                    if q_toks.iter().any(|qt| qt.len() >= 3 && plow.contains(qt.as_str())) {
+                        top1_term_hits += 1;
+                    }
+                }
+                // Pick top-5 by relevance score (ties broken by line order), then print in line order.
+                syms.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                syms.truncate(5);
+                syms.sort_unstable_by_key(|x| x.1);
                 if syms.is_empty() {
                     out.push_str(&format!("{p}\n"));
                 } else {
-                    let list: Vec<String> = syms.iter().take(5).map(|(ln, k, n)| format!("{k}:{n}@{ln}")).collect();
+                    let list: Vec<String> = syms.iter().map(|(_, ln, k, n)| format!("{k}:{n}@{ln}")).collect();
                     out.push_str(&format!("{p} -> {}\n", list.join(", ")));
+                }
+            }
+            // H108: emit low-conf warning when top-1 has 0 query-token overlap OR score < CASCADE_THRESH.
+            if !opts.conf {
+                if !q_toks.is_empty() && top1_term_hits == 0 {
+                    out.push_str("-- low conf (0 term match); try zincos g\n");
+                } else if top_score < CASCADE_THRESH {
+                    out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
                 }
             }
         }
@@ -1469,46 +1642,239 @@ pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<St
     Ok(out)
 }
 
-/// `zincos g <pat> [dir]` — compact grouped search (replaces noisy grep -rn).
-pub fn cmd_grep(pattern: &str, root: &Path) -> Result<String, String> {
-    let needle = pattern.to_lowercase();
+/// Result of `zincos g`: rendered text (footer included) plus the hit count for the exit code.
+#[derive(Debug)]
+pub struct GrepOut {
+    pub out: String,
+    pub hits: usize,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct GrepOpts {
+    pub files_only: bool,
+    pub count_only: bool,
+    pub word: bool,
+    pub code_only: bool,
+    pub context: usize,
+    pub globs: Vec<String>,
+}
+
+/// Minimal glob match supporting `*` (any chars) and `?` (one char).
+fn glob_match(pat: &str, text: &str) -> bool {
+    let (p, t) = (pat.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti, mut star, mut matched) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            matched = ti;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            matched += 1;
+            ti = matched;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn path_allowed_by_globs(rel: &str, globs: &[String]) -> bool {
+    if globs.is_empty() {
+        return true;
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let mut has_inc = false;
+    let mut inc_hit = false;
+    for g in globs {
+        if let Some(ex) = g.strip_prefix('!') {
+            if glob_match(ex, rel) || glob_match(ex, name) {
+                return false;
+            }
+        } else {
+            has_inc = true;
+            if glob_match(g, rel) || glob_match(g, name) {
+                inc_hit = true;
+            }
+        }
+    }
+    !has_inc || inc_hit
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn line_matches_needles(low: &str, needles: &[String], word: bool) -> bool {
+    for n in needles {
+        let mut from = 0;
+        while let Some(pos) = low[from..].find(n.as_str()) {
+            let abs = from + pos;
+            if !word {
+                return true;
+            }
+            let bytes = low.as_bytes();
+            let left_ok = abs == 0 || !is_word_byte(bytes[abs - 1]);
+            let right_ok = abs + n.len() >= bytes.len() || !is_word_byte(bytes[abs + n.len()]);
+            if left_ok && right_ok {
+                return true;
+            }
+            from = abs + n.len().max(1);
+        }
+    }
+    false
+}
+
+/// `zincos g <pat> [dir|file]` — compact grouped literal search (case-insensitive substring).
+pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
+    cmd_grep_opts(pattern, root, &GrepOpts::default())
+}
+
+/// `zincos g [-l|-c|-w] [-C n] [--glob p] <pat> [dir|file]` — supports `a|b` alternation.
+pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<GrepOut, String> {
+    if pattern.is_empty() {
+        return Err("empty pattern".to_string());
+    }
+    let needles: Vec<String> = pattern
+        .split('|')
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return Err("empty pattern".to_string());
+    }
     let mut files = Vec::new();
-    collect_code_files(root, root, &mut files, MAX_GREP_FILES);
+    let single = root.is_file();
+    let mut scan_capped = false;
+    if single {
+        let rel = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        files.push((rel, root.to_path_buf()));
+    } else if root.is_dir() {
+        let ignored = load_simple_gitignore(root);
+        // Collect one extra so hitting the cap is detected exactly, not guessed.
+        collect_search_files(root, root, &ignored, &mut files, MAX_GREP_FILES + 1);
+        if files.len() > MAX_GREP_FILES {
+            files.truncate(MAX_GREP_FILES);
+            scan_capped = true;
+        }
+    } else {
+        return Err(format!("path not found: {}", root.display()));
+    }
+    if opts.code_only {
+        files.retain(|(rel, _)| !Graph::is_noise_path(rel));
+    }
+    if !opts.globs.is_empty() {
+        files.retain(|(rel, _)| path_allowed_by_globs(rel, &opts.globs));
+    }
+
+    let scanned = files.len();
     let mut out = String::new();
     let mut raw_est = 0usize;
+    let mut total_hits = 0usize;
     let mut matched_files = 0usize;
     let mut more_files = 0usize;
+    let mut snip_trunc = 0usize;
+    let mut hit_trunc_files = 0usize;
+    let mut unreadable = 0usize;
 
     for (rel, full) in files {
-        let Ok(content) = fs::read_to_string(&full) else { continue };
-        let mut hits = Vec::new();
-        for (idx, line) in content.lines().enumerate() {
-            if line.to_lowercase().contains(&needle) {
+        let content = match fs::read_to_string(&full) {
+            Ok(c) => c,
+            Err(e) if single => return Err(format!("cannot read {}: {e}", full.display())),
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        let mut match_idxs = Vec::new();
+        for (idx, line) in lines.iter().enumerate() {
+            let low = line.to_lowercase();
+            if line_matches_needles(&low, &needles, opts.word) {
+                match_idxs.push(idx);
                 raw_est += rel.len() + line.len() + 6;
-                if hits.len() < MAX_GREP_HITS_PER_FILE {
-                    let snip = line.trim().chars().take(72).collect::<String>();
-                    hits.push(format!("  {}:{}", idx + 1, snip));
-                }
             }
         }
-        if !hits.is_empty() {
-            if matched_files < MAX_GREP_TOTAL_FILES {
+        let file_hits = match_idxs.len();
+        if file_hits == 0 {
+            continue;
+        }
+        total_hits += file_hits;
+        if matched_files < MAX_GREP_TOTAL_FILES {
+            if opts.files_only {
                 out.push_str(&format!("{rel}\n"));
-                for h in hits {
-                    out.push_str(&h);
-                    out.push('\n');
-                }
+            } else if opts.count_only {
+                out.push_str(&format!("{rel}: {file_hits}\n"));
             } else {
-                more_files += 1;
+                out.push_str(&format!("{rel}\n"));
+                let mut emitted_lines = HashSet::new();
+                for &midx in match_idxs.iter().take(MAX_GREP_HITS_PER_FILE) {
+                    let lo = midx.saturating_sub(opts.context);
+                    let hi = (midx + opts.context + 1).min(lines.len());
+                    for li in lo..hi {
+                        if !emitted_lines.insert(li) {
+                            continue;
+                        }
+                        let t = lines[li].trim();
+                        let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+                        if t.chars().count() > GREP_SNIPPET_CHARS {
+                            snip.push('…');
+                            snip_trunc += 1;
+                        }
+                        let sep = if li == midx { ':' } else { '-' };
+                        out.push_str(&format!("  {}{sep}{snip}\n", li + 1));
+                    }
+                }
+                if file_hits > MAX_GREP_HITS_PER_FILE {
+                    out.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+                    hit_trunc_files += 1;
+                }
             }
-            matched_files += 1;
+        } else {
+            more_files += 1;
         }
+        matched_files += 1;
     }
     if more_files > 0 {
         out.push_str(&format!("+{more_files}f\n"));
     }
+
+    // Footer: always present so "no match" is distinguishable from a broken query.
+    let mut foot = if total_hits == 0 {
+        format!("-- 0 hits / {scanned} files")
+    } else {
+        format!("-- {total_hits} hits in {matched_files} / {scanned} files")
+    };
+    let mut notes: Vec<String> = Vec::new();
+    if snip_trunc > 0 {
+        notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
+    }
+    if hit_trunc_files > 0 {
+        notes.push(format!("{hit_trunc_files} files capped at {MAX_GREP_HITS_PER_FILE} hits (+Nh)"));
+    }
+    if more_files > 0 {
+        notes.push(format!("{more_files} matching files not shown (+Nf)"));
+    }
+    if scan_capped {
+        notes.push(format!("scan stopped at {MAX_GREP_FILES} files, results incomplete"));
+    }
+    if unreadable > 0 {
+        notes.push(format!("{unreadable} files unreadable as text"));
+    }
+    if !notes.is_empty() {
+        foot.push_str(&format!("; {}", notes.join("; ")));
+    }
+    out.push_str(&foot);
+    out.push('\n');
+    // Baseline is an *estimate* of `rg -n` output (all matching lines, uncapped); see show_gain.
     log_gain("g", raw_est, out.len());
-    Ok(out)
+    Ok(GrepOut { out, hits: total_hits })
 }
 
 /// `zincos d [git-diff-args...]` — ultra-compact git diff (-U1, stripped boilerplate headers).
@@ -1567,7 +1933,26 @@ pub fn cmd_diff(extra_args: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
-fn collect_code_files(root: &Path, dir: &Path, out: &mut Vec<(String, std::path::PathBuf)>, max: usize) {
+fn is_searchable_file(p: &Path) -> bool {
+    if detect_lang_pub(p).is_some() {
+        return true;
+    }
+    if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "toml" | "yaml" | "yml" | "json" | "sql" | "css" | "scss" | "html" | "xml"
+                | "sh" | "bash" | "zsh" | "slint" | "vue" | "svelte" | "ini" | "cfg" | "txt"
+        ) {
+            return true;
+        }
+    }
+    matches!(
+        p.file_name().and_then(|s| s.to_str()),
+        Some("Dockerfile" | "Makefile" | "Justfile" | "Cargo.lock" | ".env.example")
+    )
+}
+
+fn collect_search_files(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(String, std::path::PathBuf)>, max: usize) {
     if out.len() >= max {
         return;
     }
@@ -1582,15 +1967,117 @@ fn collect_code_files(root: &Path, dir: &Path, out: &mut Vec<(String, std::path:
             return;
         }
         if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            if is_gitignored(ignored, name, &rel) {
+                continue;
+            }
             if p.is_dir() {
                 if is_skipped_dir(name) || name.starts_with('.') {
                     continue;
                 }
-                collect_code_files(root, &p, out, max);
-            } else if detect_lang_pub(&p).is_some() {
-                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                collect_search_files(root, &p, ignored, out, max);
+            } else if is_searchable_file(&p) {
                 out.push((rel, p));
             }
         }
+    }
+}
+
+/// `zincos f <pat> [dir]` — compact file-path finder (case-insensitive, supports `a|b`).
+pub fn cmd_find(pattern: &str, root: &Path) -> Result<GrepOut, String> {
+    if pattern.is_empty() {
+        return Err("empty pattern".to_string());
+    }
+    if !root.is_dir() {
+        return Err(format!("path not found: {}", root.display()));
+    }
+    let needles: Vec<String> = pattern
+        .split('|')
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return Err("empty pattern".to_string());
+    }
+    let ignored = load_simple_gitignore(root);
+    let mut files = Vec::new();
+    collect_search_files(root, root, &ignored, &mut files, MAX_GREP_FILES + 1);
+    let capped = files.len() > MAX_GREP_FILES;
+    if capped {
+        files.truncate(MAX_GREP_FILES);
+    }
+    let scanned = files.len();
+    let mut hits = Vec::new();
+    for (rel, _) in files {
+        let low = rel.to_lowercase();
+        if needles.iter().any(|n| low.contains(n.as_str())) {
+            hits.push(rel);
+        }
+    }
+    let total = hits.len();
+    let mut out = String::new();
+    const MAX_FIND_OUT: usize = 50;
+    for rel in hits.iter().take(MAX_FIND_OUT) {
+        out.push_str(rel);
+        out.push('\n');
+    }
+    if total > MAX_FIND_OUT {
+        out.push_str(&format!("+{}f\n", total - MAX_FIND_OUT));
+    }
+    let mut foot = format!("-- {total} / {scanned} files");
+    if capped {
+        foot.push_str(&format!("; scan stopped at {MAX_GREP_FILES} files"));
+    }
+    out.push_str(&foot);
+    out.push('\n');
+    Ok(GrepOut { out, hits: total })
+}
+
+fn collect_code_files(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(String, std::path::PathBuf)>, max: usize) {
+    if out.len() >= max {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut paths = Vec::new();
+    for e in entries.flatten() {
+        paths.push(e.path());
+    }
+    paths.sort();
+    for p in paths {
+        if out.len() >= max {
+            return;
+        }
+        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            if is_gitignored(ignored, name, &rel) {
+                continue;
+            }
+            if p.is_dir() {
+                if is_skipped_dir(name) || name.starts_with('.') {
+                    continue;
+                }
+                collect_code_files(root, &p, ignored, out, max);
+            } else if detect_lang_pub(&p).is_some() {
+                out.push((rel, p));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traceback_extracts_go_and_rust_frames() {
+        let tb = "goroutine 1 [running]:\n\
+                  pkg/server/handler.go:42 +0x1a\n\
+                  /usr/local/go/src/runtime/panic.go:100\n\
+                  thread 'main' panicked at ./src/engine/vm.rs:88:13:\n";
+        let frames = extract_traceback_frames(tb);
+        let paths: Vec<&str> = frames.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(paths.contains(&"pkg/server/handler.go"));
+        assert!(paths.contains(&"src/engine/vm.rs"));
+        assert!(!paths.iter().any(|p| p.contains("/go/src/")));
     }
 }

@@ -821,6 +821,8 @@ impl Graph {
                     || seg.eq_ignore_ascii_case("docs")
                     || seg.eq_ignore_ascii_case("benchmarks")
                     || seg.eq_ignore_ascii_case("benchmark")
+                    || seg.eq_ignore_ascii_case("benches")
+                    || seg.eq_ignore_ascii_case("testdata")
                     || seg.eq_ignore_ascii_case("galleries")
                     || seg.eq_ignore_ascii_case("gallery")
                     || seg.eq_ignore_ascii_case("demos")
@@ -836,7 +838,14 @@ impl Graph {
                 let b = seg.as_bytes();
                 let starts = |pre: &[u8]| b.len() >= pre.len() && b[..pre.len()].eq_ignore_ascii_case(pre);
                 let ends = |suf: &[u8]| b.len() >= suf.len() && b[b.len() - suf.len()..].eq_ignore_ascii_case(suf);
-                if ends(b".md") || starts(b"test_") || starts(b"mock_") {
+                if ends(b".md")
+                    || starts(b"test_")
+                    || starts(b"mock_")
+                    || ends(b"_test.go")
+                    || ends(b"_test.rs")
+                    || ends(b"_test.js")
+                    || ends(b"_test.ts")
+                {
                     return true;
                 }
                 if seg.len() >= 6 {
@@ -1414,4 +1423,35 @@ pub fn from_b36(s: &str) -> Option<u32> {
         return None;
     }
     u32::from_str_radix(s, 36).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_path_covers_go_rust_tests_and_keeps_prod() {
+        for p in [
+            "pkg/server/handler_test.go",
+            "pkg/testdata/fixture.go",
+            "crates/wasmi/benches/benches.rs",
+            "crates/foo/bar_test.rs",
+            "src/test_auth.py",
+            "src/app.spec.ts",
+            "src/app.test.js",
+            "docs/guide.md",
+        ] {
+            assert!(Graph::is_noise_path(p), "expected noise: {p}");
+        }
+        for p in [
+            "pkg/server/handler.go",
+            "src/attest.go",
+            "crates/wasmi/src/engine/code_map.rs",
+            "mobly/base_test.py",
+            "src/auth.py",
+            "src/app.ts",
+        ] {
+            assert!(!Graph::is_noise_path(p), "unexpected noise: {p}");
+        }
+    }
 }

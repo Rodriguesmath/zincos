@@ -13,20 +13,22 @@ install -m 755 target/release/zincos ~/.local/bin/zincos
 ## Commands
 
 ```bash
-zincos b [dir] [-o idx]                                # build graph (incremental mtime, Z2 lossless)
+zincos b [dir] [-o idx]                                # build graph (.git/zincos/idx default, incremental + idx.hist)
 zincos ctx "<task>" | --from-stdin [-i idx] [-b tok]   # U-shape pack + DEPS + WHY + TGT + AGG
-zincos loc "<goal>" [-i idx] [-n limit] [--coarse] [--conf] [--cascade K2]  # file->sym->line localization + adaptive cascade
+zincos loc "<goal>" [-i idx] [-n limit] [--coarse] [--conf] [--cascade K2]  # file->ranked sym->line + co-change + low-conf
 zincos sim <sym|term> [-i idx] [-n limit]              # RepoFuse analogy finder
 zincos q "<dsl>" [-i idx]                              # graph DSL (p0=, @=, incident, a~b~c)
 zincos m <file|dir> [limit] [-b tokens]                # skeleton / knapsack repo map
-zincos sig <file>                                      # full signatures/types, no bodies
+zincos sig <file>                                      # full signatures/types (Rust impl:: grouping), no bodies
 zincos anchor <file:line|file:sym>                     # minimal unique edit_file anchor
 zincos x <spec> [--lean] [--slice v] [--hint g] [--deps] [--seen]
 zincos trace [file] [-i idx] | log [file] [-n lines]   # stacktrace->graph / log prune
 zincos check [-i idx] -- <cmd...>                      # OK (2 tok) or compact log+trace
 zincos mem [add "<err>" "<fix>" | clear | <q>]         # episodic error->fix memory
-zincos g <pat> [dir] | d [args] | impact [--topo]      # grep / diff / change-impact+UNTESTED+RUN
-zincos s [-i idx] | gain                               # stats / measured token savings
+zincos f <pat> [dir]                                   # find files by path (a|b, exit 0/1/2)
+zincos g [-l|-c|-w] [--code] [-C n] [--glob p] <pat> [dir|file]  # compact literal search (a|b, exit 0/1/2)
+zincos d [args] | impact [--topo]                      # diff / change-impact+UNTESTED+RUN
+zincos s [-i idx] | gain                               # stats / measured token savings (grouped baselines)
 ```
 
 ## DSL Operators

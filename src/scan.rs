@@ -50,15 +50,59 @@ pub enum Lang {
     Go,
     C,
     Md,
+    Sql,
+    Toml,
+    Slint,
 }
 
 pub fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name)
 }
 
-/// Same matching the index walk uses: bare name or root-relative path from the simple .gitignore.
+/// Minimal glob match supporting `*` (any chars) and `?` (one char), ASCII case-insensitive.
+pub fn glob_match(pat: &str, text: &str) -> bool {
+    let (p, t) = (pat.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti, mut star, mut matched) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            matched = ti;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            matched += 1;
+            ti = matched;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// `.gitignore` matcher supporting exact names, `*`/`?` globs, and `!` negations (last match wins).
 pub fn is_gitignored(ignored: &[String], name: &str, rel: &str) -> bool {
-    ignored.iter().any(|ig| ig == name || ig == rel)
+    let mut hit = false;
+    for ig in ignored {
+        let (neg, pat) = match ig.strip_prefix('!') {
+            Some(r) => (true, r),
+            None => (false, ig.as_str()),
+        };
+        let pat_clean = pat.strip_prefix("**/").unwrap_or(pat);
+        let matched = pat_clean == name
+            || pat_clean == rel
+            || (pat_clean.contains('*') || pat_clean.contains('?'))
+                && (glob_match(pat_clean, name) || glob_match(pat_clean, rel));
+        if matched {
+            hit = !neg;
+        }
+    }
+    hit
 }
 
 pub fn is_venv_dir(path: &Path) -> bool {
@@ -85,6 +129,9 @@ fn detect_lang(path: &Path) -> Option<Lang> {
         "go" => Some(Lang::Go),
         "c" | "h" | "cpp" | "hpp" | "cc" => Some(Lang::C),
         "md" => Some(Lang::Md),
+        "sql" => Some(Lang::Sql),
+        "toml" => Some(Lang::Toml),
+        "slint" => Some(Lang::Slint),
         _ => None,
     }
 }
@@ -137,10 +184,16 @@ pub fn load_simple_gitignore(root: &Path) -> Vec<String> {
     };
     raw.lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
-        .map(|l| l.trim_start_matches('/').trim_end_matches('/').to_string())
-        .filter(|l| !l.is_empty() && !l.contains('*'))
-        .take(64)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (neg, body) = match l.strip_prefix('!') {
+                Some(r) => ("!", r),
+                None => ("", l),
+            };
+            format!("{neg}{}", body.trim_start_matches('/').trim_end_matches('/'))
+        })
+        .filter(|l| !l.is_empty() && l != "!")
+        .take(128)
         .collect()
 }
 
@@ -659,6 +712,55 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             }
             None
         }
+        Lang::Sql => {
+            let low = t.to_ascii_lowercase();
+            let rest = low.strip_prefix("create ")?;
+            let rest = rest.strip_prefix("or replace ").unwrap_or(rest);
+            let rest = rest.strip_prefix("temp ").or_else(|| rest.strip_prefix("temporary ")).unwrap_or(rest);
+            let (kind, kw_len) = if rest.starts_with("table ") {
+                (Kind::Class, 6)
+            } else if rest.starts_with("view ") {
+                (Kind::Class, 5)
+            } else if rest.starts_with("function ") {
+                (Kind::Fn, 9)
+            } else if rest.starts_with("index ") {
+                (Kind::Type, 6)
+            } else {
+                return None;
+            };
+            let after_kw = rest[kw_len..].trim_start();
+            let after_kw = after_kw.strip_prefix("if not exists ").unwrap_or(after_kw);
+            let orig_off = t.len() - after_kw.len();
+            let name_part = t[orig_off..].split(['(', ' ', '\t', ';']).next().unwrap_or("");
+            let clean = name_part.rsplit('.').next().unwrap_or(name_part).trim_matches(['"', '`', '[', ']']);
+            if clean.len() >= 2 {
+                Some((kind, clean.to_string(), true))
+            } else {
+                None
+            }
+        }
+        Lang::Toml => {
+            if let Some(inner) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let clean = inner.trim().trim_matches(['[', ']']);
+                if !clean.is_empty() && !clean.contains(' ') {
+                    return Some((Kind::Type, clean.to_string(), false));
+                }
+            }
+            None
+        }
+        Lang::Slint => {
+            let (is_exp, s) = match t.strip_prefix("export ") {
+                Some(r) => (true, r),
+                None => (false, t),
+            };
+            if let Some(r) = s.strip_prefix("component ") {
+                return take_ident(r).map(|n| (Kind::Class, n, is_exp));
+            }
+            if let Some(r) = s.strip_prefix("struct ") {
+                return take_ident(r).map(|n| (Kind::Type, n, is_exp));
+            }
+            None
+        }
     }
 }
 
@@ -889,5 +991,19 @@ mod tests {
         assert!(is_binary_or_minified("abc\0def"));
         assert!(is_binary_or_minified(&"x".repeat(3000)));
         assert!(!is_binary_or_minified("fn main() {\n    println!(\"ok\");\n}\n"));
+    }
+
+    #[test]
+    fn gitignore_globs_negation_and_config_defs_work() {
+        let ig = vec!["*.log".to_string(), "!keep.log".to_string(), "dist/**".to_string()];
+        assert!(is_gitignored(&ig, "debug.log", "logs/debug.log"));
+        assert!(!is_gitignored(&ig, "keep.log", "logs/keep.log"));
+        assert!(is_gitignored(&ig, "app.js", "dist/app.js"));
+        assert!(!is_gitignored(&ig, "app.js", "src/app.js"));
+
+        assert_eq!(extract_def("CREATE TABLE IF NOT EXISTS users (id INT);", Lang::Sql), Some((Kind::Class, "users".into(), true)));
+        assert_eq!(extract_def("CREATE FUNCTION calc_tax(x INT)", Lang::Sql), Some((Kind::Fn, "calc_tax".into(), true)));
+        assert_eq!(extract_def("[dependencies]", Lang::Toml), Some((Kind::Type, "dependencies".into(), false)));
+        assert_eq!(extract_def("export component AppWindow inherits Window {", Lang::Slint), Some((Kind::Class, "AppWindow".into(), true)));
     }
 }

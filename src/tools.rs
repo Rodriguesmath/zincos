@@ -1680,32 +1680,6 @@ pub struct GrepOpts {
     pub globs: Vec<String>,
 }
 
-/// Minimal glob match supporting `*` (any chars) and `?` (one char).
-fn glob_match(pat: &str, text: &str) -> bool {
-    let (p, t) = (pat.as_bytes(), text.as_bytes());
-    let (mut pi, mut ti, mut star, mut matched) = (0usize, 0usize, None, 0usize);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star = Some(pi);
-            pi += 1;
-            matched = ti;
-        } else if let Some(sp) = star {
-            pi = sp + 1;
-            matched += 1;
-            ti = matched;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == b'*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
 fn path_allowed_by_globs(rel: &str, globs: &[String]) -> bool {
     if globs.is_empty() {
         return true;
@@ -1715,12 +1689,12 @@ fn path_allowed_by_globs(rel: &str, globs: &[String]) -> bool {
     let mut inc_hit = false;
     for g in globs {
         if let Some(ex) = g.strip_prefix('!') {
-            if glob_match(ex, rel) || glob_match(ex, name) {
+            if crate::scan::glob_match(ex, rel) || crate::scan::glob_match(ex, name) {
                 return false;
             }
         } else {
             has_inc = true;
-            if glob_match(g, rel) || glob_match(g, name) {
+            if crate::scan::glob_match(g, rel) || crate::scan::glob_match(g, name) {
                 inc_hit = true;
             }
         }

@@ -263,20 +263,54 @@ fn main() -> ExitCode {
             }
         }
         "sig" => {
-            if args.len() < 2 {
-                eprintln!("E:usage: zincos sig <file>");
+            let budget_tok = find_flag(&args[1..], "-b").and_then(|s| s.parse::<usize>().ok());
+            let mut files: Vec<&str> = Vec::new();
+            let mut i = 1;
+            while i < args.len() {
+                if args[i] == "-b" {
+                    i += 2;
+                    continue;
+                }
+                files.push(&args[i]);
+                i += 1;
+            }
+            if files.is_empty() {
+                eprintln!("E:usage: zincos sig <file...> [-b tokens]");
                 return ExitCode::FAILURE;
             }
-            match tools::cmd_sig(Path::new(&args[1])) {
-                Ok(out) => {
-                    print!("{out}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("E:{e}");
-                    ExitCode::FAILURE
+            let budget_bytes = budget_tok.map(|t| t.saturating_mul(4));
+            let mut used = 0usize;
+            let mut skipped = 0usize;
+            for f in files {
+                match tools::cmd_sig(Path::new(f)) {
+                    Ok(out) => {
+                        if let Some(max_b) = budget_bytes {
+                            if used > 0 && used + out.len() > max_b {
+                                skipped += 1;
+                                continue;
+                            }
+                            if used == 0 && out.len() > max_b {
+                                let cut: String = out.chars().take(max_b).collect();
+                                print!("{cut}\n...[budget cut]\n");
+                                used = max_b;
+                                continue;
+                            }
+                        }
+                        print!("{out}");
+                        used += out.len();
+                    }
+                    Err(e) => {
+                        eprintln!("E:{f}:{e}");
+                        if skipped == 0 && used == 0 {
+                            return ExitCode::FAILURE;
+                        }
+                    }
                 }
             }
+            if skipped > 0 {
+                println!("...[+{skipped}f over -b budget]");
+            }
+            ExitCode::SUCCESS
         }
         "loc" => {
             if args.len() < 2 {

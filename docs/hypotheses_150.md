@@ -188,11 +188,11 @@
 | H127 | Token-Exact Budget Estimator `[ ]` | Calibrar estimador de tokens (`bytes/3.6` para código, não `bytes/4.0` genérico) por linguagem. | Evita estourar orçamento `-b` em código denso com pontuação (Rust/TS). |
 | H128 | ACON / Sawtooth Context (ICML 2026) `[ ]` | Estender `--seen` em `ctx`/`loc` para lembrar arquivos já entregues na sessão (via arquivo de estado opt-in) e omiti-los ou emitir só referência. | Evita repetição de tokens em loops multi-turno de agentes. |
 | H129 | Dynamic Slice Pruning (`x --slice`) `[ ]` | Melhorar `--slice` mantendo apenas linhas que citam a variável alvo + bloco de controle imediato (`if`/`for`/`return`). | Reduz leitura de funções longas em debugging. |
-| H130 | Error-Log Stack Folding `[ ]` | No `zincos log`/`check`, dobrar frames repetitivos de recursão e bibliotecas externas em `... (x12 external frames)`. | Reduz drasticamente logs de pytest/cargo/go test no contexto. |
+| H130 | Error-Log Stack Folding `[x]` | No `zincos log`/`check`, dobrar frames repetitivos de recursão e bibliotecas externas em `...[+N ext]`. | Estendido para `.cargo/registry/`, `/rustc/`, `/go/pkg/mod/` e `/go/src/`. |
 | H131 | Diff Hunk Prioritization (`zincos d`) `[ ]` | Ordenar hunks do diff por impacto/arquivo de produção primeiro (testes/lockfiles resumidos em `+NL`). | Economiza tokens ao revisar diffs grandes. |
 | H132 | Signature Minification Mode `[ ]` | Flag `--compact` no `sig` para omitir lifetimes/generics triviais/annotations longas de estilo. | Corta 20–35% dos tokens em `sig` de Rust/TypeScript. |
-| H133 | Multi-File `sig` Batch `[ ]` | Aceitar `zincos sig file1 file2 ... -b tokens` aplicando knapsack único entre vários arquivos. | Reduz chamadas CLI e evita que 1 arquivo gigante coma todo o orçamento. |
-| H134 | Anchor Width Auto-Tuning `[ ]` | No `zincos anchor`, expandir automaticamente linhas até garantir unicidade exata no arquivo (nunca ambíguo). | Garante 100% de sucesso na primeira tentativa de `edit_file`. |
+| H133 | Multi-File `sig` Batch `[x]` | Aceitar `zincos sig file1 file2 ... -b tokens` aplicando orçamento único entre vários arquivos. | Reduz chamadas CLI e evita que 1 arquivo gigante coma todo o orçamento. |
+| H134 | Anchor Width Auto-Tuning `[x]` | No `zincos anchor`, expandir automaticamente linhas até garantir unicidade exata no arquivo (nunca ambíguo). | Já presente em `intel.rs::cmd_anchor`. |
 | H135 | Comment Entropy Filter `[x]` | Filtrar comentários de baixa entropia mantendo `TODO`/`FIXME`/`SAFETY`/`NOTE:`. | Já presente em `tools.rs` e `intel.rs`. |
 | H136 | Go Struct Field Folding `[ ]` | Em `sig` de Go, limitar structs de config com >15 campos exibindo os campos mais referenciados + `(+N fields)`. | Reduz drasticamente tokens de `sig` em repos Go como `opa`/`kubernetes`. |
 | H137 | TS/JS Type Alias Folding `[ ]` | Em `sig` de TS, compactar tipos literais/unions gigantes (>5 ramos) mantendo o nome e primeiros ramos. | Evita explosão de tokens em schemas TS/Zod/OpenAPI. |
@@ -212,7 +212,7 @@
 | H144 | Single-File Archive Bundle (`idx` único) `[ ]` | Empacotar `Z2C + INV + NINV + HIST + MTIMES` em um único arquivo `.git/zincos/index` com offset table. | Simplifica distribuição/cache/backup e evita 4 `open()` por query. |
 | H145 | Posting List Compression (Delta+VByte) `[ ]` | Usar delta-encoding ordenado nas posting lists do `.inv`/`.ninv` com skip pointers a cada 128 docs. | Reduz tamanho do índice em 30–50% e acelera interseção de termos frequentes. |
 | H146 | Early-Termination (WAND / MaxScore) `[ ]` | Adicionar `max_term_score` por termo no `.inv` para pular docs impossíveis de entrar no top-50 (WAND). | Acelera queries muito longas (DeepSWE/full-PS) em repos 10k+ arquivos. |
-| H147 | Respect Nested `.gitignore` `[ ]` | Carregar `.gitignore` de subdiretórios (não só da raiz) e padrões `*` simples durante `walk`/`g`/`f`. | Evita indexar caches/build dirs internos em monorepos. |
+| H147 | Respect Nested `.gitignore` `[x]` | Carregar `.gitignore` de subdiretórios (não só da raiz) e padrões `*` simples durante `walk`/`g`/`f`. | Suportado em `scan.rs::walk`. |
 | H148 | Binary/Minified Guard `[x]` | Pular automaticamente arquivos com linha média >500 chars ou presença de byte `\0` nos primeiros 512B. | Aprovada no braço A (`scan.rs`, `0` regressões, `Rec@10 46.0% → 46.1%`, `2.14ms`). |
 | H149 | `.git/zincos/idx` Default `[x]` | Guardar índice em `.git/zincos/` dentro de repos git (fallback `.zincos/` fora de git). | Nunca mais suja `git status` do usuário. |
 | H150 | Index Schema Versioning + Auto-Rebuild `[ ]` | Gravar `SCHEMA_VER` no header; se binário novo abrir índice antigo, avisar claro (ou re-buildar se `--root` salvo). | Evita silêncio ou queda de qualidade após atualizar o binário `zincos`. |

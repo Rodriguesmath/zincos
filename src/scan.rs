@@ -334,6 +334,23 @@ fn walk(
         Ok(e) => e,
         Err(_) => return,
     };
+    // H147: pick up nested `.gitignore` entries when entering subdirectories.
+    let local_ignored: Vec<String>;
+    let eff_ignored: &[String] = if dir != root && dir.join(".gitignore").is_file() {
+        let mut merged = ignored.to_vec();
+        let dir_rel = dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().replace('\\', "/");
+        for pat in load_simple_gitignore(dir) {
+            if pat.contains('/') {
+                merged.push(format!("{dir_rel}/{pat}"));
+            } else {
+                merged.push(pat);
+            }
+        }
+        local_ignored = merged;
+        &local_ignored
+    } else {
+        ignored
+    };
     let mut paths = Vec::new();
     for entry in entries.flatten() {
         let p = entry.path();
@@ -343,7 +360,7 @@ fn walk(
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if is_gitignored(ignored, name, &rel_s) {
+            if is_gitignored(eff_ignored, name, &rel_s) {
                 continue;
             }
             if p.is_dir() {
@@ -359,7 +376,7 @@ fn walk(
     paths.sort();
     for p in paths {
         if p.is_dir() {
-            walk(root, &p, g, files_data, sym_by_name, file_by_stem, file_by_rel, ignored);
+            walk(root, &p, g, files_data, sym_by_name, file_by_stem, file_by_rel, eff_ignored);
             continue;
         }
         let Some(lang) = detect_lang(&p) else { continue };

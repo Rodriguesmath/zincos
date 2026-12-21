@@ -505,6 +505,10 @@ fn is_ext_frame(line: &str) -> bool {
         || line.contains("dist-packages/")
         || line.contains("<frozen ")
         || line.contains("/usr/lib")
+        || line.contains(".cargo/registry/")
+        || line.contains("/rustc/")
+        || line.contains("/go/pkg/mod/")
+        || line.contains("/go/src/")
 }
 
 /// `zincos log [file] [-n max_lines]` — SWE-Pruner Pro log/stacktrace compressor.

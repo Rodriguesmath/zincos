@@ -1729,11 +1729,60 @@ fn has_byte_u64(word: u64, splat: u64) -> bool {
     (x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080) != 0
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn find_ci_ascii_avx2(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
+    use std::arch::x86_64::*;
+    let nlen = needle_low.len();
+    let end = hay.len() - nlen + 1;
+    let first_lo = needle_low[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let same = first_lo == first_hi;
+    let v_lo = _mm256_set1_epi8(first_lo as i8);
+    let v_hi = _mm256_set1_epi8(first_hi as i8);
+    let mut i = 0usize;
+    while i + 32 <= end {
+        let chunk = _mm256_loadu_si256(hay.as_ptr().add(i) as *const __m256i);
+        let mut eq = _mm256_cmpeq_epi8(chunk, v_lo);
+        if !same {
+            eq = _mm256_or_si256(eq, _mm256_cmpeq_epi8(chunk, v_hi));
+        }
+        let mut mask = _mm256_movemask_epi8(eq) as u32;
+        while mask != 0 {
+            let tz = mask.trailing_zeros() as usize;
+            let pos = i + tz;
+            if nlen == 1 || hay[pos + 1..pos + nlen].eq_ignore_ascii_case(&needle_low[1..]) {
+                return Some(pos);
+            }
+            mask &= mask - 1;
+        }
+        i += 32;
+    }
+    // Tail fallback
+    while i < end {
+        let b = *hay.get_unchecked(i);
+        if b == first_lo || (!same && b == first_hi) {
+            if nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]) {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 #[inline]
 fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
     let nlen = needle_low.len();
     if nlen == 0 || hay.len() < nlen {
         return None;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if hay.len() >= 32 && is_x86_feature_detected!("avx2") {
+            // SAFETY: runtime-checked AVX2 support; length >= 32 and hay.len() >= nlen.
+            return unsafe { find_ci_ascii_avx2(hay, needle_low) };
+        }
     }
     let first_lo = needle_low[0];
     let first_hi = first_lo.to_ascii_uppercase();
@@ -1772,6 +1821,33 @@ fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+#[inline]
+fn count_newlines(bytes: &[u8]) -> usize {
+    let mut c = 0usize;
+    let splat = u64::from_ne_bytes([b'\n'; 8]);
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let w = u64::from_ne_bytes([
+            bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3],
+            bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7],
+        ]);
+        if has_byte_u64(w, splat) {
+            for j in i..i + 8 {
+                if bytes[j] == b'\n' {
+                    c += 1;
+                }
+            }
+        }
+        i += 8;
+    }
+    for &b in &bytes[i..] {
+        if b == b'\n' {
+            c += 1;
+        }
+    }
+    c
 }
 
 #[inline]
@@ -1878,6 +1954,87 @@ fn grep_one_file(
             };
         }
     };
+    // Ultra-fast whole-buffer AVX2/SWAR path for single ASCII needle, no context, no word-boundary.
+    if all_ascii && opts.context == 0 && !opts.word && needle_bytes.len() == 1 {
+        let needle = needle_bytes[0];
+        let mut file_hits = 0usize;
+        let mut raw_est = 0usize;
+        let mut snip_trunc = 0usize;
+        let mut buf = String::new();
+        let mut pos = 0usize;
+        let mut prev_line_end = 0usize;
+        let mut cur_line_no = 1usize;
+        while pos < raw.len() {
+            let Some(rel_pos) = find_ci_ascii(&raw[pos..], needle) else { break };
+            let abs = pos + rel_pos;
+            let line_start = raw[prev_line_end..abs]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(prev_line_end, |p| prev_line_end + p + 1);
+            let line_end_nl = raw[abs..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(raw.len(), |p| abs + p);
+            cur_line_no += count_newlines(&raw[prev_line_end..line_start]);
+            let lb = if line_end_nl > line_start && raw[line_end_nl - 1] == b'\r' {
+                &raw[line_start..line_end_nl - 1]
+            } else {
+                &raw[line_start..line_end_nl]
+            };
+            file_hits += 1;
+            raw_est += rel.len() + lb.len() + 6;
+            if !opts.files_only && !opts.count_only && file_hits <= MAX_GREP_HITS_PER_FILE {
+                if buf.is_empty() {
+                    buf.push_str(rel);
+                    buf.push('\n');
+                }
+                let ls = String::from_utf8_lossy(lb);
+                let t = ls.trim();
+                let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+                if t.chars().count() > GREP_SNIPPET_CHARS {
+                    snip.push('…');
+                    snip_trunc += 1;
+                }
+                buf.push_str(&format!("  {}:{snip}\n", cur_line_no));
+            }
+            let next_pos = (line_end_nl + 1).min(raw.len());
+            cur_line_no += if line_end_nl < raw.len() { 1 } else { 0 };
+            prev_line_end = next_pos;
+            pos = next_pos;
+        }
+        if file_hits == 0 {
+            return FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: false,
+                single_err: None,
+            };
+        }
+        let mut hit_trunc = false;
+        let rendered = if opts.files_only {
+            format!("{rel}\n")
+        } else if opts.count_only {
+            format!("{rel}: {file_hits}\n")
+        } else {
+            if file_hits > MAX_GREP_HITS_PER_FILE {
+                buf.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+                hit_trunc = true;
+            }
+            buf
+        };
+        return FileGrepRes {
+            file_hits,
+            raw_est,
+            rendered: Some(rendered),
+            snip_trunc,
+            hit_trunc,
+            unreadable: false,
+            single_err: None,
+        };
+    }
     // Single-pass byte scan when ASCII and no context lines requested (zero UTF-8 validation of non-matching lines).
     if all_ascii && opts.context == 0 {
         let mut file_hits = 0usize;

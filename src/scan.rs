@@ -446,8 +446,11 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             None
         }
         Lang::Rs => {
-            let (is_pub, s) = if let Some(r) = t.strip_prefix("pub ") {
-                let r = r.strip_prefix("(crate) ").unwrap_or(r);
+            let (is_pub, s) = if let Some(r) = t.strip_prefix("pub(crate) ") {
+                (true, r)
+            } else if let Some(r) = t.strip_prefix("pub(super) ") {
+                (true, r)
+            } else if let Some(r) = t.strip_prefix("pub ") {
                 (true, r)
             } else {
                 (false, t)
@@ -598,11 +601,47 @@ fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
             }
         }
         Lang::Rs => {
-            if let Some(r) = t.strip_prefix("use ") {
+            if let Some(r) = t.strip_prefix("mod ").or_else(|| t.strip_prefix("pub mod ")).or_else(|| t.strip_prefix("pub(crate) mod ")) {
+                if r.trim_end().ends_with(';') {
+                    if let Some(id) = take_ident(r) {
+                        out.push(id);
+                    }
+                }
+            } else if let Some(r) = t.strip_prefix("use ").or_else(|| t.strip_prefix("pub use ")) {
                 for seg in r.split("::").filter(|s| !s.is_empty()) {
-                    if let Some(id) = take_ident(seg.trim_start_matches('{')) {
+                    let s = seg.trim();
+                    if let Some(inner) = s.strip_prefix('{') {
+                        for item in inner.split(['}', ';']).next().unwrap_or(inner).split(',') {
+                            if let Some(id) = take_ident(item.trim()) {
+                                if id != "self" && id != "super" && id != "crate" && id != "std" {
+                                    out.push(id);
+                                }
+                            }
+                        }
+                    } else if let Some(id) = take_ident(s) {
                         if id != "crate" && id != "self" && id != "super" && id != "std" {
                             out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        Lang::Go => {
+            let spec = if let Some(r) = t.strip_prefix("import ") {
+                Some(r)
+            } else if t.starts_with('"') || t.contains(" \"") {
+                Some(t)
+            } else {
+                None
+            };
+            if let Some(s) = spec {
+                if let Some(pos) = s.rfind('"') {
+                    if let Some(start) = s[..pos].rfind('"') {
+                        let pkg = &s[start + 1..pos];
+                        if let Some(last) = pkg.rsplit('/').next() {
+                            if !last.is_empty() && !last.contains('.') {
+                                out.push(last.to_string());
+                            }
                         }
                     }
                 }
@@ -656,5 +695,29 @@ fn for_each_call(line: &str, mut f: impl FnMut(&str)) {
         } else {
             i += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_def_and_imports_go_rust() {
+        // Go methods & types
+        assert_eq!(extract_def("func (s *Server) Handle(w ResponseWriter) {", Lang::Go), Some((Kind::Fn, "Handle".into(), true)));
+        assert_eq!(extract_def("func helper() {}", Lang::Go), Some((Kind::Fn, "helper".into(), false)));
+        assert_eq!(extract_def("type Config struct {", Lang::Go), Some((Kind::Class, "Config".into(), false)));
+        // Go imports (single & block line)
+        assert_eq!(extract_imports(r#"import "github.com/org/repo/pkg/router""#, Lang::Go), vec!["router"]);
+        assert_eq!(extract_imports(r#"    mux "github.com/org/repo/http/mux""#, Lang::Go), vec!["mux"]);
+        // Rust mod & grouped use
+        assert_eq!(extract_imports("mod scanner;", Lang::Rs), vec!["scanner"]);
+        assert_eq!(extract_imports("pub mod intel;", Lang::Rs), vec!["intel"]);
+        assert_eq!(extract_imports("use crate::graph::{Graph, Kind, Op};", Lang::Rs), vec!["graph", "Graph", "Kind", "Op"]);
+        // Rust defs
+        assert_eq!(extract_def("pub(crate) async fn run_job() {}", Lang::Rs), Some((Kind::Fn, "run_job".into(), true)));
+        assert_eq!(extract_def("pub trait Locator {", Lang::Rs), Some((Kind::Class, "Locator".into(), true)));
+        assert_eq!(extract_def("pub enum Status {", Lang::Rs), Some((Kind::Type, "Status".into(), true)));
     }
 }

@@ -489,3 +489,19 @@ fn fmt_subgraph(g: &Graph, ids: &[u32], edges: &[Edge]) -> String {
     out.push('\n');
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_ident_tokens_handles_camel_snake_acronyms() {
+        let t1 = split_ident_tokens("verifyHTTPResponse_v2");
+        assert!(t1.contains(&"verify".to_string()));
+        assert!(t1.contains(&"http".to_string()));
+        assert!(t1.contains(&"response".to_string()));
+        assert!(t1.contains(&"v2".to_string()));
+        let t2 = split_ident_tokens("parse_go_imports");
+        assert_eq!(t2, vec!["parse", "go", "imports"]);
+    }
+}

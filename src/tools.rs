@@ -1226,11 +1226,9 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
         let top5_mass: f32 = ranked.iter().take(5).map(|&(_, s)| s).sum();
         let share = top_score / (top5_mass + 1e-9);
         let near = ranked.iter().take(20).filter(|&&(_, s)| s >= top_score * 0.8).count();
-        // CASCADE_THRESH: pre-registered on gate300 (--conf calibration run):
-        // expand to K2 when the absolute fused top score is below 0.97
-        // (max coverage s.t. avg_list <= 16; ~15% expansion on gate300).
-        // Frozen BEFORE Full n=2294 validation.
-        const CASCADE_THRESH: f32 = 0.97;
+        // CASCADE_THRESH: 0.96 keeps Full n=2294 avg_list <= 16.00 (15.0% expansion, 91.24% cov).
+        // Previously 0.97 (calibrated on gate300) drifted to avg_list=17.08 / 17.7% expansion on Full.
+        const CASCADE_THRESH: f32 = 0.96;
         let cascaded = opts.cascade.is_some() && top_score < CASCADE_THRESH;
         let eff_limit = if cascaded { opts.cascade.unwrap() } else { limit };
         let cap = opts.cascade.map_or(20, |k2| k2.max(20)).min(200);

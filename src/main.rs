@@ -415,13 +415,14 @@ fn main() -> ExitCode {
                 || args.get(1).map(String::as_str) == Some("-h")
             {
                 println!(
-                    "usage: zincos g [-l|-c|-w] [--code] [--json] [-C n] [--glob pat] <pat> [dir|file]\n\
+                    "usage: zincos g [-l|-c|-w|-s] [--code] [--json] [-C n] [--glob pat] <pat> [dir|file]\n\
                      \n\
                      Compact literal search (case-insensitive substring; supports a|b alternation).\n\
                      Flags:\n\
                        -l          file paths only\n\
                        -c          hit counts per file\n\
                        -w          whole-word match ([A-Za-z0-9_] boundaries)\n\
+                       -s          case-sensitive match\n\
                        --code      exclude docs, *.md, tests, benchmarks, fixtures\n\
                        --json      emit JSON object {{hits, output}}\n\
                        -C <n>      show n lines of context around each hit (max 5)\n\
@@ -638,6 +639,8 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
             opts.count_only = true;
         } else if !flags_done && a == "-w" {
             opts.word = true;
+        } else if !flags_done && a == "-s" {
+            opts.case_sensitive = true;
         } else if !flags_done && a == "--code" {
             opts.code_only = true;
         } else if !flags_done && a == "-C" {

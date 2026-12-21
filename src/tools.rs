@@ -1675,6 +1675,7 @@ pub struct GrepOpts {
     pub count_only: bool,
     pub word: bool,
     pub code_only: bool,
+    pub case_sensitive: bool,
     pub context: usize,
     pub globs: Vec<String>,
 }
@@ -1929,6 +1930,35 @@ fn line_matches_needles(line: &str, needles: &[String], needle_bytes: &[&[u8]], 
     false
 }
 
+#[inline]
+fn bytes_match_needles_cs(hay: &[u8], needles: &[&[u8]], word: bool) -> bool {
+    for &n in needles {
+        let nlen = n.len();
+        if nlen == 0 || hay.len() < nlen {
+            continue;
+        }
+        let mut from = 0;
+        let end = hay.len() - nlen + 1;
+        while from < end {
+            let Some(rel) = hay[from..end].iter().position(|&b| b == n[0]) else { break };
+            let abs = from + rel;
+            if nlen == 1 || hay[abs + 1..abs + nlen] == n[1..] {
+                if !word {
+                    return true;
+                }
+                let left_ok = abs == 0 || !is_word_byte(hay[abs - 1]);
+                let right_ok = abs + nlen >= hay.len() || !is_word_byte(hay[abs + nlen]);
+                if left_ok && right_ok {
+                    return true;
+                }
+            }
+            from = abs + 1;
+        }
+    }
+    false
+}
+
+#[derive(Default)]
 struct FileGrepRes {
     file_hits: usize,
     raw_est: usize,
@@ -1936,6 +1966,7 @@ struct FileGrepRes {
     snip_trunc: usize,
     hit_trunc: bool,
     unreadable: bool,
+    skipped_large: bool,
     single_err: Option<String>,
 }
 
@@ -1954,39 +1985,18 @@ fn grep_one_file(
         Ok(f) => f,
         Err(e) if single => {
             return FileGrepRes {
-                file_hits: 0,
-                raw_est: 0,
-                rendered: None,
-                snip_trunc: 0,
-                hit_trunc: false,
-                unreadable: false,
                 single_err: Some(format!("cannot read {}: {e}", full.display())),
+                ..Default::default()
             };
         }
         Err(_) => {
-            return FileGrepRes {
-                file_hits: 0,
-                raw_est: 0,
-                rendered: None,
-                snip_trunc: 0,
-                hit_trunc: false,
-                unreadable: true,
-                single_err: None,
-            };
+            return FileGrepRes { unreadable: true, ..Default::default() };
         }
     };
     let meta_len = if !single {
         match f.metadata() {
             Ok(m) if m.len() > MAX_GREP_FILE_BYTES => {
-                return FileGrepRes {
-                    file_hits: 0,
-                    raw_est: 0,
-                    rendered: None,
-                    snip_trunc: 0,
-                    hit_trunc: false,
-                    unreadable: false,
-                    single_err: None,
-                };
+                return FileGrepRes { skipped_large: true, ..Default::default() };
             }
             Ok(m) => m.len() as usize,
             Err(_) => 0,
@@ -2008,6 +2018,7 @@ fn grep_one_file(
                 snip_trunc: 0,
                 hit_trunc: false,
                 unreadable: false,
+                    skipped_large: false,
                 single_err: Some(format!("cannot read {}: {e}", full.display())),
             };
         }
@@ -2019,11 +2030,12 @@ fn grep_one_file(
             hit_trunc: false,
             unreadable: true,
             single_err: None,
+            skipped_large: false,
         };
     }
     let raw: &[u8] = raw_buf.as_slice();
-    // Ultra-fast whole-buffer AVX2/SWAR path for single ASCII needle, no context, no word-boundary.
-    if all_ascii && opts.context == 0 && !opts.word && needle_bytes.len() == 1 {
+    // Ultra-fast whole-buffer AVX2/SWAR path for single ASCII needle, case-insensitive, no context, no word-boundary.
+    if all_ascii && !opts.case_sensitive && opts.context == 0 && !opts.word && needle_bytes.len() == 1 {
         let needle = needle_bytes[0];
         let mut file_hits = 0usize;
         let mut raw_est = 0usize;
@@ -2079,6 +2091,7 @@ fn grep_one_file(
                 hit_trunc: false,
                 unreadable: false,
                 single_err: None,
+                skipped_large: false,
             };
         }
         let mut hit_trunc = false;
@@ -2101,6 +2114,7 @@ fn grep_one_file(
             hit_trunc,
             unreadable: false,
             single_err: None,
+            skipped_large: false,
         };
     }
     // Single-pass byte scan when ASCII and no context lines requested (zero UTF-8 validation of non-matching lines).
@@ -2111,7 +2125,12 @@ fn grep_one_file(
         let mut buf = String::new();
         for (idx, line_b) in raw.split(|&b| b == b'\n').enumerate() {
             let lb = if line_b.last() == Some(&b'\r') { &line_b[..line_b.len() - 1] } else { line_b };
-            if bytes_match_needles(lb, needle_bytes, opts.word) {
+            let hit = if opts.case_sensitive {
+                bytes_match_needles_cs(lb, needle_bytes, opts.word)
+            } else {
+                bytes_match_needles(lb, needle_bytes, opts.word)
+            };
+            if hit {
                 file_hits += 1;
                 raw_est += rel.len() + lb.len() + 6;
                 if !opts.files_only && !opts.count_only && file_hits <= MAX_GREP_HITS_PER_FILE {
@@ -2139,6 +2158,7 @@ fn grep_one_file(
                 hit_trunc: false,
                 unreadable: false,
                 single_err: None,
+                skipped_large: false,
             };
         }
         let mut hit_trunc = false;
@@ -2161,31 +2181,20 @@ fn grep_one_file(
             hit_trunc,
             unreadable: false,
             single_err: None,
+            skipped_large: false,
         };
     }
     let content = match String::from_utf8(raw.to_vec()) {
         Ok(c) => c,
         Err(e) if single => {
             return FileGrepRes {
-                file_hits: 0,
-                raw_est: 0,
-                rendered: None,
-                snip_trunc: 0,
-                hit_trunc: false,
-                unreadable: false,
+                    skipped_large: false,
                 single_err: Some(format!("cannot read {}: {e}", full.display())),
+                ..Default::default()
             };
         }
         Err(_) => {
-            return FileGrepRes {
-                file_hits: 0,
-                raw_est: 0,
-                rendered: None,
-                snip_trunc: 0,
-                hit_trunc: false,
-                unreadable: true,
-                single_err: None,
-            };
+            return FileGrepRes { unreadable: true, ..Default::default() };
         }
     };
     // Whole-file fast-reject: skip splitting lines when no needle occurs anywhere.
@@ -2198,6 +2207,7 @@ fn grep_one_file(
             hit_trunc: false,
             unreadable: false,
             single_err: None,
+            skipped_large: false,
         };
     }
     let mut match_idxs = Vec::new();
@@ -2220,6 +2230,7 @@ fn grep_one_file(
             hit_trunc: false,
             unreadable: false,
             single_err: None,
+            skipped_large: false,
         };
     }
     let mut snip_trunc = 0usize;
@@ -2286,6 +2297,7 @@ fn grep_one_file(
         hit_trunc,
         unreadable: false,
         single_err: None,
+        skipped_large: false,
     }
 }
 
@@ -2302,7 +2314,7 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     }
     let needles: Vec<String> = pattern
         .split('|')
-        .map(|s| s.to_lowercase())
+        .map(|s| if opts.case_sensitive { s.to_string() } else { s.to_lowercase() })
         .filter(|s| !s.is_empty())
         .collect();
     if needles.is_empty() {
@@ -2441,8 +2453,12 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
                             };
                             for (rel, full) in local_files.drain(..allowed) {
                                 let res = grep_one_file(&rel, &full, false, n_ref, nb_ref, all_ascii, opts, &mut raw_buf);
-                                if res.unreadable {
-                                    local_unreadable += 1;
+                                if res.unreadable || res.skipped_large {
+                                    if res.unreadable {
+                                        local_unreadable += 1;
+                                    } else {
+                                        local_hits.push((rel, res));
+                                    }
                                 } else if res.file_hits > 0 {
                                     local_hits.push((rel, res));
                                 }
@@ -2471,6 +2487,7 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
                 hit_trunc: false,
                 unreadable: true,
                 single_err: None,
+                skipped_large: false,
             });
         }
         (g.scanned, flat)
@@ -2487,9 +2504,14 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     let mut hit_trunc_files = 0usize;
     let mut unreadable = 0usize;
 
+    let mut large_skipped = 0usize;
     for r in results {
         if let Some(e) = r.single_err {
             return Err(e);
+        }
+        if r.skipped_large {
+            large_skipped += 1;
+            continue;
         }
         if r.unreadable {
             unreadable += 1;
@@ -2538,6 +2560,9 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     }
     if unreadable > 0 {
         notes.push(format!("{unreadable} files unreadable as text"));
+    }
+    if large_skipped > 0 {
+        notes.push(format!("{large_skipped} files >1MB skipped"));
     }
     if !notes.is_empty() {
         foot.push_str(&format!("; {}", notes.join("; ")));
@@ -2788,5 +2813,44 @@ mod tests {
         assert!(paths.contains(&"pkg/server/handler.go"));
         assert!(paths.contains(&"src/engine/vm.rs"));
         assert!(!paths.iter().any(|p| p.contains("/go/src/")));
+    }
+
+    #[test]
+    fn find_sig_impl_case_sensitive_and_large_note() {
+        let tmp = std::env::temp_dir().join("zincos_gaps_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/player.rs"), "pub struct Player;\nimpl Player {\n    pub fn play(&self) {}\n}\n").unwrap();
+        // cmd_find
+        let f = cmd_find("player|missing", &tmp).unwrap();
+        assert_eq!(f.hits, 1);
+        assert!(f.out.contains("src/player.rs"));
+        assert_eq!(cmd_find("zzz_nope", &tmp).unwrap().hits, 0);
+        // cmd_sig impl grouping
+        let s = cmd_sig(&tmp.join("src/player.rs")).unwrap();
+        assert!(s.contains("impl Player") && s.contains("Player:: pub fn play"));
+        // -s case-sensitive
+        let g_ci = cmd_grep_opts("player", &tmp, &GrepOpts::default()).unwrap();
+        assert_eq!(g_ci.hits, 2);
+        let g_cs = cmd_grep_opts("player", &tmp, &GrepOpts { case_sensitive: true, ..Default::default() }).unwrap();
+        assert_eq!(g_cs.hits, 0);
+        // >1MB skipped footer note
+        fs::write(tmp.join("src/big.json"), vec![b'a'; 1_100_000]).unwrap();
+        let g_big = cmd_grep_opts("play", &tmp, &GrepOpts::default()).unwrap();
+        assert!(g_big.out.contains("1 files >1MB skipped"), "got: {}", g_big.out);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_matches_scalar_find_ci_ascii() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let hay = format!("{}AbCdEf{}z", "x".repeat(40), "y".repeat(40));
+        let needle = b"abcdef";
+        let got = unsafe { find_ci_ascii_avx2(hay.as_bytes(), needle) };
+        assert_eq!(got, Some(40));
+        assert_eq!(unsafe { find_ci_ascii_avx2(hay.as_bytes(), b"notfound") }, None);
     }
 }

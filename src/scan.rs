@@ -883,4 +883,11 @@ mod tests {
         assert_eq!(extract_def("    if (ok) {", Lang::C), None);
         assert_eq!(extract_def("int forward_decl(int x);", Lang::C), None);
     }
+
+    #[test]
+    fn binary_and_minified_guard_works() {
+        assert!(is_binary_or_minified("abc\0def"));
+        assert!(is_binary_or_minified(&"x".repeat(3000)));
+        assert!(!is_binary_or_minified("fn main() {\n    println!(\"ok\");\n}\n"));
+    }
 }

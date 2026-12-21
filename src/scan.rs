@@ -280,6 +280,32 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
         }
     }
 
+    // H064: in Go, files in the same directory/package share symbols without explicit imports.
+    // Link small Go packages (2..=12 non-noise files) in a sparse ring + chord so PPR sees package peers.
+    {
+        let mut go_pkgs: FxHashMap<&str, Vec<u32>> = FxHashMap::default();
+        for fd in &files_data {
+            if fd.lang == Lang::Go && !Graph::is_noise_path(&fd.rel) {
+                let dir = fd.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                go_pkgs.entry(dir).or_default().push(fd.file_id);
+            }
+        }
+        for ids in go_pkgs.values() {
+            let n = ids.len();
+            if !(2..=12).contains(&n) {
+                continue;
+            }
+            for i in 0..n {
+                let a = ids[i];
+                let b = ids[(i + 1) % n];
+                g.add_edge(a, Op::Import, b);
+                if n > 2 {
+                    g.add_edge(b, Op::Import, a);
+                }
+            }
+        }
+    }
+
     // Single-pass ZINV2 build directly from already-loaded file contents (0 extra open/read!)
     if let Some(inv_p) = inv_path {
         let mut docs: Vec<(&str, &str)> = files_data

@@ -2259,11 +2259,25 @@ fn is_searchable_file(p: &Path) -> bool {
         return true;
     }
     if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
-        if matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "toml" | "yaml" | "yml" | "json" | "sql" | "css" | "scss" | "html" | "xml"
-                | "sh" | "bash" | "zsh" | "slint" | "vue" | "svelte" | "ini" | "cfg" | "txt"
-        ) {
+        if ext.eq_ignore_ascii_case("toml")
+            || ext.eq_ignore_ascii_case("yaml")
+            || ext.eq_ignore_ascii_case("yml")
+            || ext.eq_ignore_ascii_case("json")
+            || ext.eq_ignore_ascii_case("sql")
+            || ext.eq_ignore_ascii_case("css")
+            || ext.eq_ignore_ascii_case("scss")
+            || ext.eq_ignore_ascii_case("html")
+            || ext.eq_ignore_ascii_case("xml")
+            || ext.eq_ignore_ascii_case("sh")
+            || ext.eq_ignore_ascii_case("bash")
+            || ext.eq_ignore_ascii_case("zsh")
+            || ext.eq_ignore_ascii_case("slint")
+            || ext.eq_ignore_ascii_case("vue")
+            || ext.eq_ignore_ascii_case("svelte")
+            || ext.eq_ignore_ascii_case("ini")
+            || ext.eq_ignore_ascii_case("cfg")
+            || ext.eq_ignore_ascii_case("txt")
+        {
             return true;
         }
     }
@@ -2278,29 +2292,52 @@ fn collect_search_files(root: &Path, dir: &Path, ignored: &[String], out: &mut V
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else { return };
-    let mut paths = Vec::new();
+    let has_ig = !ignored.is_empty();
+    let mut subdirs: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut files_here: Vec<(String, std::path::PathBuf)> = Vec::new();
     for e in entries.flatten() {
-        paths.push(e.path());
+        if out.len() + files_here.len() >= max {
+            break;
+        }
+        let Ok(ft) = e.file_type() else { continue };
+        let p = e.path();
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        if ft.is_dir() {
+            if is_skipped_dir(name) || name.starts_with('.') {
+                continue;
+            }
+            if has_ig {
+                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy();
+                if is_gitignored(ignored, name, &rel) {
+                    continue;
+                }
+            }
+            subdirs.push((name.to_string(), p));
+        } else if ft.is_file() && is_searchable_file(&p) {
+            let rel_cow = p.strip_prefix(root).unwrap_or(&p).to_string_lossy();
+            #[cfg(windows)]
+            let rel = rel_cow.replace('\\', "/");
+            #[cfg(not(windows))]
+            let rel = rel_cow.into_owned();
+            if has_ig && is_gitignored(ignored, name, &rel) {
+                continue;
+            }
+            files_here.push((rel, p));
+        }
     }
-    paths.sort();
-    for p in paths {
+    files_here.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    subdirs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for item in files_here {
         if out.len() >= max {
             return;
         }
-        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-            if is_gitignored(ignored, name, &rel) {
-                continue;
-            }
-            if p.is_dir() {
-                if is_skipped_dir(name) || name.starts_with('.') {
-                    continue;
-                }
-                collect_search_files(root, &p, ignored, out, max);
-            } else if is_searchable_file(&p) {
-                out.push((rel, p));
-            }
+        out.push(item);
+    }
+    for (_, sub) in subdirs {
+        if out.len() >= max {
+            return;
         }
+        collect_search_files(root, &sub, ignored, out, max);
     }
 }
 

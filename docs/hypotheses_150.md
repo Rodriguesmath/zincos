@@ -88,7 +88,7 @@
 | H055 | RepoGraph (ICLR 2025) `[ ]` | Construir **ego-network 1–2 hops** em nível de **entidade** (classe/método) em torno das top-3 sementes para enriquecer `ctx`. | Entrega callers/callees reais no contexto sem ler arquivos inteiros. |
 | H056 | LocAgent (ACL 2025) `[ ]` | Diferenciar pesos por **tipo de aresta** no PPR: `Define`/`Extend`/`Impl` > `Call` > `Import`. | Impede que imports utilitários (`utils`, `log`, `serde`) roubem massa do PPR. |
 | H057 | LocAgent (ACL 2025) `[ ]` | Aplicar **direcionalidade assimétrica** no PPR (fluxo caller↔callee calibrado separadamente). | Bugs propagam tanto upstream (chamador) quanto downstream (dependência). |
-| H058 | Hub Dampening (PageRank penalization) `[ ]` | Penalizar nós de altíssimo in-degree (`utils.py`, `types.rs`, `errors.go`, `models.py`) dividindo peso pela `log(1 + in_deg)` ou `in_deg^γ`. | Evita que hubs genéricos monopolizem o top-5 de `loc` e `ctx`. |
+| H058 | Hub Dampening (PageRank penalization) `[✗]` | Penalizar nós de altíssimo in-degree (`utils.py`, `types.rs`, `errors.go`, `models.py`) dividindo peso pela `log(1 + in_deg)` ou `in_deg^γ`. | *Rejeitada no DeepSWE-113 (pós-dampening `in_deg>16`): 0 ganho em `@1/@5/@10` e caiu `Rec@10` em JS (`-5.0pp`) e TS (`-0.1pp`).* |
 | H059 | Go Import Graph `[x]` | Extrair `import "pkg/sub"` e aliases em bloco para Go (`scan.rs`). | Contribuiu para Go Any@5 `+5.9pp` no DeepSWE-113. |
 | H060 | Rust `mod` / `use {..}` / `pub(crate)` `[x]` | Resolver `mod foo;`, `use a::{b, c};` e corrigir `pub(crate)`/`pub(super)` (`scan.rs`). | Fecha lacunas graves de cobertura em Rust. |
 | H061 | Go Struct Embedding `[ ]` | Extrair arestas `Extend` para struct embedding e interfaces satisfeitas em Go. | Aproxima o grafo Go da qualidade do grafo Python/TS. |

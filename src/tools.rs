@@ -1241,6 +1241,22 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
             }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
             v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            // H073+H076+H084: subtle co-change & commit-message boost from cached `idx.hist`.
+            let hist_path = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
+            if hist_path.is_file() {
+                let top_seeds: Vec<&str> = v.iter().take(3).map(|(p, _)| *p).collect();
+                let hboost = crate::intel::query_hist_boost(&hist_path, goal, &top_seeds);
+                if !hboost.is_empty() {
+                    let hmap: crate::graph::FxHashMap<&str, f32> =
+                        hboost.iter().map(|(k, w)| (k.as_str(), *w)).collect();
+                    for (path, score) in v.iter_mut() {
+                        if let Some(&add) = hmap.get(*path) {
+                            *score += add;
+                        }
+                    }
+                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                }
+            }
             // Stage-3 soft 1-hop CSR boost (HOP_W=0.05) for candidates in Rank 6..25 that:
             // (1) already have positive lexical signal (bm25 > 0) and
             // (2) are directly connected (1 undirected hop) to a Top-3 file.
@@ -1361,14 +1377,25 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                 }
                 sc
             };
-            for p in top_paths {
+            let mut top1_term_hits = 0usize;
+            for (rank_idx, p) in top_paths.iter().enumerate() {
                 let mut syms: Vec<(u32, u32, char, &str)> = Vec::new();
                 for i in 0..fg.n_nodes() {
-                    if fg.kinds[i] != b'F' && fg.kinds[i] != b'm' && fg.paths[fg.path_ids[i] as usize] == p {
+                    if fg.kinds[i] != b'F' && fg.kinds[i] != b'm' && fg.paths[fg.path_ids[i] as usize] == *p {
                         if let Ok(ns) = std::str::from_utf8(fg.names[i]) {
                             let k = fg.kinds[i] as char;
-                            syms.push((sym_score(ns, k), fg.lines[i], k, ns));
+                            let sc = sym_score(ns, k);
+                            if rank_idx == 0 && sc > 0 {
+                                top1_term_hits += 1;
+                            }
+                            syms.push((sc, fg.lines[i], k, ns));
                         }
+                    }
+                }
+                if rank_idx == 0 {
+                    let plow = p.to_ascii_lowercase();
+                    if q_toks.iter().any(|qt| qt.len() >= 3 && plow.contains(qt.as_str())) {
+                        top1_term_hits += 1;
                     }
                 }
                 // Pick top-5 by relevance score (ties broken by line order), then print in line order.
@@ -1382,8 +1409,13 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     out.push_str(&format!("{p} -> {}\n", list.join(", ")));
                 }
             }
-            if !opts.conf && top_score < CASCADE_THRESH {
-                out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
+            // H108: emit low-conf warning when top-1 has 0 query-token overlap OR score < CASCADE_THRESH.
+            if !opts.conf {
+                if !q_toks.is_empty() && top1_term_hits == 0 {
+                    out.push_str("-- low conf (0 term match); try zincos g\n");
+                } else if top_score < CASCADE_THRESH {
+                    out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
+                }
             }
         }
         return Ok(out);

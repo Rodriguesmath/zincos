@@ -81,6 +81,8 @@ fn main() -> ExitCode {
                 eprintln!("E:save:{e}");
                 return ExitCode::FAILURE;
             }
+            let hist_path = PathBuf::from(format!("{}.hist", out_path.display()));
+            intel::build_hist_index(&root, &hist_path);
             let _ = fs::write(&mt_path, cur_manifest);
             let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             println!(

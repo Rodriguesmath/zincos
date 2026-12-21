@@ -110,18 +110,18 @@
 |---|---|---|---|
 | H071 | Sisman & Kak (MSR 2012) `[ ]` | Extrair **recência de alteração** dos últimos `N` commits como prior fraco em desempates de score. | Arquivos ativos têm probabilidade maior de conter regressões recentes. |
 | H072 | AmaLgam+ (Wang & Lo, 2016) `[ ]` | Calcular **bug-fix frequency** (contagem de commits com `fix`/`bug`/`issue` tocando o arquivo) com decaimento temporal exponencial. | Prioriza arquivos historicamente propensos a bugs (forte em **`não citado`**). |
-| H073 | Co-Change Graph (Zimmermann et al., ICSE 2004) `[ ]` | Construir matriz esparsa de arquivos que mudaram **juntos nos mesmos commits** (ignorando commits gigantes >20 arquivos / formatação). | Encontra pares acoplados mesmo sem import direto (ex.: Rust + `.slint`, handler + schema). |
+| H073 | Co-Change Graph (Zimmermann et al., ICSE 2004) `[x]` | Construir matriz esparsa de arquivos que mudaram **juntos nos mesmos commits** (ignorando commits gigantes >20 arquivos / formatação). | Encontra pares acoplados mesmo sem import direto (ex.: Rust + `.slint`, handler + schema). |
 | H074 | Co-Change Propagation `[ ]` | Aplicar boost aditivo pequeno (`w_co`) aos vizinhos de co-change dos top-3 arquivos lexicais. | Resgata arquivos secundários em patches multi-arquivo (DeepSWE Rec@10). |
 | H075 | FixCache (Kim et al., ICSE 2007) `[ ]` | Manter cache temporal dos últimos arquivos modificados em commits de correção como sinal de localidade temporal. | Útil em sessões longas de desenvolvimento e triagem de regressões. |
-| H076 | Commit Message Inverted Index `[ ]` | Indexar as últimas `M` (ex.: 500) mensagens de commit associando tokens ao conjunto de arquivos alterados. | Ponte lexical gratuita entre sintomas em linguagem natural e arquivos (`não citado`!). |
+| H076 | Commit Message Inverted Index `[x]` | Indexar as últimas `M` (ex.: 500) mensagens de commit associando tokens ao conjunto de arquivos alterados. | Ponte lexical gratuita entre sintomas em linguagem natural e arquivos (`não citado`!). |
 | H077 | Commit-Issue Keyword Bridge `[ ]` | Quando um issue usa termos de domínio ausentes no código mas presentes em commits antigos, expandir via commits. | Sem LLM/embedding; usa memória histórica do próprio repositório. |
 | H078 | Author/Ownership Clustering `[ ]` | Agrupar arquivos frequentemente editados pelos mesmos autores em janelas recentes como sinal de módulo lógico. | Descobre acoplamento arquitetural oculto (ex.: backend + frontend). |
 | H079 | Churn Penalty for Generated/Docs `[ ]` | Detectar arquivos auto-gerados ou alterados em >15% dos commits (lockfiles, changelogs) e rebaixá-los automaticamente. | Reduz ruído sem depender apenas de listas estáticas de nomes. |
 | H080 | Git-Aware Incremental Index `[ ]` | Usar `git diff --name-only <last_sha> HEAD` para detectar arquivos alterados em vez de `stat` recursivo completo. | Torna o rebuild incremental ainda mais rápido em monorepos gigantes. |
 | H081 | Dirty-Tree Boost (Interactive Mode) `[ ]` | Em modo interativo (`loc`/`ctx` local, **não** em benchmark), boostar levemente arquivos já modificados no `git status` atual. | Alinha sugestões de contexto com a tarefa em andamento do usuário. |
 | H082 | Blame-Free Lightweight History `[ ]` | Extrair histórico com um único `git log -n 500 --name-only --pretty=format:%h%x09%s` (parse <20 ms). | Evita overhead de `git blame` mantendo zero deps externas. |
-| H083 | Co-Change Decay by Commit Size `[ ]` | Ponderar cada par `(a, b)` de um commit por `1 / sqrt(commit_files)`. | Commits de refatoração em massa não criam acoplamentos falsos. |
-| H084 | Co-Change Cache in `.git/zincos/` `[ ]` | Persistir `idx.hist` ao lado de `idx` e invalidar apenas quando `HEAD` mudar. | Custo de query permanece `~2 ms` (zero `git` em tempo de `loc`). |
+| H083 | Co-Change Decay by Commit Size `[x]` | Ponderar cada par `(a, b)` de um commit por `1 / sqrt(commit_files)`. | Commits de refatoração em massa não criam acoplamentos falsos. |
+| H084 | Co-Change Cache in `.git/zincos/` `[x]` | Persistir `idx.hist` ao lado de `idx` e invalidar apenas quando `HEAD` mudar. | Custo de query permanece `~2 ms` (zero `git` em tempo de `loc`). |
 | H085 | New-File Exclusion in History `[ ]` | Não penalizar arquivos recém-criados (zero histórico) — usar `prior = 0` neutro em vez de negativo. | Evita regredir features novas que tocam arquivos recentes. |
 | H086 | Diff-Aware `zincos impact` `[ ]` | Combinar `Call`/`Import` estático com co-change histórico no comando `zincos impact`. | Mostra arquivos que "costumam quebrar juntos" mesmo sem chamada direta. |
 
@@ -159,7 +159,7 @@
 | H105 | Adaptive RRF `[x]` | Ajustar pesos de RRF conforme densidade de code-tokens da query. | MRR 0.600 em n=300. |
 | H106 | Score-Aware Fusion `[x]` | Fusão clamped z-norm, `alpha=0.65`, `w_inv` peak-aware. | n=300: Any@10 88.3%, MRR 0.641. |
 | H107 | Adaptive Cascade (`CASCADE_THRESH=0.96`) `[x]` | Expandir top-10 → K2 quando confiança `< 0.96`. | SWE-bench Full `avg_list=16.00`, 15.0% expansão, 91.24% cobertura. |
-| H108 | Term-Coverage Confidence Signal `[ ]` | Medir **fração de termos de alto IDF da query presentes no top-1** em vez de `top_score` RRF. | Corrige caso `"subtitles srt vtt"` no Ferrum (que não disparou `-- low conf`). |
+| H108 | Term-Coverage Confidence Signal `[x]` | Medir **fração de termos de alto IDF da query presentes no top-1** em vez de `top_score` RRF. | Corrige caso `"subtitles srt vtt"` no Ferrum (que não disparou `-- low conf`). |
 | H109 | CombMNZ Fusion `[ ]` | Testar `CombMNZ` (soma dos scores normalizados × número de rankers que retornaram o arquivo) contra z-norm linear. | Recompensa arquivos que vencem simultaneamente em `.inv`, `.ninv`, grafo e co-change. |
 | H110 | Entropy of Top-K Scores `[ ]` | Usar entropia de Shannon da distribuição de scores top-10 como gatilho alternativo do cascade. | Quando a lista é "chata" (sem vencedor claro), expande; quando é "pontuda", mantém @10. |
 | H111 | Adaptive K2 Budget `[ ]` | Em vez de `K2=50` binário, expandir proporcionalmente à incerteza (`K2 = 15, 25, 50`). | Melhora trade-off `cobertura / avg_list` (menos tokens nos casos limítrofes). |

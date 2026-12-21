@@ -357,9 +357,25 @@ fn walk(
             file_by_stem.entry(stem).or_insert(file_id);
         }
 
+        let mut skip_next_rs_fn = false;
         for (idx, line) in content.lines().enumerate() {
+            if lang == Lang::Rs {
+                let lt = line.trim();
+                if lt.starts_with("#[cfg(test)]") {
+                    break;
+                }
+                if lt.starts_with("#[test]") || lt.starts_with("#[tokio::test") || lt.starts_with("#[async_std::test") {
+                    skip_next_rs_fn = true;
+                    continue;
+                }
+            }
             let line_no = (idx + 1) as u32;
             if let Some((kind, name, is_export)) = extract_def(line, lang) {
+                if skip_next_rs_fn && kind == Kind::Fn {
+                    skip_next_rs_fn = false;
+                    continue;
+                }
+                skip_next_rs_fn = false;
                 let sid = g.add_node(kind, name.clone(), rel.clone(), line_no);
                 g.add_edge(file_id, Op::Define, sid);
                 if is_export {

@@ -1270,6 +1270,9 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     out.push_str(&format!("{p} -> {}\n", list.join(", ")));
                 }
             }
+            if !opts.conf && top_score < CASCADE_THRESH {
+                out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
+            }
         }
         return Ok(out);
     }
@@ -1507,6 +1510,7 @@ pub struct GrepOpts {
     pub files_only: bool,
     pub count_only: bool,
     pub word: bool,
+    pub code_only: bool,
     pub context: usize,
     pub globs: Vec<String>,
 }
@@ -1610,13 +1614,16 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     } else if root.is_dir() {
         let ignored = load_simple_gitignore(root);
         // Collect one extra so hitting the cap is detected exactly, not guessed.
-        collect_code_files(root, root, &ignored, &mut files, MAX_GREP_FILES + 1);
+        collect_search_files(root, root, &ignored, &mut files, MAX_GREP_FILES + 1);
         if files.len() > MAX_GREP_FILES {
             files.truncate(MAX_GREP_FILES);
             scan_capped = true;
         }
     } else {
         return Err(format!("path not found: {}", root.display()));
+    }
+    if opts.code_only {
+        files.retain(|(rel, _)| !Graph::is_noise_path(rel));
     }
     if !opts.globs.is_empty() {
         files.retain(|(rel, _)| path_allowed_by_globs(rel, &opts.globs));
@@ -1780,6 +1787,106 @@ pub fn cmd_diff(extra_args: &[String]) -> Result<String, String> {
     }
     log_gain("d", raw_str.len(), out.len());
     Ok(out)
+}
+
+fn is_searchable_file(p: &Path) -> bool {
+    if detect_lang_pub(p).is_some() {
+        return true;
+    }
+    if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "toml" | "yaml" | "yml" | "json" | "sql" | "css" | "scss" | "html" | "xml"
+                | "sh" | "bash" | "zsh" | "slint" | "vue" | "svelte" | "ini" | "cfg" | "txt"
+        ) {
+            return true;
+        }
+    }
+    matches!(
+        p.file_name().and_then(|s| s.to_str()),
+        Some("Dockerfile" | "Makefile" | "Justfile" | "Cargo.lock" | ".env.example")
+    )
+}
+
+fn collect_search_files(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(String, std::path::PathBuf)>, max: usize) {
+    if out.len() >= max {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut paths = Vec::new();
+    for e in entries.flatten() {
+        paths.push(e.path());
+    }
+    paths.sort();
+    for p in paths {
+        if out.len() >= max {
+            return;
+        }
+        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            if is_gitignored(ignored, name, &rel) {
+                continue;
+            }
+            if p.is_dir() {
+                if is_skipped_dir(name) || name.starts_with('.') {
+                    continue;
+                }
+                collect_search_files(root, &p, ignored, out, max);
+            } else if is_searchable_file(&p) {
+                out.push((rel, p));
+            }
+        }
+    }
+}
+
+/// `zincos f <pat> [dir]` — compact file-path finder (case-insensitive, supports `a|b`).
+pub fn cmd_find(pattern: &str, root: &Path) -> Result<GrepOut, String> {
+    if pattern.is_empty() {
+        return Err("empty pattern".to_string());
+    }
+    if !root.is_dir() {
+        return Err(format!("path not found: {}", root.display()));
+    }
+    let needles: Vec<String> = pattern
+        .split('|')
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return Err("empty pattern".to_string());
+    }
+    let ignored = load_simple_gitignore(root);
+    let mut files = Vec::new();
+    collect_search_files(root, root, &ignored, &mut files, MAX_GREP_FILES + 1);
+    let capped = files.len() > MAX_GREP_FILES;
+    if capped {
+        files.truncate(MAX_GREP_FILES);
+    }
+    let scanned = files.len();
+    let mut hits = Vec::new();
+    for (rel, _) in files {
+        let low = rel.to_lowercase();
+        if needles.iter().any(|n| low.contains(n.as_str())) {
+            hits.push(rel);
+        }
+    }
+    let total = hits.len();
+    let mut out = String::new();
+    const MAX_FIND_OUT: usize = 50;
+    for rel in hits.iter().take(MAX_FIND_OUT) {
+        out.push_str(rel);
+        out.push('\n');
+    }
+    if total > MAX_FIND_OUT {
+        out.push_str(&format!("+{}f\n", total - MAX_FIND_OUT));
+    }
+    let mut foot = format!("-- {total} / {scanned} files");
+    if capped {
+        foot.push_str(&format!("; scan stopped at {MAX_GREP_FILES} files"));
+    }
+    out.push_str(&foot);
+    out.push('\n');
+    Ok(GrepOut { out, hits: total })
 }
 
 fn collect_code_files(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(String, std::path::PathBuf)>, max: usize) {

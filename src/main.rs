@@ -333,18 +333,36 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "f" | "find" => {
+            if args.len() < 2 {
+                eprintln!("ERR: usage: zincos f <pat> [dir]  (case-insensitive, supports a|b)");
+                return ExitCode::from(2);
+            }
+            let root = args.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            match tools::cmd_find(&args[1], &root) {
+                Ok(r) => {
+                    print!("{}", r.out);
+                    if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                }
+                Err(e) => {
+                    eprintln!("ERR: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         "g" | "grep" => {
             if args.get(1).map(String::as_str) == Some("--help")
                 || args.get(1).map(String::as_str) == Some("-h")
             {
                 println!(
-                    "usage: zincos g [-l|-c|-w] [-C n] [--glob pat] <pat> [dir|file]\n\
+                    "usage: zincos g [-l|-c|-w] [--code] [-C n] [--glob pat] <pat> [dir|file]\n\
                      \n\
                      Compact literal search (case-insensitive substring; supports a|b alternation).\n\
                      Flags:\n\
                        -l          file paths only\n\
                        -c          hit counts per file\n\
                        -w          whole-word match ([A-Za-z0-9_] boundaries)\n\
+                       --code      exclude docs, *.md, tests, benchmarks, fixtures\n\
                        -C <n>      show n lines of context around each hit (max 5)\n\
                        --glob <p>  include glob (or !<p> to exclude), repeatable\n\
                        --          end flags\n\
@@ -510,6 +528,8 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
             opts.count_only = true;
         } else if !flags_done && a == "-w" {
             opts.word = true;
+        } else if !flags_done && a == "--code" {
+            opts.code_only = true;
         } else if !flags_done && a == "-C" {
             let n = rest.get(i + 1).ok_or_else(|| format!("missing value for -C; {USAGE}"))?;
             let val: usize = n.parse().map_err(|_| format!("invalid -C value '{n}'; {USAGE}"))?;
@@ -551,6 +571,7 @@ fn print_help() {
          zincos trace [file] [-i idx] | log [file] [-n lines]   stacktrace->graph / log prune\n\
          zincos check [-i idx] -- <cmd...>                      OK or compact log+trace\n\
          zincos mem [add e f | clear | q] [-f file]             episodic error->fix memory\n\
+         zincos f <pat> [dir]                                   find files by path (a|b)\n\
          zincos g <pat> [dir|file] | d [args] | impact [--topo] grep / diff / change-impact\n\
          zincos s [-i idx] | gain                               stats / token savings"
     );

@@ -177,6 +177,7 @@ fn load_ts_aliases(root: &Path) -> Vec<(String, String)> {
     out
 }
 
+#[cfg(test)]
 pub fn scan_dir(root: &Path) -> Graph {
     scan_dir_with_inv(root, None)
 }

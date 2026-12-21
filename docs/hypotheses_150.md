@@ -36,8 +36,8 @@
 | ID | Fonte / Artigo | Hipótese | O que soluciona |
 |---|---|---|---|
 | H019 | DQP v2 (Zincos v1.2) `[x]` | Usar issue completo + voto de consenso (`+0.08`) de probe compacto do head. | +1.7pp Any@1 no SWE-bench Full e +11.5pp no DeepSWE-113. |
-| H020 | RM3 / PRF (Lavrenko & Croft, 2001) `[ ]` | Expandir query com os top-`m` termos de maior IDF/TF dos top-`k` (ex.: `k=3`) arquivos iniciais, com interpolação `λ=0.7` original + `0.3` expandido. | Ataca diretamente o gap lexical do tier **`não citado`** (n=933). |
-| H021 | RM3 Guarded (BRaIn, ICPC 2025) `[ ]` | Só disparar PRF/RM3 quando a **confiança inicial for baixa** (evita *query drift* em issues que já citaram o arquivo certo). | Preserva `CITADO` (95.6% Any@10) enquanto tenta resgatar `NÃO CITADO`. |
+| H020 | RM3 / PRF (Lavrenko & Croft, 2001) `[✗]` | Expandir query com os top-`m` termos de maior IDF/TF dos top-`k` (ex.: `k=3`) arquivos iniciais, com interpolação `λ=0.7` original + `0.3` expandido. | *Rejeitada no DeepSWE-113 (braço B): `Rec@10 +0.3pp`, mas `Any@5 -0.8pp` (`+0/-1`) e `+0.16ms`.* |
+| H021 | RM3 Guarded (BRaIn, ICPC 2025) `[✗]` | Só disparar PRF/RM3 quando a **confiança inicial for baixa** (evita *query drift* em issues que já citaram o arquivo certo). | *Rejeitada no DeepSWE-113 (braço B): mesmo guarded, causou `-1` em `Any@5`.* |
 | H022 | Issue Sectioning (BRaIn, ICPC 2025) `[ ]` | Segmentar issue em: título/1ª frase, blocos de código/backticks, stack trace, steps-to-reproduce e prosa longa. | Dá peso maior a código/título e impede que logs longos afoguem os termos-chave. |
 | H023 | Backtick Extraction `[✗]` | Dar peso `2.5×` a identificadores e caminhos extraídos entre `` `...` `` ou blocos ``` ``` ```. | *Rejeitada em bundle `feat/retrieval-v1.4` (`@1 -1.8pp`, `@5 -2.7pp` no DeepSWE-113): duplicou boost em cima de `literal_hints +0.18`.* |
 | H024 | Query Deduplication / Saturation `[ ]` | Aplicar sublinear TF (`1 + ln(tf_q)`) nos termos da própria query em issues longos. | Evita que uma palavra repetida 15× num feature request (DeepSWE) domine o ranking. |
@@ -92,7 +92,7 @@
 | H059 | Go Import Graph `[x]` | Extrair `import "pkg/sub"` e aliases em bloco para Go (`scan.rs`). | Contribuiu para Go Any@5 `+5.9pp` no DeepSWE-113. |
 | H060 | Rust `mod` / `use {..}` / `pub(crate)` `[x]` | Resolver `mod foo;`, `use a::{b, c};` e corrigir `pub(crate)`/`pub(super)` (`scan.rs`). | Fecha lacunas graves de cobertura em Rust. |
 | H061 | Go Struct Embedding `[ ]` | Extrair arestas `Extend` para struct embedding e interfaces satisfeitas em Go. | Aproxima o grafo Go da qualidade do grafo Python/TS. |
-| H062 | Rust `impl Trait for Type` Multi-line `[ ]` | Suportar `impl<T> Trait for Type` multi-linha e métodos associados em `scan.rs`. | Aumenta conectividade do call-graph em Rust (`boa`, `wasmi`, `oxvg`). |
+| H062 | Rust `impl Trait for Type` Multi-line `[x]` | Suportar `impl<T> Trait for Type` multi-linha e métodos associados em `scan.rs`. | Aprovada no braço A (DeepSWE-113: `0` regressões, `Rec@10 +0.1pp`, `-0.02ms`). |
 | H063 | TS/JS Barrel Re-export Resolution `[ ]` | Seguir re-exports em `index.ts` (`export * from './foo'`, `export { Bar } from './bar'`). | Evita parar no `index.ts` vazio em vez do arquivo real de implementação. |
 | H064 | Same-Directory Proximity Edge `[x]` | Adicionar aresta fraca (ex.: `0.15`) entre arquivos no mesmo diretório/pacote Go. | DeepSWE Go: Any@10 `85.3% → 88.2%` (`+2.9pp`), Rec@10 `+1.0pp`, 0 regressão em `@1/@5`. |
 | H065 | Test-to-Prod Bridge Edge `[ ]` | Conectar cada arquivo de teste aos arquivos de produção que importa, para usar apenas como **propagação** (nó de teste continua filtrado da saída). | Resgata arquivos de produção fracamente ligados no grafo principal. |
@@ -213,7 +213,7 @@
 | H145 | Posting List Compression (Delta+VByte) `[ ]` | Usar delta-encoding ordenado nas posting lists do `.inv`/`.ninv` com skip pointers a cada 128 docs. | Reduz tamanho do índice em 30–50% e acelera interseção de termos frequentes. |
 | H146 | Early-Termination (WAND / MaxScore) `[ ]` | Adicionar `max_term_score` por termo no `.inv` para pular docs impossíveis de entrar no top-50 (WAND). | Acelera queries muito longas (DeepSWE/full-PS) em repos 10k+ arquivos. |
 | H147 | Respect Nested `.gitignore` `[ ]` | Carregar `.gitignore` de subdiretórios (não só da raiz) e padrões `*` simples durante `walk`/`g`/`f`. | Evita indexar caches/build dirs internos em monorepos. |
-| H148 | Binary/Minified Guard `[ ]` | Pular automaticamente arquivos com linha média >500 chars ou presença de byte `\0` nos primeiros 512B. | Evita poluição e lentidão com bundles `.min.js` e fixtures binárias. |
+| H148 | Binary/Minified Guard `[x]` | Pular automaticamente arquivos com linha média >500 chars ou presença de byte `\0` nos primeiros 512B. | Aprovada no braço A (`scan.rs`, `0` regressões, `Rec@10 46.0% → 46.1%`, `2.14ms`). |
 | H149 | `.git/zincos/idx` Default `[x]` | Guardar índice em `.git/zincos/` dentro de repos git (fallback `.zincos/` fora de git). | Nunca mais suja `git status` do usuário. |
 | H150 | Index Schema Versioning + Auto-Rebuild `[ ]` | Gravar `SCHEMA_VER` no header; se binário novo abrir índice antigo, avisar claro (ou re-buildar se `--root` salvo). | Evita silêncio ou queda de qualidade após atualizar o binário `zincos`. |
 

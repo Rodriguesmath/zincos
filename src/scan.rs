@@ -368,6 +368,10 @@ fn walk(
             continue;
         }
         let Ok(content) = fs::read_to_string(&p) else { continue };
+        // H148: skip binary/minified files (\0 in prefix or very long average line length).
+        if is_binary_or_minified(&content) {
+            continue;
+        }
         let rel = p
             .strip_prefix(root)
             .unwrap_or(&p)
@@ -726,7 +730,8 @@ fn extract_extend(t: &str, lang: Lang) -> Option<String> {
             }
         }
         Lang::Rs => {
-            if let Some(r) = t.strip_prefix("impl ") {
+            // H062: handle both `impl Trait for Type` and `impl<T> Trait for Type`.
+            if let Some(r) = t.strip_prefix("impl ").or_else(|| t.strip_prefix("impl<")) {
                 if let Some(pos) = r.find(" for ") {
                     return take_ident(r[pos + 5..].trim());
                 }
@@ -735,6 +740,22 @@ fn extract_extend(t: &str, lang: Lang) -> Option<String> {
         _ => {}
     }
     None
+}
+
+/// H148: skip binary files (`\0` in first 512B) or minified single-line bundles.
+pub fn is_binary_or_minified(content: &str) -> bool {
+    let prefix = &content.as_bytes()[..content.len().min(512)];
+    if prefix.contains(&0) {
+        return true;
+    }
+    if content.len() > 2048 {
+        let lines = content.lines().take(20).count().max(1);
+        let sample_bytes = content.lines().take(20).map(|l| l.len()).sum::<usize>();
+        if sample_bytes / lines > 500 {
+            return true;
+        }
+    }
+    false
 }
 
 #[inline]

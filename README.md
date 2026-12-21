@@ -25,7 +25,7 @@ zincos x <spec> [--lean] [--slice v] [--hint g] [--deps] [--seen]
 zincos trace [file] [-i idx] | log [file] [-n lines]   # stacktrace->graph / log prune
 zincos check [-i idx] -- <cmd...>                      # OK (2 tok) or compact log+trace
 zincos mem [add "<err>" "<fix>" | clear | <q>]         # episodic error->fix memory
-zincos g <pat> [dir] | d [args] | impact [--topo]      # grep / diff / change-impact+UNTESTED+RUN
+zincos g <pat> [dir|file] | d [args] | impact [--topo]      # grep / diff / change-impact+UNTESTED+RUN
 zincos s [-i idx] | gain                               # stats / measured token savings
 ```
 

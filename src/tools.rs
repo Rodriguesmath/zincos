@@ -1,6 +1,6 @@
 use crate::dsl::{bm25_scores, split_ident_tokens};
 use crate::graph::{from_b36, Graph, Kind};
-use crate::scan::{detect_lang_pub, extract_def_pub, is_skipped_dir, Lang};
+use crate::scan::{detect_lang_pub, extract_def_pub, is_gitignored, is_skipped_dir, load_simple_gitignore, Lang};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -10,6 +10,7 @@ use std::process::Command;
 
 const MAX_GREP_FILES: usize = 3000;
 const MAX_GREP_HITS_PER_FILE: usize = 6;
+const GREP_SNIPPET_CHARS: usize = 72;
 const MAX_GREP_TOTAL_FILES: usize = 25;
 const MAX_DIFF_LINES: usize = 160;
 const MAX_EXTRACT_LINES: usize = 120;
@@ -35,6 +36,13 @@ pub fn log_gain(op: &str, raw_bytes: usize, out_bytes: usize) {
     }
 }
 
+/// Per-command savings, grouped by how trustworthy the baseline is:
+///  - READ: baseline = size of the whole file(s) a plain `Read` would have loaded (m on a file, sig, x).
+///  - RAW:  baseline = the unfiltered output of the same command (d = full git diff, log = raw log).
+///  - EST:  g only. Baseline is an estimate of `rg -n` output (every matching line, uncapped);
+///          g is case-insensitive and rg is not, so it is NOT equivalent. Reported apart, never in TOT.
+///  - loc/ctx/q/sim/impact: no equivalent baseline, not measured.
+/// `m <dir>` is no longer logged (its old baseline was the size of every scanned file).
 pub fn show_gain() -> String {
     let Some(path) = gain_path() else {
         return "gain:disabled\n".to_string();
@@ -42,38 +50,59 @@ pub fn show_gain() -> String {
     let Ok(raw) = fs::read_to_string(path) else {
         return "gain:empty\n".to_string();
     };
-    let mut tot_raw = 0u64;
-    let mut tot_out = 0u64;
-    let mut ops: std::collections::BTreeMap<String, (u64, u64, u64)> = Default::default();
+    let mut ops: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     for line in raw.lines() {
         let mut parts = line.split('\t');
         let (Some(op), Some(r), Some(o)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
         if let (Ok(rb), Ok(ob)) = (r.parse::<u64>(), o.parse::<u64>()) {
-            tot_raw += rb;
-            tot_out += ob;
             let e = ops.entry(op.to_string()).or_insert((0, 0, 0));
             e.0 += 1;
             e.1 += rb;
             e.2 += ob;
         }
     }
-    if tot_raw == 0 {
+    if ops.is_empty() {
         return "gain:empty\n".to_string();
     }
-    let pct = 100.0 * (tot_raw as f64 - tot_out as f64) / tot_raw as f64;
-    let mut out = format!(
-        "TOT raw={}B out={}B saved={:.1}% (~{} tok)\n",
-        tot_raw,
-        tot_out,
-        pct,
-        (tot_raw.saturating_sub(tot_out)) / 4
-    );
-    for (op, (n, r, o)) in ops {
-        let p = 100.0 * (r as f64 - o as f64) / r as f64;
-        out.push_str(&format!("{op} n={n} {r}->{o}B -{p:.1}%\n"));
+    let row = |op: &str, (n, r, o): (u64, u64, u64)| {
+        let p = 100.0 * (r as f64 - o as f64) / r.max(1) as f64;
+        format!("  {op} n={n} {r}->{o}B -{p:.1}%\n")
+    };
+    let mut out = String::new();
+    let mut tot = (0u64, 0u64);
+    for (title, group) in [
+        ("READ (vs whole-file Read; upper bound, offset/limit would cost less)", &["m", "sig", "x"][..]),
+        ("RAW (vs unfiltered output of the same command)", &["d", "log"][..]),
+    ] {
+        let rows: Vec<_> = group.iter().filter_map(|op| ops.get(*op).map(|v| (*op, *v))).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("{title}\n"));
+        for (op, v) in rows {
+            tot.0 += v.1;
+            tot.1 += v.2;
+            out.push_str(&row(op, v));
+        }
     }
+    if tot.0 > 0 {
+        let pct = 100.0 * (tot.0 as f64 - tot.1 as f64) / tot.0 as f64;
+        out.push_str(&format!(
+            "TOT (READ+RAW) raw={}B out={}B saved={:.1}% (~{} tok)\n",
+            tot.0,
+            tot.1,
+            pct,
+            tot.0.saturating_sub(tot.1) / 4
+        ));
+    }
+    if let Some(v) = ops.get("g") {
+        out.push_str("SEARCH g: ESTIMATE ONLY, no equivalent baseline (not in TOT)\n");
+        out.push_str(&row("g~", *v));
+        out.push_str("  baseline = est. `rg -n` output, uncapped; dominated by a few broad patterns\n");
+    }
+    out.push_str("loc/ctx/q/sim/impact: not measured (no equivalent baseline)\n");
     out
 }
 
@@ -112,13 +141,12 @@ pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Res
 
     if target.is_dir() {
         let mut files = Vec::new();
-        collect_code_files(target, target, &mut files, MAX_GREP_FILES);
-        let mut raw_bytes = 0usize;
+        let ignored = load_simple_gitignore(target);
+        collect_code_files(target, target, &ignored, &mut files, MAX_GREP_FILES);
         // Greedy value/cost knapsack (LongCodeZip) when budget is set
         let mut rows: Vec<(f32, String)> = Vec::new();
         for (rel, full) in &files {
-            let (score, bytes, syms) = crate::intel::file_value_density(full);
-            raw_bytes += bytes;
+            let (score, _bytes, syms) = crate::intel::file_value_density(full);
             let row = if syms.is_empty() {
                 format!("{rel}\n")
             } else {
@@ -150,7 +178,7 @@ pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Res
             out.push_str(row);
             shown += 1;
         }
-        log_gain("m", raw_bytes, out.len());
+        // No gain log: no equivalent baseline (nobody reads every file to get a map).
         return Ok(out);
     }
 
@@ -1469,46 +1497,130 @@ pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<St
     Ok(out)
 }
 
-/// `zincos g <pat> [dir]` — compact grouped search (replaces noisy grep -rn).
-pub fn cmd_grep(pattern: &str, root: &Path) -> Result<String, String> {
+/// Result of `zincos g`: rendered text (footer included) plus the hit count for the exit code.
+#[derive(Debug)]
+pub struct GrepOut {
+    pub out: String,
+    pub hits: usize,
+}
+
+/// `zincos g <pat> [dir|file]` — compact grouped literal search (case-insensitive substring).
+/// Not a regex engine: `|`, `.*` etc. are matched literally (use `rg` for those).
+pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
+    if pattern.is_empty() {
+        return Err("empty pattern".to_string());
+    }
     let needle = pattern.to_lowercase();
     let mut files = Vec::new();
-    collect_code_files(root, root, &mut files, MAX_GREP_FILES);
+    let single = root.is_file();
+    let mut scan_capped = false;
+    if single {
+        let rel = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        files.push((rel, root.to_path_buf()));
+    } else if root.is_dir() {
+        let ignored = load_simple_gitignore(root);
+        // Collect one extra so hitting the cap is detected exactly, not guessed.
+        collect_code_files(root, root, &ignored, &mut files, MAX_GREP_FILES + 1);
+        if files.len() > MAX_GREP_FILES {
+            files.truncate(MAX_GREP_FILES);
+            scan_capped = true;
+        }
+    } else {
+        return Err(format!("path not found: {}", root.display()));
+    }
+
+    let scanned = files.len();
     let mut out = String::new();
     let mut raw_est = 0usize;
+    let mut total_hits = 0usize;
     let mut matched_files = 0usize;
     let mut more_files = 0usize;
+    let mut snip_trunc = 0usize;
+    let mut hit_trunc_files = 0usize;
+    let mut unreadable = 0usize;
 
     for (rel, full) in files {
-        let Ok(content) = fs::read_to_string(&full) else { continue };
+        let content = match fs::read_to_string(&full) {
+            Ok(c) => c,
+            Err(e) if single => return Err(format!("cannot read {}: {e}", full.display())),
+            Err(_) => {
+                unreadable += 1;
+                continue;
+            }
+        };
         let mut hits = Vec::new();
+        let mut file_hits = 0usize;
         for (idx, line) in content.lines().enumerate() {
             if line.to_lowercase().contains(&needle) {
+                file_hits += 1;
                 raw_est += rel.len() + line.len() + 6;
                 if hits.len() < MAX_GREP_HITS_PER_FILE {
-                    let snip = line.trim().chars().take(72).collect::<String>();
+                    let t = line.trim();
+                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+                    if t.chars().count() > GREP_SNIPPET_CHARS {
+                        snip.push('…');
+                        snip_trunc += 1;
+                    }
                     hits.push(format!("  {}:{}", idx + 1, snip));
                 }
             }
         }
-        if !hits.is_empty() {
-            if matched_files < MAX_GREP_TOTAL_FILES {
-                out.push_str(&format!("{rel}\n"));
-                for h in hits {
-                    out.push_str(&h);
-                    out.push('\n');
-                }
-            } else {
-                more_files += 1;
-            }
-            matched_files += 1;
+        if file_hits == 0 {
+            continue;
         }
+        total_hits += file_hits;
+        if matched_files < MAX_GREP_TOTAL_FILES {
+            out.push_str(&format!("{rel}\n"));
+            for h in hits {
+                out.push_str(&h);
+                out.push('\n');
+            }
+            if file_hits > MAX_GREP_HITS_PER_FILE {
+                out.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+                hit_trunc_files += 1;
+            }
+        } else {
+            more_files += 1;
+        }
+        matched_files += 1;
     }
     if more_files > 0 {
         out.push_str(&format!("+{more_files}f\n"));
     }
+
+    // Footer: always present so "no match" is distinguishable from a broken query.
+    let mut foot = if total_hits == 0 {
+        format!("-- 0 hits / {scanned} files")
+    } else {
+        format!("-- {total_hits} hits in {matched_files} / {scanned} files")
+    };
+    let mut notes: Vec<String> = Vec::new();
+    if snip_trunc > 0 {
+        notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
+    }
+    if hit_trunc_files > 0 {
+        notes.push(format!("{hit_trunc_files} files capped at {MAX_GREP_HITS_PER_FILE} hits (+Nh)"));
+    }
+    if more_files > 0 {
+        notes.push(format!("{more_files} matching files not shown (+Nf)"));
+    }
+    if scan_capped {
+        notes.push(format!("scan stopped at {MAX_GREP_FILES} files, results incomplete"));
+    }
+    if unreadable > 0 {
+        notes.push(format!("{unreadable} files unreadable as text"));
+    }
+    if pattern.contains('|') {
+        notes.push("'|' is literal here, not alternation; use rg".to_string());
+    }
+    if !notes.is_empty() {
+        foot.push_str(&format!("; {}", notes.join("; ")));
+    }
+    out.push_str(&foot);
+    out.push('\n');
+    // Baseline is an *estimate* of `rg -n` output (all matching lines, uncapped); see show_gain.
     log_gain("g", raw_est, out.len());
-    Ok(out)
+    Ok(GrepOut { out, hits: total_hits })
 }
 
 /// `zincos d [git-diff-args...]` — ultra-compact git diff (-U1, stripped boilerplate headers).
@@ -1567,7 +1679,7 @@ pub fn cmd_diff(extra_args: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
-fn collect_code_files(root: &Path, dir: &Path, out: &mut Vec<(String, std::path::PathBuf)>, max: usize) {
+fn collect_code_files(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(String, std::path::PathBuf)>, max: usize) {
     if out.len() >= max {
         return;
     }
@@ -1582,13 +1694,16 @@ fn collect_code_files(root: &Path, dir: &Path, out: &mut Vec<(String, std::path:
             return;
         }
         if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            if is_gitignored(ignored, name, &rel) {
+                continue;
+            }
             if p.is_dir() {
                 if is_skipped_dir(name) || name.starts_with('.') {
                     continue;
                 }
-                collect_code_files(root, &p, out, max);
+                collect_code_files(root, &p, ignored, out, max);
             } else if detect_lang_pub(&p).is_some() {
-                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
                 out.push((rel, p));
             }
         }

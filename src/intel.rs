@@ -833,21 +833,26 @@ fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
 /// LightRAG-style fast mtime manifest check so unchanged repos skip rescanning completely.
 pub fn compute_manifest(root: &Path) -> String {
     let mut entries = Vec::new();
-    collect_mtimes(root, root, &mut entries);
+    let ignored = crate::scan::load_simple_gitignore(root);
+    collect_mtimes(root, root, &ignored, &mut entries);
     entries.sort();
     entries.join("\n")
 }
 
-fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
+fn collect_mtimes(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<String>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        if crate::scan::is_gitignored(ignored, name, &rel) {
+            continue;
+        }
         if p.is_dir() {
             if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
                 continue;
             }
-            collect_mtimes(root, &p, out);
+            collect_mtimes(root, &p, ignored, out);
         } else if detect_lang_pub(&p).is_some() {
             if let Ok(meta) = fs::metadata(&p) {
                 let mt = meta
@@ -856,7 +861,6 @@ fn collect_mtimes(root: &Path, dir: &Path, out: &mut Vec<String>) {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
                 out.push(format!("{rel}\t{mt}\t{}", meta.len()));
             }
         }
@@ -1069,7 +1073,8 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
 pub fn build_inv_index(root: &Path, inv_path: &Path) -> io::Result<()> {
     use crate::graph::{write_varint, FxHashMap};
     let mut paths: Vec<(std::path::PathBuf, String)> = Vec::new();
-    gather_inv_paths(root, root, &mut paths);
+    let ignored = crate::scan::load_simple_gitignore(root);
+    gather_inv_paths(root, root, &ignored, &mut paths);
     paths.sort_by(|a, b| a.1.cmp(&b.1));
 
     let n = paths.len();
@@ -1215,23 +1220,26 @@ pub fn build_inv_index(root: &Path, inv_path: &Path) -> io::Result<()> {
     fs::write(inv_path, out)
 }
 
-fn gather_inv_paths(root: &Path, dir: &Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+fn gather_inv_paths(root: &Path, dir: &Path, ignored: &[String], out: &mut Vec<(std::path::PathBuf, String)>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        if crate::scan::is_gitignored(ignored, name, &rel) {
+            continue;
+        }
         if p.is_dir() {
             if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
                 continue;
             }
-            gather_inv_paths(root, &p, out);
+            gather_inv_paths(root, &p, ignored, out);
             continue;
         }
         let Some(lang) = detect_lang_pub(&p) else { continue };
         if matches!(lang, Lang::Md) {
             continue;
         }
-        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
         if Graph::is_noise_path(&rel) {
             continue;
         }

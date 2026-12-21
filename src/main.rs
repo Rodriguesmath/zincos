@@ -303,20 +303,22 @@ fn main() -> ExitCode {
             }
         }
         "g" | "grep" => {
-            if args.len() < 2 {
-                eprintln!("E:usage: zincos g <pat> [dir]");
-                return ExitCode::FAILURE;
-            }
-            let root = args.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-            match tools::cmd_grep(&args[1], &root) {
-                Ok(out) => {
-                    print!("{out}");
-                    ExitCode::SUCCESS
-                }
+            // rc: 0 = hits, 1 = no hits, 2 = error (bad usage / flag / path).
+            match parse_grep_args(&args[1..]) {
                 Err(e) => {
-                    eprintln!("E:{e}");
-                    ExitCode::FAILURE
+                    eprintln!("ERR: {e}");
+                    ExitCode::from(2)
                 }
+                Ok((pat, root)) => match tools::cmd_grep(&pat, &root) {
+                    Ok(r) => {
+                        print!("{}", r.out);
+                        if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                    }
+                    Err(e) => {
+                        eprintln!("ERR: {e}");
+                        ExitCode::from(2)
+                    }
+                },
             }
         }
         "d" | "diff" => match tools::cmd_diff(&args[1..]) {
@@ -440,6 +442,29 @@ fn parse_build_args(rest: &[String]) -> (PathBuf, PathBuf) {
     (root, out)
 }
 
+/// `zincos g` argv: `<pat> [dir|file]`, optional `--` ends flags. Any other `-x` is rejected
+/// (it used to be silently taken as the directory, yielding an empty result with rc=0).
+fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf), String> {
+    const USAGE: &str = "usage: zincos g <pat> [dir|file]  (literal, case-insensitive; no regex/flags)";
+    let mut pos: Vec<&String> = Vec::new();
+    let mut flags_done = false;
+    for a in rest {
+        if !flags_done && a == "--" {
+            flags_done = true;
+        } else if !flags_done && a.starts_with('-') && a.len() > 1 {
+            return Err(format!("unknown flag '{a}'; {USAGE}"));
+        } else {
+            pos.push(a);
+        }
+    }
+    match pos.as_slice() {
+        [] => Err(USAGE.to_string()),
+        [p] => Ok(((*p).clone(), PathBuf::from("."))),
+        [p, d] => Ok(((*p).clone(), PathBuf::from(d))),
+        _ => Err(format!("too many arguments; {USAGE}")),
+    }
+}
+
 fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].as_str())
 }
@@ -457,7 +482,7 @@ fn print_help() {
          zincos trace [file] [-i idx] | log [file] [-n lines]   stacktrace->graph / log prune\n\
          zincos check [-i idx] -- <cmd...>                      OK or compact log+trace\n\
          zincos mem [add e f | clear | q] [-f file]             episodic error->fix memory\n\
-         zincos g <pat> [dir] | d [args] | impact [--topo]      grep / diff / change-impact\n\
+         zincos g <pat> [dir|file] | d [args] | impact [--topo] grep / diff / change-impact\n\
          zincos s [-i idx] | gain                               stats / token savings"
     );
 }
@@ -554,7 +579,7 @@ mod tests {
         assert!(loc_coarse.contains("src/auth.py") && !loc_coarse.contains("->"));
 
         let gp = tools::cmd_grep("verify_token", &tmp).unwrap();
-        assert!(gp.contains("src/auth.py") && gp.contains("4:def verify_token"));
+        assert!(gp.out.contains("src/auth.py") && gp.out.contains("4:def verify_token") && gp.hits >= 1);
 
         let g = scan::scan_dir(&tmp);
         let idx = tmp.join("idx");
@@ -672,6 +697,53 @@ mod tests {
         let out_plain = tools::cmd_loc("generic function returns sum", &idx2, 3, true, &tools::LocOpts::default()).unwrap();
         assert!(out_plain.lines().filter(|l| !l.is_empty() && !l.starts_with("zconf=")).count() <= 3);
         let _ = fs::remove_dir_all(&tmp2);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn grep_cli_ux_contract() {
+        let tmp = std::env::temp_dir().join("zincos_g_ux_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::create_dir_all(tmp.join("target")).unwrap();
+        fs::create_dir_all(tmp.join("gen")).unwrap();
+        let long = format!("fn alpha() {{ let x = \"{}\"; }}\n", "z".repeat(100));
+        fs::write(tmp.join("src/a.rs"), format!("{long}fn beta() {{}}\n")).unwrap();
+        fs::write(tmp.join("target/t.rs"), "fn alpha() {}\n").unwrap();
+        fs::write(tmp.join("gen/g.rs"), "fn alpha() {}\n").unwrap();
+        fs::write(tmp.join(".gitignore"), "/gen\n").unwrap();
+
+        // hit: footer present, snippet cut marked, target/ and .gitignore'd gen/ excluded
+        let r = tools::cmd_grep("alpha", &tmp).unwrap();
+        assert_eq!(r.hits, 1);
+        assert!(r.out.contains("src/a.rs") && !r.out.contains("target/") && !r.out.contains("gen/"));
+        assert!(r.out.contains('…') && r.out.contains("-- 1 hits in 1 / 1 files") && r.out.contains("cut at 72"));
+
+        // miss: rc=1 path (hits==0) with explicit footer; '|' flagged as literal
+        let r = tools::cmd_grep("alpha|beta", &tmp).unwrap();
+        assert_eq!(r.hits, 0);
+        assert!(r.out.contains("-- 0 hits / 1 files") && r.out.contains("'|' is literal"));
+
+        // single file as 2nd arg (extension-agnostic: explicit file is always read)
+        let r = tools::cmd_grep("beta", &tmp.join("src/a.rs")).unwrap();
+        assert_eq!(r.hits, 1);
+        assert!(r.out.starts_with("a.rs\n") && r.out.contains("-- 1 hits in 1 / 1 files"));
+
+        // missing path -> error (rc=2 in main)
+        assert!(tools::cmd_grep("x", Path::new("/nao/existe")).unwrap_err().contains("path not found"));
+
+        // per-file hit cap is signalled
+        let many: String = (0..9).map(|i| format!("needle {i}\n")).collect();
+        fs::write(tmp.join("src/m.rs"), many).unwrap();
+        let r = tools::cmd_grep("needle", &tmp).unwrap();
+        assert!(r.out.contains("+3h") && r.out.contains("capped at 6"));
+
+        // argv: unknown flag / extra args rejected, `--` allows dash-patterns
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(super::parse_grep_args(&v(&["foo", "-i", "idx"])).is_err());
+        assert!(super::parse_grep_args(&v(&["a", "b", "c"])).is_err());
+        assert!(super::parse_grep_args(&v(&[])).is_err());
+        assert_eq!(super::parse_grep_args(&v(&["--", "-x", "d"])).unwrap().0, "-x");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

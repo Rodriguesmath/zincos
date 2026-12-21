@@ -56,6 +56,11 @@ pub fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name)
 }
 
+/// Same matching the index walk uses: bare name or root-relative path from the simple .gitignore.
+pub fn is_gitignored(ignored: &[String], name: &str, rel: &str) -> bool {
+    ignored.iter().any(|ig| ig == name || ig == rel)
+}
+
 pub fn is_venv_dir(path: &Path) -> bool {
     path.join("pyvenv.cfg").is_file()
 }
@@ -126,7 +131,7 @@ fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &FxHashMap<String, u32>
     None
 }
 
-fn load_simple_gitignore(root: &Path) -> Vec<String> {
+pub fn load_simple_gitignore(root: &Path) -> Vec<String> {
     let Ok(raw) = fs::read_to_string(root.join(".gitignore")) else {
         return Vec::new();
     };
@@ -311,7 +316,7 @@ fn walk(
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if ignored.iter().any(|ig| ig == name || ig == &rel_s) {
+            if is_gitignored(ignored, name, &rel_s) {
                 continue;
             }
             if p.is_dir() {

@@ -1732,6 +1732,7 @@ fn line_matches_needles(low: &str, needles: &[String], word: bool) -> bool {
 }
 
 /// `zincos g <pat> [dir|file]` — compact grouped literal search (case-insensitive substring).
+#[cfg(test)]
 pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
     cmd_grep_opts(pattern, root, &GrepOpts::default())
 }

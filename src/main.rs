@@ -290,13 +290,25 @@ fn main() -> ExitCode {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
             let coarse = args[1..].iter().any(|a| a == "--coarse");
+            let json = args[1..].iter().any(|a| a == "--json");
             let loc_opts = tools::LocOpts {
                 conf: args[1..].iter().any(|a| a == "--conf"),
                 cascade: find_flag(&args[1..], "--cascade").and_then(|s| s.parse::<usize>().ok()),
             };
-            match tools::cmd_loc(&args[1], &idx, limit, coarse, &loc_opts) {
+            match tools::cmd_loc(&args[1], &idx, limit, coarse || json, &loc_opts) {
                 Ok(out) => {
-                    print!("{out}");
+                    if json {
+                        let items: Vec<String> = out
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty() && *l != "0hit" && !l.starts_with("zconf=") && !l.starts_with("-- "))
+                            .map(|l| format!("\"{}\"", json_esc(l)))
+                            .collect();
+                        let low = out.contains("-- low conf");
+                        println!("{{\"query\":\"{}\",\"results\":[{}],\"low_conf\":{low}}}", json_esc(&args[1]), items.join(","));
+                    } else {
+                        print!("{out}");
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
@@ -336,14 +348,26 @@ fn main() -> ExitCode {
             }
         }
         "f" | "find" => {
-            if args.len() < 2 {
-                eprintln!("ERR: usage: zincos f <pat> [dir]  (case-insensitive, supports a|b)");
+            let json = args[1..].iter().any(|a| a == "--json");
+            let pos: Vec<&String> = args[1..].iter().filter(|a| *a != "--json").collect();
+            if pos.is_empty() {
+                eprintln!("ERR: usage: zincos f [--json] <pat> [dir]  (case-insensitive, supports a|b)");
                 return ExitCode::from(2);
             }
-            let root = args.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-            match tools::cmd_find(&args[1], &root) {
+            let root = pos.get(1).map(|p| PathBuf::from(*p)).unwrap_or_else(|| PathBuf::from("."));
+            match tools::cmd_find(pos[0], &root) {
                 Ok(r) => {
-                    print!("{}", r.out);
+                    if json {
+                        let files: Vec<String> = r
+                            .out
+                            .lines()
+                            .filter(|l| !l.is_empty() && !l.starts_with("-- ") && !l.starts_with('+'))
+                            .map(|l| format!("\"{}\"", json_esc(l)))
+                            .collect();
+                        println!("{{\"hits\":{},\"files\":[{}]}}", r.hits, files.join(","));
+                    } else {
+                        print!("{}", r.out);
+                    }
                     if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
                 }
                 Err(e) => {
@@ -357,7 +381,7 @@ fn main() -> ExitCode {
                 || args.get(1).map(String::as_str) == Some("-h")
             {
                 println!(
-                    "usage: zincos g [-l|-c|-w] [--code] [-C n] [--glob pat] <pat> [dir|file]\n\
+                    "usage: zincos g [-l|-c|-w] [--code] [--json] [-C n] [--glob pat] <pat> [dir|file]\n\
                      \n\
                      Compact literal search (case-insensitive substring; supports a|b alternation).\n\
                      Flags:\n\
@@ -365,6 +389,7 @@ fn main() -> ExitCode {
                        -c          hit counts per file\n\
                        -w          whole-word match ([A-Za-z0-9_] boundaries)\n\
                        --code      exclude docs, *.md, tests, benchmarks, fixtures\n\
+                       --json      emit JSON object {{hits, output}}\n\
                        -C <n>      show n lines of context around each hit (max 5)\n\
                        --glob <p>  include glob (or !<p> to exclude), repeatable\n\
                        --          end flags\n\
@@ -373,14 +398,20 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // rc: 0 = hits, 1 = no hits, 2 = error (bad usage / flag / path).
-            match parse_grep_args(&args[1..]) {
+            let json = args[1..].iter().any(|a| a == "--json");
+            let filtered: Vec<String> = args[1..].iter().filter(|a| *a != "--json").cloned().collect();
+            match parse_grep_args(&filtered) {
                 Err(e) => {
                     eprintln!("ERR: {e}");
                     ExitCode::from(2)
                 }
                 Ok((pat, root, opts)) => match tools::cmd_grep_opts(&pat, &root, &opts) {
                     Ok(r) => {
-                        print!("{}", r.out);
+                        if json {
+                            println!("{{\"hits\":{},\"output\":\"{}\"}}", r.hits, json_esc(&r.out));
+                        } else {
+                            print!("{}", r.out);
+                        }
                         if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
                     }
                     Err(e) => {
@@ -468,12 +499,55 @@ fn main() -> ExitCode {
             match Graph::load(&idx) {
                 Ok(g) => {
                     let bytes = fs::metadata(&idx).map(|m| m.len()).unwrap_or(0);
-                    println!("N{} E{} F{} {}B", g.nodes.len(), g.edges.len(), g.files, bytes);
+                    let hist = PathBuf::from(format!("{}.hist", idx.display())).is_file();
+                    if args[1..].iter().any(|a| a == "--json") {
+                        println!(
+                            "{{\"nodes\":{},\"edges\":{},\"files\":{},\"bytes\":{bytes},\"hist\":{hist}}}",
+                            g.nodes.len(),
+                            g.edges.len(),
+                            g.files
+                        );
+                    } else {
+                        println!("N{} E{} F{} {}B", g.nodes.len(), g.edges.len(), g.files, bytes);
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
                     eprintln!("E:load:{e}");
                     ExitCode::FAILURE
+                }
+            }
+        }
+        "init" => {
+            let target = args.get(1).map(String::as_str).unwrap_or("");
+            let print_only = args[1..].iter().any(|a| a == "--print");
+            match cmd_init(target, print_only) {
+                Ok(msg) => {
+                    print!("{msg}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("ERR: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        "eval" => {
+            if args.len() < 2 {
+                eprintln!("ERR: usage: zincos eval <cases.jsonl> [-i idx]");
+                return ExitCode::from(2);
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            match cmd_eval(Path::new(&args[1]), &idx) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("ERR: {e}");
+                    ExitCode::from(2)
                 }
             }
         }
@@ -560,12 +634,140 @@ fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].as_str())
 }
 
+fn json_esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn cmd_init(target: &str, print_only: bool) -> Result<String, String> {
+    let file = match target {
+        "claude" => "CLAUDE.md",
+        "gemini" => "GEMINI.md",
+        _ => return Err("usage: zincos init claude|gemini [--print]".to_string()),
+    };
+    const SNIPPET: &str = "\n<!-- zincos -->\n\
+## Code Navigation (Zincos)\n\
+Prefer `zincos` to cut token usage:\n\
+- `zincos b .` builds the index under `.git/zincos/idx` (incremental + co-change history).\n\
+- `zincos loc \"<goal>\" -n 5` localizes files and ranked symbols.\n\
+- `zincos sig <file>` shows signatures without bodies (`impl Struct::` grouped in Rust).\n\
+- `zincos f <pat>` finds files by path; `zincos g [-l|-c|-w] [--code] <pat>` searches literals (`a|b`).\n\
+- If `loc` prints `-- low conf`, fall back to `zincos g`.\n\
+<!-- /zincos -->\n";
+    if print_only {
+        return Ok(SNIPPET.trim_start().to_string());
+    }
+    let path = Path::new(file);
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    if existing.contains("<!-- zincos -->") {
+        return Ok(format!("{file}: already initialized\n"));
+    }
+    let updated = format!("{existing}{SNIPPET}");
+    fs::write(path, updated).map_err(|e| format!("write {file}: {e}"))?;
+    Ok(format!("{file}: updated\n"))
+}
+
+/// Minimal JSON string extractor for `zincos eval` JSONL lines (`{"q":"...","gold":["..."]}`).
+fn extract_json_str(line: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let pos = line.find(&needle)?;
+    let rest = line[pos + needle.len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(n) = chars.next() {
+                out.push(match n {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                });
+            }
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
+fn extract_json_arr(line: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let Some(pos) = line.find(&needle) else { return Vec::new() };
+    let Some(rest) = line[pos + needle.len()..].trim_start().strip_prefix(':').map(str::trim_start) else { return Vec::new() };
+    let Some(inner) = rest.strip_prefix('[').and_then(|s| s.split(']').next()) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut cur = inner;
+    while let Some(s) = cur.find('"') {
+        let after = &cur[s + 1..];
+        let Some(e) = after.find('"') else { break };
+        out.push(after[..e].to_string());
+        cur = &after[e + 1..];
+    }
+    out
+}
+
+fn cmd_eval(cases_path: &Path, idx_path: &Path) -> Result<String, String> {
+    let raw = fs::read_to_string(cases_path).map_err(|e| format!("read {}: {e}", cases_path.display()))?;
+    let opts = tools::LocOpts { conf: false, cascade: None };
+    let (mut n, mut a1, mut a5, mut a10) = (0usize, 0usize, 0usize, 0usize);
+    let (mut mrr, mut tot_ms) = (0.0f64, 0.0f64);
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let Some(q) = extract_json_str(t, "q") else { continue };
+        let gold = extract_json_arr(t, "gold");
+        if gold.is_empty() {
+            continue;
+        }
+        let t0 = Instant::now();
+        let out = tools::cmd_loc(&q, idx_path, 10, true, &opts)?;
+        tot_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        let preds: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "0hit").collect();
+        n += 1;
+        if let Some(pos) = preds.iter().position(|p| gold.iter().any(|g| g == p)) {
+            let rank = pos + 1;
+            if rank <= 1 { a1 += 1; }
+            if rank <= 5 { a5 += 1; }
+            if rank <= 10 { a10 += 1; }
+            mrr += 1.0 / rank as f64;
+        }
+    }
+    if n == 0 {
+        return Err("no valid cases found".to_string());
+    }
+    let nf = n as f64;
+    Ok(format!(
+        "EVAL n={n} Any@1={:.1}% Any@5={:.1}% Any@10={:.1}% MRR={:.4} avg_q={:.2}ms\n",
+        100.0 * a1 as f64 / nf,
+        100.0 * a5 as f64 / nf,
+        100.0 * a10 as f64 / nf,
+        mrr / nf,
+        tot_ms / nf
+    ))
+}
+
 fn print_help() {
     println!(
         "zincos b [dir] [-o idx]                                build (incremental mtime)\n\
          zincos ctx \"<task>\" [-i idx] [-b tokens]               U-shape context + DEPS pack\n\
          zincos sim <sym|term> [-i idx] [-n limit]              RepoFuse analogy finder\n\
-         zincos loc \"<goal>\" [-i idx] [-n limit]                file->sym->line localization\n\
+         zincos loc \"<goal>\" [-i idx] [-n limit] [--json]       file->ranked sym->line localization\n\
          zincos q \"<dsl>\" [-i idx]                              graph DSL (a~b~c, *elbow)\n\
          zincos m <file|dir> [limit] [-b tokens]                skeleton / knapsack repo map\n\
          zincos sig <file> | anchor <file:line|sym>             signatures / unique edit anchor\n\
@@ -573,9 +775,11 @@ fn print_help() {
          zincos trace [file] [-i idx] | log [file] [-n lines]   stacktrace->graph / log prune\n\
          zincos check [-i idx] -- <cmd...>                      OK or compact log+trace\n\
          zincos mem [add e f | clear | q] [-f file]             episodic error->fix memory\n\
-         zincos f <pat> [dir]                                   find files by path (a|b)\n\
+         zincos f [--json] <pat> [dir]                          find files by path (a|b)\n\
          zincos g <pat> [dir|file] | d [args] | impact [--topo] grep / diff / change-impact\n\
-         zincos s [-i idx] | gain                               stats / token savings"
+         zincos init claude|gemini [--print]                    agent instruction snippet\n\
+         zincos eval <cases.jsonl> [-i idx]                     local localization benchmark\n\
+         zincos s [-i idx] [--json] | gain                      stats / token savings"
     );
 }
 
@@ -862,5 +1066,16 @@ mod tests {
         fs::create_dir_all(tmp.join(".git")).unwrap();
         assert_eq!(super::default_build_idx(&tmp), tmp.join(".git/zincos/idx"));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn json_and_eval_helpers_work() {
+        assert_eq!(super::json_esc("a\"b\\c\n"), "a\\\"b\\\\c\\n");
+        let line = r#"{"q":"find \"auth\"","gold":["src/a.rs","src/b.rs"]}"#;
+        assert_eq!(super::extract_json_str(line, "q").as_deref(), Some("find \"auth\""));
+        assert_eq!(super::extract_json_arr(line, "gold"), vec!["src/a.rs", "src/b.rs"]);
+        let snip = super::cmd_init("claude", true).unwrap();
+        assert!(snip.contains("<!-- zincos -->") && snip.contains("zincos loc"));
+        assert!(super::cmd_init("unknown", true).is_err());
     }
 }

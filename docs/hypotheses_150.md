@@ -123,7 +123,7 @@
 | H083 | Co-Change Decay by Commit Size `[x]` | Ponderar cada par `(a, b)` de um commit por `1 / sqrt(commit_files)`. | Commits de refatoração em massa não criam acoplamentos falsos. |
 | H084 | Co-Change Cache in `.git/zincos/` `[x]` | Persistir `idx.hist` ao lado de `idx` e invalidar apenas quando `HEAD` mudar. | Custo de query permanece `~2 ms` (zero `git` em tempo de `loc`). |
 | H085 | New-File Exclusion in History `[ ]` | Não penalizar arquivos recém-criados (zero histórico) — usar `prior = 0` neutro em vez de negativo. | Evita regredir features novas que tocam arquivos recentes. |
-| H086 | Diff-Aware `zincos impact` `[ ]` | Combinar `Call`/`Import` estático com co-change histórico no comando `zincos impact`. | Mostra arquivos que "costumam quebrar juntos" mesmo sem chamada direta. |
+| H086 | Diff-Aware `zincos impact` `[x]` | Combinar `Call`/`Import` estático com co-change histórico no comando `zincos impact`. | Emite `CO:<files>` com pares que costumam mudar juntos sem chamada direta. |
 
 ---
 

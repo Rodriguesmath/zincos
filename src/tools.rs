@@ -1608,7 +1608,7 @@ pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<St
 
     let mut out = format!("CHG:{} MATCH:{matched}\n", changed.len());
     if !callers.is_empty() {
-        let mut list: Vec<String> = callers.into_iter().collect();
+        let mut list: Vec<String> = callers.iter().cloned().collect();
         if topo {
             list.sort_by_key(|p| (*depth_map.get(p).unwrap_or(&99), p.clone()));
         }
@@ -1635,6 +1635,18 @@ pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<St
     if !untested.is_empty() {
         let list: Vec<&str> = untested.iter().take(12).map(String::as_str).collect();
         out.push_str(&format!("UNTESTED:{}\n", list.join(" ")));
+    }
+    // H086: append historical co-change peers from `idx.hist` not already in `changed`/`callers`.
+    let hist_path = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
+    if hist_path.is_file() {
+        let seed_refs: Vec<&str> = changed.iter().map(String::as_str).collect();
+        let mut co_peers = crate::intel::query_hist_boost(&hist_path, "", &seed_refs);
+        co_peers.retain(|(p, _)| !changed_set.contains(p.as_str()) && !callers.contains(p));
+        co_peers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+        if !co_peers.is_empty() {
+            let list: Vec<&str> = co_peers.iter().take(10).map(|(p, _)| p.as_str()).collect();
+            out.push_str(&format!("CO:{}\n", list.join(" ")));
+        }
     }
     if out.lines().count() == 1 {
         out.push_str("IMP:0\n");

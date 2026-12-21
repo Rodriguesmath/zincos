@@ -1819,7 +1819,108 @@ fn grep_one_file(
     all_ascii: bool,
     opts: &GrepOpts,
 ) -> FileGrepRes {
-    let content = match fs::read_to_string(full) {
+    const MAX_GREP_FILE_BYTES: u64 = 1_048_576; // 1 MB (matches scan.rs; skips giant generated JSON/logs)
+    if !single {
+        if let Ok(meta) = fs::metadata(full) {
+            if meta.len() > MAX_GREP_FILE_BYTES {
+                return FileGrepRes {
+                    file_hits: 0,
+                    raw_est: 0,
+                    rendered: None,
+                    snip_trunc: 0,
+                    hit_trunc: false,
+                    unreadable: false,
+                    single_err: None,
+                };
+            }
+        }
+    }
+    let raw = match fs::read(full) {
+        Ok(b) => b,
+        Err(e) if single => {
+            return FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: false,
+                single_err: Some(format!("cannot read {}: {e}", full.display())),
+            };
+        }
+        Err(_) => {
+            return FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: true,
+                single_err: None,
+            };
+        }
+    };
+    // Single-pass byte scan when ASCII and no context lines requested (zero UTF-8 validation of non-matching lines).
+    if all_ascii && opts.context == 0 {
+        let mut file_hits = 0usize;
+        let mut raw_est = 0usize;
+        let mut snip_trunc = 0usize;
+        let mut buf = String::new();
+        for (idx, line_b) in raw.split(|&b| b == b'\n').enumerate() {
+            let lb = if line_b.last() == Some(&b'\r') { &line_b[..line_b.len() - 1] } else { line_b };
+            if bytes_match_needles(lb, needle_bytes, opts.word) {
+                file_hits += 1;
+                raw_est += rel.len() + lb.len() + 6;
+                if !opts.files_only && !opts.count_only && file_hits <= MAX_GREP_HITS_PER_FILE {
+                    if buf.is_empty() {
+                        buf.push_str(rel);
+                        buf.push('\n');
+                    }
+                    let ls = String::from_utf8_lossy(lb);
+                    let t = ls.trim();
+                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+                    if t.chars().count() > GREP_SNIPPET_CHARS {
+                        snip.push('…');
+                        snip_trunc += 1;
+                    }
+                    buf.push_str(&format!("  {}:{snip}\n", idx + 1));
+                }
+            }
+        }
+        if file_hits == 0 {
+            return FileGrepRes {
+                file_hits: 0,
+                raw_est: 0,
+                rendered: None,
+                snip_trunc: 0,
+                hit_trunc: false,
+                unreadable: false,
+                single_err: None,
+            };
+        }
+        let mut hit_trunc = false;
+        let rendered = if opts.files_only {
+            format!("{rel}\n")
+        } else if opts.count_only {
+            format!("{rel}: {file_hits}\n")
+        } else {
+            if file_hits > MAX_GREP_HITS_PER_FILE {
+                buf.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+                hit_trunc = true;
+            }
+            buf
+        };
+        return FileGrepRes {
+            file_hits,
+            raw_est,
+            rendered: Some(rendered),
+            snip_trunc,
+            hit_trunc,
+            unreadable: false,
+            single_err: None,
+        };
+    }
+    let content = match String::from_utf8(raw) {
         Ok(c) => c,
         Err(e) if single => {
             return FileGrepRes {
@@ -1991,11 +2092,11 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
     }
 
     let scanned = files.len();
-    let results: Vec<FileGrepRes> = if scanned >= 64 {
+    let results: Vec<FileGrepRes> = if scanned >= 48 {
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1)
-            .clamp(1, 4);
+            .clamp(1, 8);
         let chunk_sz = (scanned + workers - 1) / workers;
         let mut chunks: Vec<Vec<FileGrepRes>> = Vec::with_capacity(workers);
         std::thread::scope(|s| {

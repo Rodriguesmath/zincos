@@ -1420,6 +1420,45 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                         }
                     }
                 }
+                // H168 (BoatSE): Entity-only probe — code identifiers/flags/backticks separated from prose (+0.05).
+                if let Some(buf) = inv_data.as_deref() {
+                    let mut ent: Vec<&str> = Vec::new();
+                    for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
+                        let tok = raw.trim_matches(|c: char| c == '.' || c == '#');
+                        if tok.len() < 4 || tok.len() > 64 { continue; }
+                        let has_upper_mid = tok.bytes().skip(1).any(|b| b.is_ascii_uppercase());
+                        if tok.contains('_') || tok.starts_with("--") || has_upper_mid || tok.contains('.') {
+                            if !ent.contains(&tok) {
+                                ent.push(tok);
+                                if ent.len() >= 24 { break; }
+                            }
+                        }
+                    }
+                    if ent.len() >= 2 {
+                        let ent_q = ent.join(" ");
+                        for (ep, _) in crate::intel::query_inv_bm25_bytes(buf, &ent_q, 5) {
+                            if !Graph::is_noise_path(&ep) {
+                                if let Some(sc) = fused.get_mut(ep.as_str()) {
+                                    *sc += 0.05;
+                                }
+                            }
+                        }
+                    }
+                    // H167 (IQLoc): Top-10 highest-IDF query reduction probe for long issues (+0.04).
+                    if goal.split_whitespace().count() >= 40 {
+                        let top_idf = crate::intel::query_top_idf_terms(buf, goal, 10);
+                        if top_idf.len() >= 3 {
+                            let idf_q = top_idf.join(" ");
+                            for (ip, _) in crate::intel::query_inv_bm25_bytes(buf, &idf_q, 5) {
+                                if !Graph::is_noise_path(&ip) {
+                                    if let Some(sc) = fused.get_mut(ip.as_str()) {
+                                        *sc += 0.04;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
             v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));

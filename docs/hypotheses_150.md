@@ -2,7 +2,11 @@
 
 > **Objetivo:** Mapear ≥150 hipóteses testáveis derivadas de artigos de code localization, IR-based bug localization (IRBL), grafos de repositório, histórico git e compressão de contexto (sem exigir LLM ou embeddings densos no *hot path*, preservando o DNA Rust zero-dep, ~1.1 MB, ~2–4 ms).
 >
-> **Status:** `[ ]` pendente · `[x]` já presente / validado no Zincos (`feat/cli-ux`, `57753bf`).
+> **Status (atualizado em `a150201`):** `[x]` validado/presente (**74**) · `[✗]` rejeitado em A/B (**7**) · `[ ]` pendente (**81** + **12 novas H161–H172** = **93**).
+>
+> **Baseline atual (`gate300` n=300):** Any@1 **61.00%** · Any@5 **87.00%** · Any@10 **92.67%** · `uncited` Any@10 **84.30%** · MRR@10 **0.7177** · `avg_q` **5.12ms** (`DeepSWE-113` cache `ZINV2`: Any@1 **64.6%** · Any@5 **90.3%** · Any@10 **93.8%**).
+>
+> **Rejeitadas em A/B recente (não re-testar sem mudança estrutural):** `H006` BM25+ `delta=0.5` e `H024` `log-TF` (gate300 Any@1 `-3.33pp`), `exact-def boost +0.06` (`uncited` Any@5 `-2.48pp`), `god-hub damping in_deg>25` (DeepSWE Any@1 `-1.8pp`).
 
 ---
 
@@ -236,11 +240,30 @@
 
 ---
 
-## Priorização Sugerida (Top 6 para Próximo Ciclo)
+## 11. SOTA Determinístico 2025–2026 (H161–H172 — Zero-LLM)
 
-1. **H087 + H088** — Ranqueamento local de símbolos intra-arquivo no `loc`/`ctx` (maior impacto visual/prático imediato).
-2. **H090** — Agrupamento `impl Struct` no `zincos sig` em Rust.
-3. **H038 + H039** — Extratores de traceback Go e Rust.
-4. **H108** — Sinal de confiança baseado em cobertura de termos de alto IDF (`-- low conf` real).
-5. **H073 + H076** — Co-change + índice leve de mensagens de commit (maior aposta sem-LLM para o tier `não citado`).
-6. **H020 + H021** — RM3/PRF *guarded* (só quando confiança inicial baixa).
+| ID | Fonte / Artigo | Hipótese | O que soluciona |
+|---|---|---|---|
+| H161 | Adaptive $q$-log IDF (Code Retrieval, 2025–2026) `[x]` | Substituir `ln` RSJ-IDF por deformação $q$-log (`(x^(1-q)-1)/(1-q)`, testar `q∈[0.75, 0.90]`) no `ZINV3`. | `q=0.85` em `intel.rs::query_inv_bm25f_zinv3` (gate300 `61.33% @1`, MRR `0.7204`, DeepSWE `65.5% @1`). |
+| H162 | LARGER (arXiv May 2026) `[ ]` | Expansão estrutural CSR **filtrada por confiança da âncora lexical** (*active-set gating*: só expande top-1..3 quando `top_score` alto). | Evita contaminação de vizinhos quando a âncora inicial é fraca/ruidosa. |
+| H163 | LARGER (arXiv May 2026) `[ ]` | Integrar peso de **link de teste ↔ produção** (`test_foo.py`/`foo_test.go` aponta para `foo.py`/`foo.go`) durante a expansão de grafo. | Usa o acoplamento natural de testes como sinal estrutural sem exibir testes na saída. |
+| H164 | CoSIL (ASE/arXiv Oct 2025) `[ ]` | Busca em 2 fases determinística: poda de módulos irrelevantes no grafo de arquivos antes da propagação PPR no grafo de funções. | Reduz ruído de módulos vizinhos em monorepos grandes (Django, SymPy, OPA). |
+| H165 | Repo Memory (ICLR 2026, Wang et al.) `[ ]` | **Memória Semântica de Commits**: associar a cada arquivo o top-15 de tokens não-stop de suas mensagens de commit históricas em `idx.hist`. | Ponte determinística para `vocab_gap_uncited` (ex.: *"positional only"*, *"natural keys"*). |
+| H166 | Repo Memory (ICLR 2026) `[ ]` | **Decaimento temporal + bug-fix churn** no `idx.hist`: commits recentes e com prefixo `fix`/`bug`/`regression` pesam mais que refactors antigos. | Prioriza arquivos historicamente quentes em bugs reais sem precisar de LLM. |
+| H167 | IQLoc (arXiv Oct 2025 / Mar 2026) `[x]` | **Query Reduction por IDF**: adicionar probe extra contendo apenas os **top-8..12 termos de maior IDF** do issue inteiro. | `query_top_idf_terms` + consenso `+0.04` em `tools.rs::cmd_loc` (issues ≥40 palavras). |
+| H168 | BoatSE / Reformulate-Retrieve-Localize (arXiv Dec 2025) `[x]` | Probe limpo contendo **apenas entidades de código** (backticks, `CamelCase`, `snake_case`, flags `--foo`, erros) separado da prosa. | Probe de entidades `+0.05` em `tools.rs::cmd_loc` (`cited Any@1 74.30%`, DeepSWE `65.5% @1`). |
+| H169 | LLmiRQ (Shao & Yu, arXiv:2412.03754) `[ ]` | Fusão explícita em **3 canais independentes**: (1) entidades de código, (2) stack trace, (3) prosa BM25F — em vez de misturar pesos no mesmo mapa. | Evita que prosa longa afogue 1 erro/entidade exata citada no meio do texto. |
+| H170 | BM25L / DPH Calibration (Code IR, 2025) `[ ]` | Comparar `BM25F` atual vs `BM25L` (deslocamento em `c`) especificamente em arquivos curtos/repetitivos Go/TS. | Melhora `Rec@10` em repos Go com muitos arquivos pequenos (DeepSWE Go). |
+| H171 | Luxical-style Sparse n-grams (2026) `[ ]` | Usar **character 4-gram Jaccard leve** apenas entre os termos `DF=0` da query e os **basenames** dos arquivos (em memória, `<0.3ms`). | Recupera typos e abreviações não listadas em `abbrev_expand` (ex.: `wierdly`, `dumper`, `ser`). |
+| H172 | `ZINV3` Single-Pass Tokenize + Cache `[ ]` | Unificar `weighted_query_tokens` entre `full_goal`, `head_probe` e `title_probe` + pré-checar `b"ZINV3\0"` com SIMD/lookup único. | Reduz `avg_q` de `5.12ms` de volta para `<4.0ms` sem alterar nenhum bit do ranking. |
+
+---
+
+## Priorização Sugerida (Próximo Ciclo — 100% Determinístico)
+
+1. **H161** — Adaptive $q$-log IDF (1 linha, zero custo, alto potencial de contraste em `Any@1`).
+2. **H167 + H168** — Query Reduction por IDF (top-10 termos) + probe só de entidades de código (IQLoc / BoatSE).
+3. **H165 + H166** — Memória semântica de commits + peso `fix`/`bug` no `idx.hist` (Repo Memory, ICLR 2026 — maior aposta determinística para `vocab_gap_uncited`).
+4. **H162** — Active-set confidence gating na expansão CSR (LARGER, 2026).
+5. **H172** — Unificar tokenização entre probes para baixar `avg_q` de `5.12ms → <4.0ms`.
+6. **Validação Final**: `Full 2294` + re-clone `DeepSWE-113` (`ZINV3` real em Go/Rust/TS).

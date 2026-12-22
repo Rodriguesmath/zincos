@@ -1271,7 +1271,10 @@ fn query_inv_bm25f_zinv3(data: &[u8], q_counts: &crate::graph::FxHashMap<String,
         if n_files >= 50 && (df / n_f.max(1.0)) > 0.45 {
             continue;
         }
-        let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln().min(6.5);
+        // H161: Adaptive q-log IDF deformation (q=0.85) sharpens rare identifier tail vs framework noise.
+        let x = (n_f - df + 0.5) / (df + 0.5) + 1.0;
+        const Q_IDF: f32 = 0.85;
+        let idf = ((x.powf(1.0 - Q_IDF) - 1.0) / (1.0 - Q_IDF)).min(10.0);
         let start = postings_base + p_rel as usize;
         let end = (start + p_len as usize).min(data.len());
         let mut pos = start;
@@ -1414,6 +1417,52 @@ fn abbrev_expand(t: &str) -> Option<&'static str> {
     })
 }
 
+/// H167 (IQLoc): return top-`k` highest-IDF terms present in the inverted index (DF > 0, df_ratio <= 0.45).
+pub fn query_top_idf_terms(data: &[u8], query: &str, k: usize) -> Vec<String> {
+    let is_v3 = data.len() >= 38 && data.starts_with(b"ZINV3\0");
+    let is_v2 = !is_v3 && data.len() >= 30 && data.starts_with(b"ZINV2\0");
+    if !is_v3 && !is_v2 {
+        return Vec::new();
+    }
+    let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+    let (n_files, n_terms, tdir_off, terms_off) = if is_v3 {
+        (u32_at(6) as usize, u32_at(22) as usize, u32_at(30) as usize, u32_at(34) as usize)
+    } else {
+        (u32_at(6) as usize, u32_at(14) as usize, u32_at(22) as usize, u32_at(26) as usize)
+    };
+    if n_files == 0 || n_terms == 0 {
+        return Vec::new();
+    }
+    let q_map = weighted_query_tokens(query);
+    let mut scored: Vec<(String, u32)> = Vec::new();
+    let max_df = if n_files >= 50 { (n_files as f32 * 0.45) as u32 } else { u32::MAX };
+    for qt in q_map.keys() {
+        let qtb = qt.as_bytes();
+        let mut lo = 0usize;
+        let mut hi = n_terms;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let toff = terms_off + u32_at(tdir_off + mid * 4) as usize;
+            let tlen = data[toff] as usize;
+            let tb = &data[toff + 1..toff + 1 + tlen];
+            match tb.cmp(qtb) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let df = u32_at(toff + 1 + tlen);
+                    if df > 0 && df <= max_df {
+                        scored.push((qt.clone(), df));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    scored.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    scored.truncate(k);
+    scored.into_iter().map(|(t, _)| t).collect()
+}
+
 /// Zero-IO variant of `query_inv_bm25` reusing an already-loaded `ZINV2`/`ZINV3` buffer.
 pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(String, f32)> {
     use crate::graph::read_varint;
@@ -1526,7 +1575,10 @@ pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(Stri
             continue;
         }
         // H018: cap extreme IDF from rare noise tokens (hashes/version strings)
-        let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln().min(6.5);
+        // H161: Adaptive q-log IDF deformation (q=0.85) sharpens rare identifier tail vs framework noise.
+        let x = (n_f - df + 0.5) / (df + 0.5) + 1.0;
+        const Q_IDF: f32 = 0.85;
+        let idf = ((x.powf(1.0 - Q_IDF) - 1.0) / (1.0 - Q_IDF)).min(10.0);
         let start = postings_base + p_rel as usize;
         let end = (start + p_len as usize).min(data.len());
         let mut pos = start;

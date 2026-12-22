@@ -448,9 +448,10 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
     }
     let mut defs = Vec::new();
     let mut skip_next_rs_fn = false;
+    let mut in_go_type_block = false;
     for (idx, line) in content.lines().enumerate() {
+        let lt = line.trim();
         if lang == Lang::Rs {
-            let lt = line.trim();
             if lt.starts_with("#[cfg(test)]") {
                 break;
             }
@@ -460,6 +461,28 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
             }
         }
         let line_no = (idx + 1) as u32;
+        if lang == Lang::Go {
+            if in_go_type_block {
+                if lt == ")" || lt.starts_with(')') {
+                    in_go_type_block = false;
+                } else if !lt.is_empty() && !lt.starts_with("//") && !line.starts_with("\t\t") && !line.starts_with("        ") {
+                    if let Some(n) = take_ident(lt) {
+                        let k = if lt.contains("struct") || lt.contains("interface") {
+                            Kind::Class
+                        } else {
+                            Kind::Type
+                        };
+                        let exp = n.chars().next().map_or(false, |c| c.is_ascii_uppercase());
+                        defs.push((line_no, k, n, exp));
+                    }
+                }
+                continue;
+            }
+            if lt.starts_with("type (") || lt == "type(" {
+                in_go_type_block = true;
+                continue;
+            }
+        }
         if let Some((kind, name, is_export)) = extract_def(line, lang) {
             if skip_next_rs_fn && kind == Kind::Fn {
                 skip_next_rs_fn = false;
@@ -600,6 +623,8 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
                 }
                 None => (false, t),
             };
+            let s = s.strip_prefix("declare ").unwrap_or(s);
+            let s = s.strip_prefix("abstract ").unwrap_or(s);
             let s = s.strip_prefix("async ").unwrap_or(s);
             if let Some(r) = s.strip_prefix("function ") {
                 return take_ident(r).map(|n| (Kind::Fn, n, is_exp));
@@ -608,6 +633,9 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
                 return take_ident(r).map(|n| (Kind::Class, n, is_exp));
             }
             if let Some(r) = s.strip_prefix("interface ") {
+                return take_ident(r).map(|n| (Kind::Type, n, is_exp));
+            }
+            if let Some(r) = s.strip_prefix("enum ") {
                 return take_ident(r).map(|n| (Kind::Type, n, is_exp));
             }
             if let Some(r) = s.strip_prefix("type ") {
@@ -633,6 +661,8 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             } else {
                 (false, t)
             };
+            let s = s.strip_prefix("unsafe ").unwrap_or(s);
+            let s = s.strip_prefix("const ").unwrap_or(s);
             let s = s.strip_prefix("async ").unwrap_or(s);
             if let Some(r) = s.strip_prefix("fn ") {
                 return take_ident(r).map(|n| (Kind::Fn, n, is_pub));
@@ -649,6 +679,9 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             if let Some(r) = s.strip_prefix("type ") {
                 return take_ident(r).map(|n| (Kind::Type, n, is_pub));
             }
+            if let Some(r) = t.strip_prefix("macro_rules! ") {
+                return take_ident(r).map(|n| (Kind::Fn, n, true));
+            }
             None
         }
         Lang::Go => {
@@ -664,13 +697,17 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
                 });
             }
             if let Some(r) = t.strip_prefix("type ") {
+                if r.starts_with('(') {
+                    return None;
+                }
                 return take_ident(r).map(|n| {
                     let k = if r.contains("struct") || r.contains("interface") {
                         Kind::Class
                     } else {
                         Kind::Type
                     };
-                    (k, n, false)
+                    let exp = n.chars().next().map_or(false, |c| c.is_ascii_uppercase());
+                    (k, n, exp)
                 });
             }
             None
@@ -967,7 +1004,10 @@ mod tests {
         // Go methods & types
         assert_eq!(extract_def("func (s *Server) Handle(w ResponseWriter) {", Lang::Go), Some((Kind::Fn, "Handle".into(), true)));
         assert_eq!(extract_def("func helper() {}", Lang::Go), Some((Kind::Fn, "helper".into(), false)));
-        assert_eq!(extract_def("type Config struct {", Lang::Go), Some((Kind::Class, "Config".into(), false)));
+        assert_eq!(extract_def("type Config struct {", Lang::Go), Some((Kind::Class, "Config".into(), true)));
+        assert_eq!(extract_def("type internalCfg struct {", Lang::Go), Some((Kind::Class, "internalCfg".into(), false)));
+        assert_eq!(extract_def("pub unsafe fn raw_ptr() {", Lang::Rs), Some((Kind::Fn, "raw_ptr".into(), true)));
+        assert_eq!(extract_def("export abstract class BaseSvc {", Lang::Js), Some((Kind::Class, "BaseSvc".into(), true)));
         // Go imports (single & block line)
         assert_eq!(extract_imports(r#"import "github.com/org/repo/pkg/router""#, Lang::Go), vec!["router"]);
         assert_eq!(extract_imports(r#"    mux "github.com/org/repo/http/mux""#, Lang::Go), vec!["mux"]);

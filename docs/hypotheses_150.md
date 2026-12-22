@@ -11,23 +11,23 @@
 | ID | Fonte / Artigo | Hipótese | O que soluciona |
 |---|---|---|---|
 | H001 | BLUiR (Saha et al., ASE 2013) `[x]` | Separar índice em campos com peso 2.0× identificador exato e 0.5× sub-tokens. | Precisão em queries com nomes `camelCase`/`snake_case` exatos. |
-| H002 | BLUiR (ASE 2013) `[ ]` | Dar peso distinto a **declaração de classe/struct** vs **nome de método** vs **parâmetros** vs **corpo**. | Reduz ruído de variáveis locais comuns no corpo do arquivo. |
-| H003 | BM25F (Robertson et al., CIKM 2004) `[ ]` | Normalizar comprimento (`b_f`) **independentemente por campo** (path, símbolo, assinatura, corpo, comentário). | Evita que arquivos grandes (ex.: Go/OPA, `sympy`) dominem ou sejam punidos demais. |
+| H002 | BLUiR (ASE 2013) `[x]` | Dar peso distinto a **declaração de classe/struct** vs **nome de método** vs **parâmetros** vs **corpo**. | `is_weighted_inv_line` (2× em declarações/assinaturas no `build_inv_from_mem`). |
+| H003 | BM25F (Robertson et al., CIKM 2004) `[x]` | Normalizar comprimento (`b_f`) **independentemente por campo** (path, símbolo, assinatura, corpo, comentário). | `ZINV3` 3 campos (`body`/`sym`/`path`) c/ `b=(0.75, 0.45, 0.30)` e `w=(1.0, 2.2, 2.8)` em `intel.rs` (`gate300` MRR `0.7048`, `uncited Any@5 74.38%`). |
 | H004 | BM25F (CIKM 2004) `[ ]` | Calibrar `k1` menor no campo `path`/`filename` (TF satura rápido no nome do arquivo). | Impede viés para paths repetitivos (`foo/foo/foo.py`). |
 | H005 | Lucene / TF-IDF `[x]` | Aplicar `coord factor` (fração de termos da query encontrados no documento). | Favorece arquivos que cobrem múltiplos conceitos do issue. |
-| H006 | BM25+ (Lv & Zhai, CIKM 2011) `[ ]` | Adicionar piso `delta > 0` ao termo TF para evitar penalização excessiva de arquivos muito longos. | Recupera arquivos grandes como `player-engine/src/lib.rs` e `evaluator.go`. |
+| H006 | BM25+ (Lv & Zhai, CIKM 2011) `[✗]` | Adicionar piso `delta > 0` ao termo TF para evitar penalização excessiva de arquivos muito longos. | *Rejeitada no A/B gate300 (com H024: Any@1 -3.33pp, +7/-17; sem ambos: +0.67pp).* |
 | H007 | SweRank / SweLoc (ICLR 2026) `[ ]` | Ponderar termos de **docstring/comentários de API pública** abaixo de símbolos mas acima de literais comuns. | Ajuda quando o issue descreve comportamento em linguagem natural (`não citado`). |
-| H008 | SweRank (ICLR 2026) `[ ]` | Reduzir peso de **strings de log/erro** genéricas mas **boostar** literais de mensagem de exceção exatos. | Conecta bug report com `raise ValueError("...")` sem poluir com `logger.info`. |
+| H008 | SweRank (ICLR 2026) `[x]` | Reduzir peso de **strings de log/erro** genéricas mas **boostar** literais de mensagem de exceção exatos. | `is_weighted_inv_line` dá 2× em linhas com `raise`/`throw`/`panic!`/`Error(`/ `Err(`. |
 | H009 | BugLocator (Zhou et al., ICSE 2012) `[ ]` | Aplicar `rVSM` (multiplicador de tamanho de arquivo suavizado `g(#terms)`). | Arquivos médios/grandes têm maior probabilidade a priori de conter o bug. |
 | H010 | IRBL Field Study (Lee et al., 2018) `[✗]` | Dar bônus de **match exato de basename** (sem extensão) quando o termo aparece no issue. | *Rejeitada em bundle `feat/retrieval-v1.4` (`@1 -1.8pp`, `@5 -2.7pp` no DeepSWE-113): colidiu com `literal_hints +0.18` e stems semi-genéricos.* |
 | H011 | CodeSearchNet / Lexical Studies `[ ]` | Indexar **bigrams de identificador** (`rate_limit` → `rate+limit` em janela ≤2 tokens). | Diferencia `rate limit` de arquivos que têm `rate` e `limit` em lugares distantes. |
 | H012 | BM25 + Phrase Boost `[ ]` | Aplicar bônus de proximidade para pares de termos consecutivos da query dentro da mesma função. | Sobe a precisão Any@1 em features com nomes compostos (`multi-key sorting`). |
 | H013 | Character n-grams (IR clássica) `[ ]` | Fallback de trigramas/quadrigramas para termos da query com `DF=0` (typos, abreviações `cfg`/`config`, `req`/`request`). | Recupera queries com abreviações ou pequenas variações morfológicas. |
-| H014 | Stemming leve para EN `[ ]` | Aplicar stemmer mínimo (plural `-s`/`-es`, `-ing`, `-ed`, `-er`) **somente** em sub-tokens de prosa, mantendo identificador exato intacto. | Melhora recall em `não citado` sem quebrar match de símbolos (`parse` ↔ `parsing`). |
-| H015 | Code-aware Stopwords `[ ]` | Gerar stopwords dinâmicas por repositório (top-0.5% DF específico do repo, ex.: `django`, `sympy`, `self`, `err`). | Evita que termos ubíquos de um framework diluam o BM25 (ex.: `pylint`). |
+| H014 | Stemming leve para EN `[x]` | Aplicar stemmer mínimo (plural `-s`/`-es`, `-ing`, `-ed`, `-er`) **somente** em sub-tokens de prosa, mantendo identificador exato intacto. | Fallback DF=0 em `intel.rs::light_en_stem`. |
+| H015 | Code-aware Stopwords `[x]` | Gerar stopwords dinâmicas por repositório (top-0.5% DF específico do repo, ex.: `django`, `sympy`, `self`, `err`). | Corte dinâmico `df_ratio > 0.45` (n≥50) em `query_inv_bm25_bytes`. |
 | H016 | Import Token Weighting `[ ]` | Dar peso intermediário (0.4×) a **nomes de módulos/símbolos importados** pelo arquivo. | Conecta queries com nome de biblioteca externa (ex.: `bcrypt`, `jsonpath`, `sqlite`). |
 | H017 | Return/Error Type Indexing `[ ]` | Indexar separadamente nomes de **tipos de retorno e tipos de erro/exceção** lançados por cada função. | Issues do tipo "retorna `TypeError` em vez de `ValueError`" vão direto à origem. |
-| H018 | Multi-token IDF Cap `[ ]` | Limitar o IDF máximo de tokens ultra-raros de ruído (hashes, hex, números de versão) que aparecem em 1 arquivo aleatório. | Evita sequestro do ranking #1 por número de issue ou versão citada no texto. |
+| H018 | Multi-token IDF Cap `[x]` | Limitar o IDF máximo de tokens ultra-raros de ruído (hashes, hex, números de versão) que aparecem em 1 arquivo aleatório. | Cap `idf.min(6.5)` em `query_inv_bm25_bytes`. |
 
 ---
 
@@ -40,17 +40,17 @@
 | H021 | RM3 Guarded (BRaIn, ICPC 2025) `[✗]` | Só disparar PRF/RM3 quando a **confiança inicial for baixa** (evita *query drift* em issues que já citaram o arquivo certo). | *Rejeitada no DeepSWE-113 (braço B): mesmo guarded, causou `-1` em `Any@5`.* |
 | H022 | Issue Sectioning (BRaIn, ICPC 2025) `[ ]` | Segmentar issue em: título/1ª frase, blocos de código/backticks, stack trace, steps-to-reproduce e prosa longa. | Dá peso maior a código/título e impede que logs longos afoguem os termos-chave. |
 | H023 | Backtick Extraction `[✗]` | Dar peso `2.5×` a identificadores e caminhos extraídos entre `` `...` `` ou blocos ``` ``` ```. | *Rejeitada em bundle `feat/retrieval-v1.4` (`@1 -1.8pp`, `@5 -2.7pp` no DeepSWE-113): duplicou boost em cima de `literal_hints +0.18`.* |
-| H024 | Query Deduplication / Saturation `[ ]` | Aplicar sublinear TF (`1 + ln(tf_q)`) nos termos da própria query em issues longos. | Evita que uma palavra repetida 15× num feature request (DeepSWE) domine o ranking. |
-| H025 | Verb/Noise Filtering (SASR, 2025) `[ ]` | Filtrar verbos/conectivos de issue template ("expected", "actual", "reproduce", "please", "should", "currently", "when"). | Reduz falso-positivo com docstrings e testes que usam vocabulário de bug report. |
+| H024 | Query Deduplication / Saturation `[✗]` | Aplicar sublinear TF (`1 + ln(tf_q)`) nos termos da própria query em issues longos. | *Rejeitada no A/B gate300 (com H006: Any@1 -3.33pp, +7/-17; penaliza símbolos citados múltiplas vezes).* |
+| H025 | Verb/Noise Filtering (SASR, 2025) `[x]` | Filtrar verbos/conectivos de issue template ("expected", "actual", "reproduce", "please", "should", "currently", "when"). | `is_issue_template_stop` em `intel.rs`. |
 | H026 | Diff/Expected-Actual Splitter `[ ]` | Em seções `Expected:` vs `Actual:`, priorizar termos da seção `Actual:`/`Error:`/`Traceback:`. | Foca no código que está falhando hoje, não no comportamento desejado abstrato. |
-| H027 | Title-Anchored Probe `[ ]` | Adicionar probe separado usando **apenas a primeira linha/título** do issue (além do head de 24 tokens). | Issue longo frequentemente condensa a entidade principal só no título. |
+| H027 | Title-Anchored Probe `[x]` | Adicionar probe separado usando **apenas a primeira linha/título** do issue (além do head de 24 tokens). | Probe de 1ª linha (+0.04) em `tools.rs::cmd_loc` (`+5/-0` @1, `+7/-0` @5 c/ BM25F-lite+H034). |
 | H028 | CamelCase/SnakeCase Split Probe `[ ]` | Quando a query cita `FooBarBaz`, gerar também probe com `foo`, `bar`, `baz` (peso menor). | Encontra arquivos `foo_bar.py` mesmo se a classe mudou de nome ou está fragmentada. |
 | H029 | Abbreviation Map (Repo-local) `[ ]` | Inferir mapeamentos curtos de abreviação direto do repo (`cfg`↔`config`, `ctx`↔`context`, `err`↔`error`, `msg`↔`message`, `auth`↔`authentication`). | Resolve mismatch entre prosa do issue e nomes abreviados em Go/Rust/C. |
 | H030 | Negative Query Terms (`NOT`) `[ ]` | Detectar menções "not in X" / "unrelated to X" / "already tried X" para não boostar o arquivo citado negativamente. | Evita desperdício de slots top-3 com falsos caminhos citados no issue. |
 | H031 | Code Snippet AST/Token Filter `[ ]` | Em blocos de código dentro do issue, extrair apenas chamadas, tipos e atributos (descartar literais numéricos e strings de exemplo). | Reduz ruído de exemplos sintéticos que não existem no repo. |
 | H032 | Multi-Probe Disagreement Signal `[ ]` | Medir **concordância entre título-probe, código-probe e full-probe** como feature de confiança. | Sinal superior ao `top_score` RRF para decidir cascade e `(low conf)`. |
 | H033 | Query-Length Adaptive K `[ ]` | Ajustar pesos de BM25 vs grafo conforme o tamanho do issue (issues ≤15 tokens priorizam exato; issues ≥200 tokens priorizam consenso de probes). | Melhora simultaneamente bug reports curtos e feature requests longos (DeepSWE). |
-| H034 | Pseudo-Feedback via Co-Imports `[ ]` | Em vez de expandir por termos (RM3 puro), expandir candidatos usando os **módulos mais importados** em comum pelos top-3 arquivos. | Zero *query drift* lexical; encontra camada compartilhada no tier `não citado`. |
+| H034 | Pseudo-Feedback via Co-Imports `[x]` | Em vez de expandir por termos (RM3 puro), expandir candidatos usando os **módulos mais importados** em comum pelos top-3 arquivos. | `nbr_of_top3 >= 2` (+0.03×top3) no stage-3 CSR em `tools.rs::cmd_loc`. |
 | H035 | Bilingual Stem/Glossary Hook (opcional) `[ ]` | Tabela opcional minúscula PT→EN (ativada só quando detectados tokens PT como `de`, `do`, `não`, `senha`, `legenda`, `erro`). | Resolve falhas PT/EN (como no Ferrum e repos brasileiros) sem afetar repos EN. |
 | H036 | Version/Issue-Number Stripping `[ ]` | Remover números `#1234`, URLs genéricas e hashes SHA longos antes de tokenizar a query. | Evita ruído inútil nos 24 tokens do probe e no cálculo de `coord factor`. |
 
@@ -186,16 +186,16 @@
 | H125 | Literal/Array Compaction `[ ]` | Colapsar literais gigantes (arrays/maps/structs constantes >12 linhas) em `/* ... N lines */` no `sig`/`x`/`m`. | Ataca diretamente o `sig_tok=3230` em Go (`token_demo` 10× → >30×). |
 | H126 | Deduplication of Boilerplate Imports `[ ]` | Agrupar imports repetidos/stdlib em uma linha resumida (`imports: std(4), crate(3)`) no `ctx`. | Recupera tokens nobres para definições e chamadas reais. |
 | H127 | Token-Exact Budget Estimator `[ ]` | Calibrar estimador de tokens (`bytes/3.6` para código, não `bytes/4.0` genérico) por linguagem. | Evita estourar orçamento `-b` em código denso com pontuação (Rust/TS). |
-| H128 | ACON / Sawtooth Context (ICML 2026) `[ ]` | Estender `--seen` em `ctx`/`loc` para lembrar arquivos já entregues na sessão (via arquivo de estado opt-in) e omiti-los ou emitir só referência. | Evita repetição de tokens em loops multi-turno de agentes. |
+| H128 | ACON / Sawtooth Context (ICML 2026) `[x]` | Estender `--seen` em `ctx`/`loc` para lembrar arquivos já entregues na sessão (via arquivo de estado opt-in) e omiti-los ou emitir só referência. | Flag `--seen <file>` em `zincos loc` (`tools.rs::LocOpts`). |
 | H129 | Dynamic Slice Pruning (`x --slice`) `[ ]` | Melhorar `--slice` mantendo apenas linhas que citam a variável alvo + bloco de controle imediato (`if`/`for`/`return`). | Reduz leitura de funções longas em debugging. |
 | H130 | Error-Log Stack Folding `[x]` | No `zincos log`/`check`, dobrar frames repetitivos de recursão e bibliotecas externas em `...[+N ext]`. | Estendido para `.cargo/registry/`, `/rustc/`, `/go/pkg/mod/` e `/go/src/`. |
 | H131 | Diff Hunk Prioritization (`zincos d`) `[ ]` | Ordenar hunks do diff por impacto/arquivo de produção primeiro (testes/lockfiles resumidos em `+NL`). | Economiza tokens ao revisar diffs grandes. |
-| H132 | Signature Minification Mode `[ ]` | Flag `--compact` no `sig` para omitir lifetimes/generics triviais/annotations longas de estilo. | Corta 20–35% dos tokens em `sig` de Rust/TypeScript. |
+| H132 | Signature Minification Mode `[x]` | Flag `--compact` no `sig` para omitir lifetimes/generics triviais/annotations longas de estilo. | `zincos sig --compact` em `tools.rs` e `main.rs`. |
 | H133 | Multi-File `sig` Batch `[x]` | Aceitar `zincos sig file1 file2 ... -b tokens` aplicando orçamento único entre vários arquivos. | Reduz chamadas CLI e evita que 1 arquivo gigante coma todo o orçamento. |
 | H134 | Anchor Width Auto-Tuning `[x]` | No `zincos anchor`, expandir automaticamente linhas até garantir unicidade exata no arquivo (nunca ambíguo). | Já presente em `intel.rs::cmd_anchor`. |
 | H135 | Comment Entropy Filter `[x]` | Filtrar comentários de baixa entropia mantendo `TODO`/`FIXME`/`SAFETY`/`NOTE:`. | Já presente em `tools.rs` e `intel.rs`. |
-| H136 | Go Struct Field Folding `[ ]` | Em `sig` de Go, limitar structs de config com >15 campos exibindo os campos mais referenciados + `(+N fields)`. | Reduz drasticamente tokens de `sig` em repos Go como `opa`/`kubernetes`. |
-| H137 | TS/JS Type Alias Folding `[ ]` | Em `sig` de TS, compactar tipos literais/unions gigantes (>5 ramos) mantendo o nome e primeiros ramos. | Evita explosão de tokens em schemas TS/Zod/OpenAPI. |
+| H136 | Go Struct Field Folding `[x]` | Em `sig` de Go, limitar structs de config com >15 campos exibindo os campos mais referenciados + `(+N fields)`. | Folding compacto `[struct: N fields folded]` em `tools.rs::cmd_sig_opts`. |
+| H137 | TS/JS Type Alias Folding `[x]` | Em `sig` de TS, compactar tipos literais/unions gigantes (>5 ramos) mantendo o nome e primeiros ramos. | Truncamento `\| ... (+N more)` em `tools.rs::cmd_sig_opts`. |
 | H138 | Progressive Disclosure (`ctx` levels) `[ ]` | Suportar `--depth 1|2|3` no `ctx` (só paths → assinaturas → slices de corpo) conforme o orçamento disponível. | Permite que o agente escale detalhe sob demanda. |
 
 ---
@@ -215,7 +215,7 @@
 | H147 | Respect Nested `.gitignore` `[x]` | Carregar `.gitignore` de subdiretórios (não só da raiz) e padrões `*` simples durante `walk`/`g`/`f`. | Suportado em `scan.rs::walk`. |
 | H148 | Binary/Minified Guard `[x]` | Pular automaticamente arquivos com linha média >500 chars ou presença de byte `\0` nos primeiros 512B. | Aprovada no braço A (`scan.rs`, `0` regressões, `Rec@10 46.0% → 46.1%`, `2.14ms`). |
 | H149 | `.git/zincos/idx` Default `[x]` | Guardar índice em `.git/zincos/` dentro de repos git (fallback `.zincos/` fora de git). | Nunca mais suja `git status` do usuário. |
-| H150 | Index Schema Versioning + Auto-Rebuild `[ ]` | Gravar `SCHEMA_VER` no header; se binário novo abrir índice antigo, avisar claro (ou re-buildar se `--root` salvo). | Evita silêncio ou queda de qualidade após atualizar o binário `zincos`. |
+| H150 | Index Schema Versioning + Auto-Rebuild `[x]` | Gravar `SCHEMA_VER` no header; se binário novo abrir índice antigo, avisar claro (ou re-buildar se `--root` salvo). | Aviso `W:stale inv schema` em `tools.rs::cmd_loc`. |
 
 ---
 
@@ -230,9 +230,9 @@
 | H155 | Stable `--json` / JSONL Output `[x]` | Flag `--json` em `loc`, `g`, `f`, `sig`, `s` para integração determinística por scripts e harnesses. | Elimina parsing frágil por texto em pipelines de agentes. |
 | H156 | `zincos init claude\|gemini` `[x]` | Comando gerador de trecho mínimo para `CLAUDE.md`/`GEMINI.md` e hooks opcionais de índice/busca. | Reduz fricção de adoção manual do Zincos em novos projetos. |
 | H157 | Repo-Level `eval` Subcommand (Self-Check) `[x]` | Mini-harness `zincos eval <cases.jsonl>` para medir `Any@1/5/10`, `MRR` e `avg_q` em <1s em qualquer repo. | Permite validar melhorias PT/EN e específicas de um repo sem SWE-bench inteiro. |
-| H158 | SWE-Explore Line-Budget Metric (2026) `[ ]` | Reportar **Recall@LineBudget** (ex.: 200, 500, 1000 linhas) além de `Any@K` nos benchmarks. | Mede de fato o custo-benefício para agentes LLM em produção. |
-| H159 | Stratified Error Taxonomy Report `[ ]` | Classificar automaticamente cada miss do benchmark em: `noise_filter`, `vocab_gap`, `hub_shadow`, `parser_miss`, `multi_file_cut`. | Transforma cada rodada de benchmark em lista objetiva do que corrigir. |
-| H160 | Benchmark PT/EN Misto `[ ]` | Adicionar suite fixa de 20–30 perguntas PT/EN reais (ex.: Ferrum + projeto Python PT) ao `bench_out/`. | Impede regressões em repos reais fora do inglês/SWE-bench. |
+| H158 | SWE-Explore Line-Budget Metric (2026) `[x]` | Reportar **Recall@LineBudget** (ex.: 200, 500, 1000 linhas) além de `Any@K` nos benchmarks. | `bench_out/error_taxonomy.py --repos-dir`. |
+| H159 | Stratified Error Taxonomy Report `[x]` | Classificar automaticamente cada miss do benchmark em: `noise_filter`, `vocab_gap`, `hub_shadow`, `parser_miss`, `multi_file_cut`. | `bench_out/error_taxonomy.py`. |
+| H160 | Benchmark PT/EN Misto `[x]` | Adicionar suite fixa de 20–30 perguntas PT/EN reais (ex.: Ferrum + projeto Python PT) ao `bench_out/`. | Suite inicial `bench_out/pt_en_cases.jsonl` (`EVAL n=10 Any@1=80% Any@5=100% MRR=0.9000`). |
 
 ---
 

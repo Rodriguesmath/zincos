@@ -15,11 +15,13 @@ install -m 755 target/release/zincos ~/.local/bin/zincos
 ```bash
 zincos b [dir] [-o idx]                                # build graph (.git/zincos/idx default, incremental + idx.hist)
 zincos ctx "<task>" | --from-stdin [-i idx] [-b tok]   # U-shape pack + DEPS + WHY + TGT + AGG
-zincos loc "<goal>" [-i idx] [-n limit] [--coarse] [--conf] [--cascade K2]  # file->ranked sym->line + co-change + low-conf
+zincos loc "<goal>" [-i idx] [-n limit] [--coarse] [--conf] [--cascade K2] [--casc-thresh f] [--seen file]  # file->ranked sym->line + co-change + low-conf
 zincos sim <sym|term> [-i idx] [-n limit]              # RepoFuse analogy finder
 zincos q "<dsl>" [-i idx]                              # graph DSL (p0=, @=, incident, a~b~c)
 zincos m <file|dir> [limit] [-b tokens]                # skeleton / knapsack repo map
-zincos sig <file>                                      # full signatures/types (Rust impl:: grouping), no bodies
+zincos sig <file...> [-b tokens] [--compact]          # full signatures/types (Rust impl::, Go/TS folding), no bodies
+# Optional Stage-2 reranker pipe (keeps Rust core zero-dep):
+# zincos loc "<goal>" -n 30 --json | python3 scripts/rerank_pipe.py [--cmd "..."] [--top 10]
 zincos anchor <file:line|file:sym>                     # minimal unique edit_file anchor
 zincos x <spec> [--lean] [--slice v] [--hint g] [--deps] [--seen]
 zincos trace [file] [-i idx] | log [file] [-n lines]   # stacktrace->graph / log prune

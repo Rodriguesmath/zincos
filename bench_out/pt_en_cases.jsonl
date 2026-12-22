@@ -1,0 +1,10 @@
+{"q": "onde fica a busca AVX2 case-insensitive ascii no grep", "gold": ["src/tools.rs"]}
+{"q": "parser de extract_def para Go struct e Rust impl", "gold": ["src/scan.rs"]}
+{"q": "query_inv_bm25_bytes BM25 varint ZINV2 inverted index", "gold": ["src/intel.rs"]}
+{"q": "ppr_forward_push FastLocGraph CSR is_noise_path", "gold": ["src/graph.rs"]}
+{"q": "split_ident_tokens camelCase snake_case DSL operator", "gold": ["src/dsl.rs"]}
+{"q": "subcomando CLI sig compact loc seen cascade json", "gold": ["src/main.rs"]}
+{"q": "cmd_anchor minimal unique edit_file anchor", "gold": ["src/intel.rs"]}
+{"q": "cmd_impact co-change hist index UNTESTED", "gold": ["src/tools.rs"]}
+{"q": "como dobrar frames externos Rust Go no log check", "gold": ["src/intel.rs"]}
+{"q": "filtro de arquivos binarios minificados e gitignore", "gold": ["src/scan.rs"]}

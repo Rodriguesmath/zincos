@@ -264,6 +264,7 @@ fn main() -> ExitCode {
         }
         "sig" => {
             let budget_tok = find_flag(&args[1..], "-b").and_then(|s| s.parse::<usize>().ok());
+            let compact = args[1..].iter().any(|a| a == "--compact");
             let mut files: Vec<&str> = Vec::new();
             let mut i = 1;
             while i < args.len() {
@@ -271,18 +272,22 @@ fn main() -> ExitCode {
                     i += 2;
                     continue;
                 }
+                if args[i] == "--compact" {
+                    i += 1;
+                    continue;
+                }
                 files.push(&args[i]);
                 i += 1;
             }
             if files.is_empty() {
-                eprintln!("E:usage: zincos sig <file...> [-b tokens]");
+                eprintln!("E:usage: zincos sig <file...> [-b tokens] [--compact]");
                 return ExitCode::FAILURE;
             }
             let budget_bytes = budget_tok.map(|t| t.saturating_mul(4));
             let mut used = 0usize;
             let mut skipped = 0usize;
             for f in files {
-                match tools::cmd_sig(Path::new(f)) {
+                match tools::cmd_sig_opts(Path::new(f), compact) {
                     Ok(out) => {
                         if let Some(max_b) = budget_bytes {
                             if used > 0 && used + out.len() > max_b {
@@ -328,6 +333,8 @@ fn main() -> ExitCode {
             let loc_opts = tools::LocOpts {
                 conf: args[1..].iter().any(|a| a == "--conf"),
                 cascade: find_flag(&args[1..], "--cascade").and_then(|s| s.parse::<usize>().ok()),
+                casc_thresh: find_flag(&args[1..], "--casc-thresh").and_then(|s| s.parse::<f32>().ok()),
+                seen_path: find_flag(&args[1..], "--seen").map(PathBuf::from),
             };
             match tools::cmd_loc(&args[1], &idx, limit, coarse || json, &loc_opts) {
                 Ok(out) => {
@@ -759,7 +766,7 @@ fn extract_json_arr(line: &str, key: &str) -> Vec<String> {
 
 fn cmd_eval(cases_path: &Path, idx_path: &Path) -> Result<String, String> {
     let raw = fs::read_to_string(cases_path).map_err(|e| format!("read {}: {e}", cases_path.display()))?;
-    let opts = tools::LocOpts { conf: false, cascade: None };
+    let opts = tools::LocOpts::default();
     let (mut n, mut a1, mut a5, mut a10) = (0usize, 0usize, 0usize, 0usize);
     let (mut mrr, mut tot_ms) = (0.0f64, 0.0f64);
     for line in raw.lines() {
@@ -1012,12 +1019,12 @@ mod tests {
 
         // Read the intrinsic confidence of a vague query, then verify the
         // --cascade K2 decision is exactly what the confidence dictates.
-        let opts_conf = tools::LocOpts { conf: true, cascade: None };
+        let opts_conf = tools::LocOpts { conf: true, ..Default::default() };
         let out_conf = tools::cmd_loc("generic function returns sum", &idx2, 3, true, &opts_conf).unwrap();
         let conf_line = out_conf.lines().next().unwrap();
         assert!(conf_line.starts_with("zconf="), "missing zconf header: {out_conf}");
         let top: f32 = conf_line["zconf=".len()..].split(':').next().unwrap().parse().unwrap();
-        let opts_casc = tools::LocOpts { conf: false, cascade: Some(50) };
+        let opts_casc = tools::LocOpts { cascade: Some(50), ..Default::default() };
         let out_casc = tools::cmd_loc("generic function returns sum", &idx2, 3, true, &opts_casc).unwrap();
         let got = out_casc.lines().filter(|l| !l.is_empty() && !l.starts_with("zconf=")).count();
         if top < 0.97 {

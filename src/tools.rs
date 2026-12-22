@@ -626,7 +626,14 @@ fn extract_from_line(
 }
 
 /// `zincos sig <file>` — Repomix-style full signatures/types without function bodies.
+#[cfg(test)]
 pub fn cmd_sig(target: &Path) -> Result<String, String> {
+    cmd_sig_opts(target, false)
+}
+
+/// Signature extractor with optional `--compact` minification (H132),
+/// Go struct field folding >15 fields (H136), and TS/JS union folding >5 branches (H137).
+pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
     if !target.is_file() {
         return Err(format!("not found: {}", target.display()));
     }
@@ -715,6 +722,19 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
                     sig = sig.trim_end().to_string();
                 }
             }
+            // H137: fold huge TS/JS literal/type unions (>5 `|` branches) in sig output.
+            if lang == Lang::Js && (sig.starts_with("type ") || sig.starts_with("export type ")) && sig.matches('|').count() > 5 {
+                let mut parts = sig.split('|');
+                let kept: Vec<&str> = parts.by_ref().take(4).collect();
+                let rest = parts.count();
+                if rest > 0 {
+                    sig = format!("{} | ... (+{rest} more)", kept.join("|").trim_end());
+                }
+            }
+            // H132: --compact strips verbose Rust lifetimes and extra whitespace.
+            if compact {
+                sig = compact_sig_line(&sig);
+            }
             let prefix = if lang == Lang::Rs && kind == crate::graph::Kind::Fn {
                 if let Some((ref ty, _)) = cur_impl {
                     format!("  {ty}:: ")
@@ -725,6 +745,25 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
                 String::new()
             };
             out.push_str(&format!("L{}:{}: {prefix}{sig}\n", i + 1, kind.as_char()));
+            // H136: for large Go structs (>15 fields), emit a compact folded field count line.
+            if lang == Lang::Go && kind == crate::graph::Kind::Class && trimmed.contains("struct") && trimmed.contains('{') && !trimmed.contains('}') {
+                let mut k = i + 1;
+                let mut field_lines = 0usize;
+                let mut depth = 1usize;
+                while k < lines.len() && depth > 0 {
+                    let lt = lines[k].trim();
+                    for b in lt.bytes() {
+                        if b == b'{' { depth += 1; } else if b == b'}' { depth = depth.saturating_sub(1); }
+                    }
+                    if depth == 1 && !lt.is_empty() && !lt.starts_with("//") {
+                        field_lines += 1;
+                    }
+                    k += 1;
+                }
+                if field_lines > 15 {
+                    out.push_str(&format!("  [struct: {field_lines} fields folded]\n"));
+                }
+            }
             for k in i..=j {
                 update_braces(lines[k], &mut brace_depth, &mut cur_impl);
             }
@@ -738,6 +777,30 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
     }
     log_gain("sig", raw.len(), out.len());
     Ok(out)
+}
+
+fn compact_sig_line(sig: &str) -> String {
+    let mut s = sig.to_string();
+    for pat in ["<'a, ", "<'_, ", "<'static, "] {
+        s = s.replace(pat, "<");
+    }
+    for pat in ["<'a>", "<'_>", "<'static>", "&'a ", "&'static ", "&'_ "] {
+        s = s.replace(pat, if pat.starts_with('&') { "&" } else { "" });
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = false;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(c);
+            prev_ws = false;
+        }
+    }
+    out.trim().to_string()
 }
 
 /// Extract traceback file paths (Python `File "...", line N` & JS/TS `at fn (path:line:col)`)
@@ -984,12 +1047,16 @@ fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> Vec<f32> {
 
 /// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG + RRF(BM25F).
 /// Options for `cmd_loc` (cascade experiment).
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct LocOpts {
     /// Print intrinsic confidence signals (`zconf=<top>:<peak>:<share>:<near>`).
     pub conf: bool,
-    /// Cascade: expand list to this K2 when confidence is below `CASC_THRESH`.
+    /// Cascade: expand list to this K2 when confidence is below `cascade_thresh`.
     pub cascade: Option<usize>,
+    /// Optional override for cascade confidence threshold (default 0.96).
+    pub casc_thresh: Option<f32>,
+    /// H128: optional session state file of already-seen paths to omit from output.
+    pub seen_path: Option<std::path::PathBuf>,
 }
 
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
@@ -1001,10 +1068,23 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
         None => Vec::new(),
     };
 
+    if let Some(inv_buf) = inv_data.as_deref() {
+        if inv_buf.len() >= 6 && !inv_buf.starts_with(b"ZINV3\0") && !inv_buf.starts_with(b"ZINV2\0") {
+            eprintln!("W:stale inv schema at {} (run `zincos b` to rebuild)", inv_path.display());
+        }
+    }
+    if raw_idx.len() >= 4 && !raw_idx.starts_with(b"Z2C\0") && !raw_idx.starts_with(b"Z2B\0") {
+        eprintln!("W:stale idx schema at {} (run `zincos b` to rebuild)", idx_path.display());
+    }
     // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
     if let Some(fg) = Graph::load_fast_loc(&raw_idx) {
         let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
         let ninv_data = fs::read(&ninv_path).ok();
+        if let Some(nb) = ninv_data.as_deref() {
+            if nb.len() >= 6 && !nb.starts_with(b"NINV1\0") {
+                eprintln!("W:stale ninv schema at {} (run `zincos b` to rebuild)", ninv_path.display());
+            }
+        }
         let seeds = ninv_data
             .as_deref()
             .and_then(|buf| Graph::query_node_inv_bytes(buf, goal, fg.n_nodes()))
@@ -1246,6 +1326,23 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                         }
                     }
                 }
+                // H027: Title-anchored probe (first non-empty line, max 200 bytes) adds +0.04 consensus
+                // when distinct from head_probe on multi-line issues/PRs.
+                if let Some(title) = goal.lines().map(str::trim).find(|l| l.len() >= 12) {
+                    let t_slice: String = title.chars().take(200).collect();
+                    if t_slice.len() + 20 < goal.len() {
+                        if let Some(buf) = inv_data.as_deref() {
+                            let title_hits = crate::intel::query_inv_bm25_bytes(buf, &t_slice, 5);
+                            for (tp, _) in title_hits {
+                                if !Graph::is_noise_path(&tp) {
+                                    if let Some(sc) = fused.get_mut(tp.as_str()) {
+                                        *sc += 0.04;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
             v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -1280,21 +1377,31 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                         top3_pid[pid] = true;
                     }
                 }
-                let mut nbr_of_top3 = vec![false; np];
-                for u in 0..fg.n_nodes() {
-                    let up = fg.path_ids[u] as usize;
-                    if !top3_pid[up] { continue; }
-                    let os = fg.out_off[u] as usize;
-                    let oe = fg.out_off[u + 1] as usize;
-                    for &dst in &fg.out_dst[os..oe] {
-                        let dp = fg.path_ids[dst as usize] as usize;
-                        if !top3_pid[dp] { nbr_of_top3[dp] = true; }
-                    }
-                    let is = fg.in_off[u] as usize;
-                    let ie = fg.in_off[u + 1] as usize;
-                    for &src in &fg.in_dst[is..ie] {
-                        let sp = fg.path_ids[src as usize] as usize;
-                        if !top3_pid[sp] { nbr_of_top3[sp] = true; }
+                let mut nbr_of_top3 = vec![0u8; np];
+                for &(p, _) in v.iter().take(3) {
+                    if let Some(&tpid) = pid_of.get(p) {
+                        let mut seen_dst = vec![false; np];
+                        for u in 0..fg.n_nodes() {
+                            if fg.path_ids[u] as usize != tpid { continue; }
+                            let os = fg.out_off[u] as usize;
+                            let oe = fg.out_off[u + 1] as usize;
+                            for &dst in &fg.out_dst[os..oe] {
+                                let dp = fg.path_ids[dst as usize] as usize;
+                                if !top3_pid[dp] && !seen_dst[dp] {
+                                    seen_dst[dp] = true;
+                                    nbr_of_top3[dp] = nbr_of_top3[dp].saturating_add(1);
+                                }
+                            }
+                            let is = fg.in_off[u] as usize;
+                            let ie = fg.in_off[u + 1] as usize;
+                            for &src in &fg.in_dst[is..ie] {
+                                let sp = fg.path_ids[src as usize] as usize;
+                                if !top3_pid[sp] && !seen_dst[sp] {
+                                    seen_dst[sp] = true;
+                                    nbr_of_top3[sp] = nbr_of_top3[sp].saturating_add(1);
+                                }
+                            }
+                        }
                     }
                 }
                 let top3_ref = v[0].1;
@@ -1303,10 +1410,15 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     if *s > 0.0 { inv_has.insert(p.as_str(), true); }
                 }
                 let mut changed = false;
-                for (p, sc) in v.iter_mut().skip(5).take(20) {
+                for (p, sc) in v.iter_mut().skip(5).take(25) {
                     if let Some(&pid) = pid_of.get(*p) {
                         let has_lex = p_bm25[pid] > 0.0 || *inv_has.get(*p).unwrap_or(&false);
-                        if has_lex && nbr_of_top3[pid] {
+                        // H034: co-import/co-neighbor consensus (>=2 of top-3 link to this candidate).
+                        if nbr_of_top3[pid] >= 2 {
+                            *sc += 0.03 * top3_ref;
+                            changed = true;
+                        }
+                        if has_lex && nbr_of_top3[pid] >= 1 {
                             *sc += HOP_W * top3_ref;
                             changed = true;
                         }
@@ -1335,10 +1447,8 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
         let top5_mass: f32 = ranked.iter().take(5).map(|&(_, s)| s).sum();
         let share = top_score / (top5_mass + 1e-9);
         let near = ranked.iter().take(20).filter(|&&(_, s)| s >= top_score * 0.8).count();
-        // CASCADE_THRESH: 0.96 keeps Full n=2294 avg_list <= 16.00 (15.0% expansion, 91.24% cov).
-        // Previously 0.97 (calibrated on gate300) drifted to avg_list=17.08 / 17.7% expansion on Full.
-        const CASCADE_THRESH: f32 = 0.96;
-        let cascaded = opts.cascade.is_some() && top_score < CASCADE_THRESH;
+        let cascade_thresh = opts.casc_thresh.unwrap_or(0.96);
+        let cascaded = opts.cascade.is_some() && top_score < cascade_thresh;
         let eff_limit = if cascaded { opts.cascade.unwrap() } else { limit };
         let cap = opts.cascade.map_or(20, |k2| k2.max(20)).min(200);
         let conf_line = if opts.conf {
@@ -1346,13 +1456,33 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
         } else {
             String::new()
         };
+        let mut seen_set: HashSet<String> = HashSet::new();
+        if let Some(ref sp) = opts.seen_path {
+            if let Ok(raw) = fs::read_to_string(sp) {
+                for l in raw.lines() {
+                    let t = l.trim();
+                    if !t.is_empty() {
+                        seen_set.insert(t.to_string());
+                    }
+                }
+            }
+        }
         let cutoff = top_score * 0.15;
         let top_paths: Vec<&str> = ranked
             .into_iter()
+            .filter(|(p, _)| !seen_set.contains(*p))
             .take(eff_limit.clamp(1, cap))
             .take_while(|&(_, s)| s >= cutoff)
             .map(|(p, _)| p)
             .collect();
+        if let Some(ref sp) = opts.seen_path {
+            for p in &top_paths {
+                seen_set.insert((*p).to_string());
+            }
+            let mut all: Vec<String> = seen_set.into_iter().collect();
+            all.sort();
+            let _ = fs::write(sp, all.join("\n"));
+        }
         let mut out = String::new();
         out.push_str(&conf_line);
         if coarse {
@@ -1421,7 +1551,7 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
             if !opts.conf {
                 if !q_toks.is_empty() && top1_term_hits == 0 {
                     out.push_str("-- low conf (0 term match); try zincos g\n");
-                } else if top_score < CASCADE_THRESH {
+                } else if top_score < cascade_thresh {
                     out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
                 }
             }
@@ -2826,5 +2956,30 @@ mod tests {
         let got = unsafe { find_ci_ascii_avx2(hay.as_bytes(), needle) };
         assert_eq!(got, Some(40));
         assert_eq!(unsafe { find_ci_ascii_avx2(hay.as_bytes(), b"notfound") }, None);
+    }
+
+    #[test]
+    fn sig_compact_and_folding_work() {
+        assert_eq!(
+            compact_sig_line("pub fn foo<'a, T>(x: &'a str) -> &'static str"),
+            "pub fn foo<T>(x: &str) -> &str"
+        );
+        let tmp = std::env::temp_dir().join(format!("zincos_sig_fold_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let mut go = String::from("package p\ntype BigCfg struct {\n");
+        for i in 0..18 {
+            go.push_str(&format!("  F{i} string\n"));
+        }
+        go.push_str("}\n");
+        fs::write(tmp.join("cfg.go"), go).unwrap();
+        let s_go = cmd_sig_opts(&tmp.join("cfg.go"), false).unwrap();
+        assert!(s_go.contains("[struct: 18 fields folded]"), "got: {s_go}");
+
+        let ts = "export type Huge = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g';\n";
+        fs::write(tmp.join("u.ts"), ts).unwrap();
+        let s_ts = cmd_sig_opts(&tmp.join("u.ts"), false).unwrap();
+        assert!(s_ts.contains("| ... (+3 more)"), "got: {s_ts}");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

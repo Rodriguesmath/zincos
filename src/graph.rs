@@ -852,6 +852,9 @@ impl Graph {
                     || ends(b"_test.rs")
                     || ends(b"_test.js")
                     || ends(b"_test.ts")
+                    || ends(b".min.js")
+                    || ends(b".bundle.js")
+                    || (ends(b".js") && (starts(b"jquery") || starts(b"bootstrap")))
                 {
                     return true;
                 }
@@ -1447,6 +1450,9 @@ mod tests {
             "src/app.spec.ts",
             "src/app.test.js",
             "docs/guide.md",
+            "sphinx/themes/basic/static/jquery-3.5.1.js",
+            "web/dist/app.min.js",
+            "web/dist/vendor.bundle.js",
         ] {
             assert!(Graph::is_noise_path(p), "expected noise: {p}");
         }

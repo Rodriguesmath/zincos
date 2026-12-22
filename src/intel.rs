@@ -1149,7 +1149,7 @@ fn light_en_stem(t: &str) -> Option<String> {
 /// True 3-field BM25F (Robertson et al., CIKM 2004) over `ZINV3` binary inverted index.
 /// Independent length normalization `b_f` and field weights `w_f` for body, sym/error, and path.
 /// Coord factor disabled (validated on SWE-bench 645 hold-out +0.0038 MRR and gate300 +0.0024 MRR).
-fn query_inv_bm25f_zinv3(data: &[u8], q_toks: &[String], limit: usize) -> Vec<(String, f32)> {
+fn query_inv_bm25f_zinv3(data: &[u8], q_counts: &crate::graph::FxHashMap<String, f32>, limit: usize) -> Vec<(String, f32)> {
     use crate::graph::read_varint;
     let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
     let n_files = u32_at(6) as usize;
@@ -1187,11 +1187,6 @@ fn query_inv_bm25f_zinv3(data: &[u8], q_toks: &[String], limit: usize) -> Vec<(S
     let last_tlen = data[last_t_off] as usize;
     let postings_base = last_t_off + 1 + last_tlen + 12;
 
-    let mut q_counts: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
-    for t in q_toks {
-        *q_counts.entry(t.as_str()).or_insert(0.0) += 1.0;
-    }
-
     let mut scores = vec![0.0f32; n_files];
     let n_f = n_files as f32;
 
@@ -1224,12 +1219,52 @@ fn query_inv_bm25f_zinv3(data: &[u8], q_toks: &[String], limit: usize) -> Vec<(S
         None
     };
 
-    for (qt, q_mult) in q_counts {
+    // H013: O(log T) 5-char prefix fallback when exact, stem, and abbrev all have DF=0.
+    // Skip tokens containing digits (hashes/versions/timestamps) to avoid wasted binary searches.
+    let lookup_prefix = |tb_target: &[u8]| -> Option<(u32, u32, u32)> {
+        if tb_target.len() < 6 || tb_target.iter().any(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let pfx = &tb_target[..5];
+        let mut lo = 0usize;
+        let mut hi = n_terms;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let toff = terms_off + u32_at(tdir_off + mid * 4) as usize;
+            let tlen = data[toff] as usize;
+            let tb = &data[toff + 1..toff + 1 + tlen];
+            if tb < pfx {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo < n_terms {
+            let toff = terms_off + u32_at(tdir_off + lo * 4) as usize;
+            let tlen = data[toff] as usize;
+            let tb = &data[toff + 1..toff + 1 + tlen];
+            if tb.starts_with(pfx) && tb.len() <= tb_target.len() + 6 {
+                let meta = toff + 1 + tlen;
+                return Some((u32_at(meta), u32_at(meta + 4), u32_at(meta + 8)));
+            }
+        }
+        None
+    };
+
+    for (qt, &q_mult) in q_counts {
         let mut found = lookup_term(qt.as_bytes());
         if found.is_none() {
             if let Some(stem) = light_en_stem(qt) {
                 found = lookup_term(stem.as_bytes());
             }
+        }
+        if found.is_none() {
+            if let Some(exp) = abbrev_expand(qt) {
+                found = lookup_term(exp.as_bytes());
+            }
+        }
+        if found.is_none() {
+            found = lookup_prefix(qt.as_bytes());
         }
         let Some((df_u, p_rel, p_len)) = found else { continue };
         let df = df_u as f32;
@@ -1281,20 +1316,116 @@ fn query_inv_bm25f_zinv3(data: &[u8], q_toks: &[String], limit: usize) -> Vec<(S
         .collect()
 }
 
+/// H022/H026: Issue sectioning — title (1.5x), code/error lines (1.35x), boilerplate sections (0.5x).
+/// Zero-alloc line-prefix classification.
+fn weighted_query_tokens(query: &str) -> crate::graph::FxHashMap<String, f32> {
+    #[inline]
+    fn starts_ci(s: &[u8], pre: &[u8]) -> bool {
+        s.len() >= pre.len() && s[..pre.len()].eq_ignore_ascii_case(pre)
+    }
+    let mut q_counts: crate::graph::FxHashMap<String, f32> = crate::graph::FxHashMap::default();
+    let mut seen_title = false;
+    let mut in_low_sec = false;
+    for line in query.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let tb = t.as_bytes();
+        let w = if !seen_title {
+            seen_title = true;
+            1.5f32
+        } else if starts_ci(tb, b"environment")
+            || starts_ci(tb, b"system info")
+            || starts_ci(tb, b"expected behavior")
+            || starts_ci(tb, b"expected behaviour")
+            || starts_ci(tb, b"additional context")
+            || starts_ci(tb, b"installed packages")
+            || starts_ci(tb, b"version:")
+        {
+            in_low_sec = true;
+            0.5f32
+        } else if starts_ci(tb, b"actual ")
+            || starts_ci(tb, b"traceback")
+            || starts_ci(tb, b"error:")
+            || starts_ci(tb, b"exception")
+            || starts_ci(tb, b"steps to reproduce")
+            || starts_ci(tb, b"###")
+            || starts_ci(tb, b"## ")
+        {
+            in_low_sec = false;
+            1.35f32
+        } else if in_low_sec {
+            0.5f32
+        } else if t.contains("Error")
+            || t.contains("Exception")
+            || t.contains("raise ")
+            || t.contains("panic!")
+            || t.contains('`')
+        {
+            1.35f32
+        } else {
+            1.0f32
+        };
+        for tok in split_ident_tokens(t) {
+            if tok.len() >= 2 && !crate::dsl::is_q_stop(tok.as_str()) && !is_issue_template_stop(tok.as_str()) {
+                *q_counts.entry(tok).or_insert(0.0) += w;
+            }
+        }
+    }
+    q_counts
+}
+
+/// H029: repo-agnostic abbreviation / expansion fallback for DF=0 terms.
+fn abbrev_expand(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "cfg" => "config",
+        "config" => "cfg",
+        "ctx" => "context",
+        "context" => "ctx",
+        "err" => "error",
+        "error" => "err",
+        "msg" => "message",
+        "message" => "msg",
+        "auth" => "authentication",
+        "attr" => "attribute",
+        "attrs" => "attributes",
+        "arg" => "argument",
+        "args" => "arguments",
+        "param" => "parameter",
+        "params" => "parameters",
+        "req" => "request",
+        "res" => "response",
+        "env" => "environment",
+        "dir" => "directory",
+        "idx" => "index",
+        "src" => "source",
+        "dst" => "dest",
+        "tmp" => "temp",
+        "buf" => "buffer",
+        "val" => "value",
+        "num" => "number",
+        "len" => "length",
+        "doc" => "document",
+        "docs" => "documentation",
+        "repo" => "repository",
+        "fn" => "func",
+        _ => return None,
+    })
+}
+
 /// Zero-IO variant of `query_inv_bm25` reusing an already-loaded `ZINV2`/`ZINV3` buffer.
 pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(String, f32)> {
     use crate::graph::read_varint;
-    let q_toks: Vec<String> = split_ident_tokens(query)
-        .into_iter()
-        .filter(|t| t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()) && !is_issue_template_stop(t.as_str()))
-        .collect();
-    if q_toks.is_empty() {
+    let q_counts_map = weighted_query_tokens(query);
+    if q_counts_map.is_empty() {
         return Vec::new();
     }
     let is_zinv3 = data.len() >= 38 && data.starts_with(b"ZINV3\0");
     if is_zinv3 {
-        return query_inv_bm25f_zinv3(data, &q_toks, limit);
+        return query_inv_bm25f_zinv3(data, &q_counts_map, limit);
     }
+    let q_toks: Vec<String> = q_counts_map.keys().cloned().collect();
     if data.len() < 30 || !data.starts_with(b"ZINV2\0") {
         return Vec::new();
     }

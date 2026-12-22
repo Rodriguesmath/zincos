@@ -902,6 +902,10 @@ fn literal_hints(goal: &str) -> Vec<String> {
             || low.contains('_')
         {
             hints.push(low);
+        } else if low.contains('-') && low.len() >= 6 && !low.starts_with('-') {
+            // Map CLI flags / event names `ignore-paths` -> `ignore_paths`
+            let sn = low.replace('-', "_");
+            hints.push(sn);
         } else if tok.chars().all(|c| c.is_ascii_alphanumeric()) && tok.len() >= 5 {
             hints.push(low);
         }
@@ -1157,11 +1161,18 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
 
         let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
             const RRF_K: f32 = 25.0;
-            // Adaptive RRF weights based on query code-token density:
-            // symbol/path-heavy queries trust graph+.ninv more; prose queries trust body .inv more.
+            // H033: Query-length adaptive fusion + code-token density
             let density = code_token_density(goal);
-            let w_graph = 0.90 + 0.30 * density; // 0.90 (prose) .. 1.20 (code-heavy)
-            let w_body = 1.10 - 0.25 * density;  // 1.10 (prose) .. 0.85 (code-heavy)
+            let q_words = goal.split_whitespace().count();
+            let (len_g, len_b) = if q_words <= 25 {
+                (0.12f32, -0.08f32)
+            } else if q_words >= 150 {
+                (-0.08f32, 0.12f32)
+            } else {
+                (0.0f32, 0.0f32)
+            };
+            let w_graph = (0.90 + 0.30 * density + len_g).max(0.60);
+            let w_body = (1.10 - 0.25 * density + len_b).max(0.60);
             let mut fused: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
             for (i, &(path, s)) in graph_ranked.iter().take(60).enumerate() {
                 if s > 0.0 {
@@ -1277,6 +1288,72 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     });
                     if exact {
                         *score += 0.18;
+                    }
+                }
+            }
+            // H011/H012: adjacent bigram / phrase boost over paths & FastLocGraph symbol names (0 extra I/O)
+            {
+                let seq: Vec<String> = split_ident_tokens(goal)
+                    .into_iter()
+                    .filter(|t| t.len() >= 3 && !crate::dsl::is_q_stop(t.as_str()))
+                    .take(40)
+                    .collect();
+                if seq.len() >= 2 {
+                    let mut pairs: Vec<String> = Vec::new();
+                    for w in seq.windows(2) {
+                        if w[0] != w[1] {
+                            let p = format!("{}_{}", w[0], w[1]);
+                            if !pairs.contains(&p) {
+                                pairs.push(p);
+                            }
+                            if pairs.len() >= 18 {
+                                break;
+                            }
+                        }
+                    }
+                    if !pairs.is_empty() {
+                        // Zero-alloc fast bigram check: precompute active pid mask (~60 hits) and reuse byte buffer.
+                        let mut active = vec![false; np];
+                        for (pid, &path) in fg.paths.iter().enumerate() {
+                            if !fg.path_noise[pid] && fused.contains_key(path) {
+                                active[pid] = true;
+                            }
+                        }
+                        let pair_bytes: Vec<&[u8]> = pairs.iter().map(|s| s.as_bytes()).collect();
+                        let mut matched = vec![false; np];
+                        let mut low_buf: Vec<u8> = Vec::with_capacity(128);
+                        for (pid, &path) in fg.paths.iter().enumerate() {
+                            if !active[pid] {
+                                continue;
+                            }
+                            low_buf.clear();
+                            low_buf.extend(path.bytes().map(|b| b.to_ascii_lowercase()));
+                            if pair_bytes.iter().any(|p| low_buf.windows(p.len()).any(|w| w == *p)) {
+                                matched[pid] = true;
+                            }
+                        }
+                        for ni in 0..fg.n_nodes() {
+                            let pid = fg.path_ids[ni] as usize;
+                            if !active[pid] || matched[pid] {
+                                continue;
+                            }
+                            let nb = fg.names[ni];
+                            if nb.len() < 7 {
+                                continue;
+                            }
+                            low_buf.clear();
+                            low_buf.extend(nb.iter().map(|b| b.to_ascii_lowercase()));
+                            if pair_bytes.iter().any(|p| low_buf.windows(p.len()).any(|w| w == *p)) {
+                                matched[pid] = true;
+                            }
+                        }
+                        for (pid, &m) in matched.iter().enumerate() {
+                            if m {
+                                if let Some(sc) = fused.get_mut(fg.paths[pid]) {
+                                    *sc += 0.05;
+                                }
+                            }
+                        }
                     }
                 }
             }

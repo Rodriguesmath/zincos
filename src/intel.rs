@@ -1657,16 +1657,30 @@ pub fn build_hist_index(root: &Path, hist_path: &Path) {
     };
     let text = String::from_utf8_lossy(&out);
     let mut co: FxHashMap<(String, String), f32> = FxHashMap::default();
-    let mut msg_toks: FxHashMap<String, FxHashMap<String, u32>> = FxHashMap::default();
+    let mut msg_toks: FxHashMap<String, FxHashMap<String, f32>> = FxHashMap::default();
 
-    let flush_commit = |subj: &str,
+    let flush_commit = |commit_idx: usize,
+                        subj: &str,
                         files: &[String],
                         co: &mut FxHashMap<(String, String), f32>,
-                        msg_toks: &mut FxHashMap<String, FxHashMap<String, u32>>| {
+                        msg_toks: &mut FxHashMap<String, FxHashMap<String, f32>>| {
         if files.is_empty() || files.len() > 20 {
             return;
         }
-        let w = 1.0f32 / (files.len() as f32).sqrt();
+        // H166 (Repo Memory, ICLR 2026): exponential recency decay + bug-fix churn multiplier.
+        let recency = (-(commit_idx as f32) / 250.0).exp();
+        let subj_low = subj.to_ascii_lowercase();
+        let is_fix = subj_low.contains("fix")
+            || subj_low.contains("bug")
+            || subj_low.contains("regression")
+            || subj_low.contains("crash")
+            || subj_low.contains("error")
+            || subj_low.contains("broken")
+            || subj_low.contains("panic")
+            || subj_low.contains("hotfix");
+        let fix_mult = if is_fix { 1.6f32 } else { 1.0f32 };
+        let cw = recency * fix_mult;
+        let w = cw / (files.len() as f32).sqrt();
         for i in 0..files.len() {
             for j in (i + 1)..files.len() {
                 let (a, b) = if files[i] <= files[j] {
@@ -1677,23 +1691,18 @@ pub fn build_hist_index(root: &Path, hist_path: &Path) {
                 *co.entry((a.to_string(), b.to_string())).or_insert(0.0) += w;
             }
         }
-        let mut toks: Vec<String> = Vec::new();
-        for raw in subj.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-            if raw.len() < 4 {
-                continue;
-            }
-            let low = raw.to_ascii_lowercase();
-            if !is_hist_stop(&low) {
-                toks.push(low);
-            }
-        }
+        // H165: camelCase/snake_case aware semantic memory tokens from commit subjects.
+        let mut toks: Vec<String> = split_ident_tokens(subj)
+            .into_iter()
+            .filter(|t| t.len() >= 4 && !is_hist_stop(t))
+            .collect();
         toks.sort();
         toks.dedup();
         if !toks.is_empty() {
             for f in files {
                 let entry = msg_toks.entry(f.clone()).or_default();
                 for t in &toks {
-                    *entry.entry(t.clone()).or_insert(0) += 1;
+                    *entry.entry(t.clone()).or_insert(0.0) += cw;
                 }
             }
         }
@@ -1701,9 +1710,13 @@ pub fn build_hist_index(root: &Path, hist_path: &Path) {
 
     let mut cur_subj = String::new();
     let mut cur_files: Vec<String> = Vec::new();
+    let mut commit_idx = 0usize;
     for line in text.lines() {
         if let Some(s) = line.strip_prefix("__Z__") {
-            flush_commit(&cur_subj, &cur_files, &mut co, &mut msg_toks);
+            flush_commit(commit_idx, &cur_subj, &cur_files, &mut co, &mut msg_toks);
+            if !cur_subj.is_empty() {
+                commit_idx += 1;
+            }
             cur_subj = s.to_string();
             cur_files.clear();
         } else {
@@ -1713,9 +1726,9 @@ pub fn build_hist_index(root: &Path, hist_path: &Path) {
             }
         }
     }
-    flush_commit(&cur_subj, &cur_files, &mut co, &mut msg_toks);
+    flush_commit(commit_idx, &cur_subj, &cur_files, &mut co, &mut msg_toks);
 
-    let mut co_vec: Vec<((String, String), f32)> = co.into_iter().filter(|(_, w)| *w >= 0.5).collect();
+    let mut co_vec: Vec<((String, String), f32)> = co.into_iter().filter(|(_, w)| *w >= 0.4).collect();
     co_vec.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     co_vec.truncate(200);
 
@@ -1723,12 +1736,12 @@ pub fn build_hist_index(root: &Path, hist_path: &Path) {
     for ((a, b), w) in co_vec {
         buf.push_str(&format!("CO\t{a}\t{b}\t{w:.3}\n"));
     }
-    let mut files_sorted: Vec<(String, FxHashMap<String, u32>)> = msg_toks.into_iter().collect();
+    let mut files_sorted: Vec<(String, FxHashMap<String, f32>)> = msg_toks.into_iter().collect();
     files_sorted.sort_by(|a, b| a.0.cmp(&b.0));
     for (f, tm) in files_sorted {
-        let mut tv: Vec<(String, u32)> = tm.into_iter().collect();
-        tv.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        tv.truncate(12);
+        let mut tv: Vec<(String, f32)> = tm.into_iter().collect();
+        tv.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+        tv.truncate(15);
         if !tv.is_empty() {
             let joined: Vec<&str> = tv.iter().map(|(t, _)| t.as_str()).collect();
             buf.push_str(&format!("MSG\t{f}\t{}\n", joined.join(" ")));

@@ -165,3 +165,24 @@ TS 106× · JS 81× · Rust 48× · Python 23× · Go 10×. Limite inferior cons
 contabiliza leituras de arquivos errados durante exploração sem mapa (o que o `loc`
 elimina), nem o `ctx`/`x` que substitui leituras integrais posteriores.
 Artefatos: `bench_out/deepswe113/{token_demo.py,token_demo.jsonl}`.
+
+## 9. Rodada Oficial `v210` (`ZINV3` BM25F no-coord + H011–H034 + H161/162/165–168/171)
+
+Zero LLM, zero GPU, zero reranker, binário Rust zero-dep **1.3 MB**, `avg_q` **5.47ms**.
+Artefato: `bench_out/v210_full2294.jsonl`.
+
+| Split | `dqp2` Any@1 / @5 / @10 | **`v210` Any@1 / @5 / @10** | Δ Any@1 / @5 / @10 | MRR@10 |
+|---|---|---|---|---:|
+| **Full (n=2294)** | 55.23% / 82.82% / 88.97% | **58.81% / 84.31% / 90.54%** | **+3.57 / +1.48 / +1.57pp** | **0.6961** (+0.0276) |
+| **Verified (n=500)** | 55.40% / 83.80% / 89.60% | **59.60% / 85.00% / 92.00%** | **+4.20 / +1.20 / +2.40pp** | — |
+| **Lite (n=300)** | 51.67% / 78.67% / 85.33% | **53.33% / 80.33% / 87.00%** | **+1.67 / +1.67 / +1.67pp** | — |
+
+- McNemar pareado Full (`n=2294`):
+  - **Any@1**: `+140/-58`, **`p = 8.592e-09`**
+  - **Any@5**: `+66/-32`, **`p = 7.699e-04`**
+  - **Any@10**: `+49/-13`, **`p = 4.818e-06`**
+- `Rec@1/5/10`: **49.21% / 75.59% / 83.55%** · `All@1/5/10`: **43.29% / 68.57% / 76.98%** · Miss@10: `253 → 217` (**-14.2%**).
+- Por tier:
+  - `cited` (n=1361): **69.43% / 92.58% / 96.47%** (`+3.53pp @1`, `p = 2.44e-05`)
+  - `uncited` (n=933): **43.30% / 72.24% / 81.89%** (`+3.64pp @1`, `p = 9.61e-05`; `+2.57pp @10`, `p = 1.16e-04`)
+- `DeepSWE-113` (cache `ZINV2`, out-of-distribution): **Any@1 66.4% · Any@5 89.4% · Any@10 93.8% · Rec@10 46.6%**.

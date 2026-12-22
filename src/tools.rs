@@ -1288,6 +1288,29 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     });
                     if exact {
                         *score += 0.18;
+                    } else if eff_stem.len() >= 5 && eff_stem.is_ascii() {
+                        // H171 (Luxical-style): lightweight char 4-gram Jaccard vs basename for typos/stems
+                        let sb = eff_stem.as_bytes();
+                        let s_n = sb.len() - 3;
+                        let hit4 = hints.iter().any(|h| {
+                            if h.len() < 6 || !h.is_ascii() || h.contains('/') || h.contains('.') {
+                                return false;
+                            }
+                            let hb = h.as_bytes();
+                            let h_n = hb.len() - 3;
+                            let mut inter = 0usize;
+                            for i in 0..s_n {
+                                let g = &sb[i..i + 4];
+                                if hb.windows(4).any(|w| w == g) {
+                                    inter += 1;
+                                }
+                            }
+                            let union = s_n + h_n - inter.min(s_n.min(h_n));
+                            union > 0 && (inter as f32 / union as f32) >= 0.45
+                        });
+                        if hit4 {
+                            *score += 0.04;
+                        }
                     }
                 }
             }
@@ -1478,11 +1501,10 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                 }
             }
-            // Stage-3 soft 1-hop CSR boost (HOP_W=0.05) for candidates in Rank 6..25 that:
-            // (1) already have positive lexical signal (bm25 > 0) and
-            // (2) are directly connected (1 undirected hop) to a Top-3 file.
+            // Stage-3 soft 1-hop CSR boost with H162 LARGER active-set confidence gating:
+            // only expand neighborhood when top anchor confidence is strong (>= 0.70).
             const HOP_W: f32 = 0.05;
-            if v.len() > 5 {
+            if v.len() > 5 && v[0].1 >= 0.70 {
                 let mut pid_of: crate::graph::FxHashMap<&str, usize> = crate::graph::FxHashMap::default();
                 for (pid, &p) in fg.paths.iter().enumerate() {
                     pid_of.insert(p, pid);

@@ -10,8 +10,10 @@ Tokens estimated at ~4 chars/token (conservative for code/text).
 """
 import json, os, random, re, subprocess, shutil, time, tomllib
 
-BASE = "/home/rodrigues/scratch/deep-swe"
-ZINCOS = "/home/rodrigues/Zincos/target/release/zincos"
+HOME = os.path.expanduser("~")
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+BASE = os.environ.get("DEEPSWE_DIR", os.path.join(HOME, "scratch", "deep-swe"))
+ZINCOS = os.environ.get("ZINCOS_BIN", os.path.join(REPO_ROOT, "target", "release", "zincos"))
 REPOS = os.path.join(BASE, "zincos_bench_repos")
 OUT = "token_demo.jsonl"
 GOLD_RE = re.compile(r"^diff --git a/(.+?) b/", re.M)

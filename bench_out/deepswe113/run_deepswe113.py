@@ -12,13 +12,15 @@ Arms (per task, same clone):
 """
 import json, os, re, shutil, subprocess, sys, time, tomllib
 
-BASE = os.environ.get("DEEPSWE_DIR", "/home/rodrigues/scratch/deep-swe")
+HOME = os.path.expanduser("~")
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+BASE = os.environ.get("DEEPSWE_DIR", os.path.join(HOME, "scratch", "deep-swe"))
 TASKS = os.path.join(BASE, "tasks")
 REPOS = os.path.join(BASE, "zincos_bench_repos")
 OUT = os.path.join(BASE, "zincos_bench_out")
 IDX = os.path.join(OUT, "idx")
-BIN_CUR = os.environ.get("ZINCOS_BIN", "/home/rodrigues/Zincos/target/release/zincos")
-BIN_OLD = os.environ.get("ZINCOS_OLD_BIN", "/home/rodrigues/scratch/zincos_bench/bins/zincos_main")
+BIN_CUR = os.environ.get("ZINCOS_BIN", os.path.join(REPO_ROOT, "target", "release", "zincos"))
+BIN_OLD = os.environ.get("ZINCOS_OLD_BIN", os.path.join(HOME, "scratch", "zincos_bench", "bins", "zincos_main"))
 
 GOLD_RE = re.compile(r"^diff --git a/(.+?) b/", re.M)
 TOK_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")

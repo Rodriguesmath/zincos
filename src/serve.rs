@@ -579,6 +579,155 @@ pub fn try_query_daemon(idx_path: &Path, goal: &str, limit: usize, coarse: bool,
     }
 }
 
+fn extract_raw_id(line: &str) -> Option<String> {
+    let pos = line.find("\"id\"")?;
+    let rest = line[pos + 4..].trim_start().strip_prefix(':')?.trim_start();
+    if let Some(s) = rest.strip_prefix('"') {
+        let mut out = String::from("\"");
+        let mut esc = false;
+        for ch in s.chars() {
+            out.push(ch);
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                return Some(out);
+            }
+        }
+        None
+    } else {
+        let end = rest.find(|c: char| c == ',' || c == '}' || c.is_whitespace()).unwrap_or(rest.len());
+        let tok = &rest[..end];
+        if tok.is_empty() { None } else { Some(tok.to_string()) }
+    }
+}
+
+fn mcp_tools_list_json() -> &'static str {
+    concat!(
+        r#"{"tools":["#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"budget":{"type":"integer","default":2000}},"required":["task"]}},"#,
+        r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
+        r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
+        r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"topo":{"type":"boolean","default":false}}}},"#,
+        r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false}},"required":["pattern"]}},"#,
+        r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."}},"required":["pattern"]}}"#,
+        r#"]}"#
+    )
+}
+
+fn mcp_tool_result(id: &str, text: &str, is_error: bool) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{}"}}],"isError":{is_error}}}}}"#,
+        json_esc_local(text)
+    )
+}
+
+fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> Option<String> {
+    let t = line.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let method = extract_str(t, "method").unwrap_or_default();
+    let id_opt = extract_raw_id(t);
+    // Notifications have no id -> no response per JSON-RPC 2.0
+    let id = id_opt?;
+
+    match method.as_str() {
+        "initialize" => Some(format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"zincos","version":"{}"}}}}}}"#,
+            env!("CARGO_PKG_VERSION")
+        )),
+        "ping" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)),
+        "tools/list" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{}}}"#, mcp_tools_list_json())),
+        "tools/call" => {
+            let params = t.find("\"params\"").map(|i| &t[i..]).unwrap_or(t);
+            let tool = extract_str(params, "name").unwrap_or_default();
+            let args = params.find("\"arguments\"").map(|i| &params[i..]).unwrap_or(params);
+            let res: Result<String, String> = match tool.as_str() {
+                "zincos_loc" => {
+                    let q = extract_str(args, "query").unwrap_or_default();
+                    let n = extract_num(args, "n").unwrap_or(10);
+                    let coarse = extract_bool(args, "coarse");
+                    if ram.is_none() {
+                        match RamIndex::load(idx_path) {
+                            Ok(r) => *ram = Some(r),
+                            Err(e) => {
+                                return Some(mcp_tool_result(
+                                    &id,
+                                    &format!("Index not ready ({e}). Run `zincos b .` first."),
+                                    true,
+                                ));
+                            }
+                        }
+                    }
+                    let r = ram.as_mut().unwrap();
+                    r.loc(&q, n, coarse, false)
+                }
+                "zincos_ctx" => {
+                    let task = extract_str(args, "task").unwrap_or_default();
+                    let budget = extract_num(args, "budget").unwrap_or(2000);
+                    crate::intel::cmd_ctx(&task, idx_path, budget)
+                }
+                "zincos_sig" => {
+                    let p = extract_str(args, "path").unwrap_or_default();
+                    let compact = if args.contains("\"compact\"") { extract_bool(args, "compact") } else { true };
+                    tools::cmd_sig_opts(Path::new(&p), compact)
+                }
+                "zincos_anchor" => {
+                    let target = extract_str(args, "target").unwrap_or_default();
+                    crate::intel::cmd_anchor(&target)
+                }
+                "zincos_impact" => {
+                    let topo = extract_bool(args, "topo");
+                    tools::cmd_impact(idx_path, &[], topo)
+                }
+                "zincos_grep" => {
+                    let pat = extract_str(args, "pattern").unwrap_or_default();
+                    let root = extract_str(args, "path").unwrap_or_else(|| ".".to_string());
+                    let opts = tools::GrepOpts {
+                        code_only: extract_bool(args, "code_only"),
+                        ..tools::GrepOpts::default()
+                    };
+                    tools::cmd_grep_opts(&pat, Path::new(&root), &opts).map(|g| g.out)
+                }
+                "zincos_find" => {
+                    let pat = extract_str(args, "pattern").unwrap_or_default();
+                    let root = extract_str(args, "path").unwrap_or_else(|| ".".to_string());
+                    tools::cmd_find(&pat, Path::new(&root)).map(|g| g.out)
+                }
+                other => Err(format!("unknown tool: {other}")),
+            };
+            Some(match res {
+                Ok(out) => mcp_tool_result(&id, &out, false),
+                Err(e) => mcp_tool_result(&id, &e, true),
+            })
+        }
+        _ => Some(format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32601,"message":"Method not found: {}"}}}}"#,
+            json_esc_local(&method)
+        )),
+    }
+}
+
+/// Minimal zero-dependency MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio.
+pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
+    // Load eagerly when available so first `zincos_loc` is sub-millisecond, but don't fail startup if unindexed.
+    let mut ram = RamIndex::load(idx_path).ok();
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| format!("stdin:{e}"))?;
+        if let Some(resp) = mcp_handle_line(&mut ram, idx_path, &line) {
+            let _ = writeln!(out, "{resp}");
+            let _ = out.flush();
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,5 +759,30 @@ mod tests {
         let (_, q2) = handle_line(&mut ram, r#"{"cmd":"quit"}"#);
         assert!(q2);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_jsonrpc_protocol_works() {
+        let mut ram = None;
+        let fake_idx = Path::new("/tmp/zincos_nonexistent_mcp_idx");
+        let init = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        ).unwrap();
+        assert!(init.contains("\"protocolVersion\":\"2024-11-05\"") && init.contains("\"id\":1"));
+        assert!(mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+        let list = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"#).unwrap();
+        assert!(list.contains("zincos_loc") && list.contains("zincos_sig") && list.contains("\"id\":\"abc\""));
+        let ping = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).unwrap();
+        assert!(ping.contains("\"result\":{}"));
+        let unkn = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#).unwrap();
+        assert!(unkn.contains("-32601"));
+        let missing = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zincos_loc","arguments":{"query":"foo"}}}"#,
+        ).unwrap();
+        assert!(missing.contains("\"isError\":true") && missing.contains("zincos b ."));
     }
 }

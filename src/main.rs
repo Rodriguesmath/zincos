@@ -644,6 +644,18 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "mcp" => {
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            match serve::serve_mcp(&idx) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "eval" => {
             if args.len() < 2 {
                 eprintln!("ERR: usage: zincos eval <cases.jsonl> [-i idx]");
@@ -892,6 +904,8 @@ fn print_help() {
          zincos f [--json] <pat> [dir]                          find files by path (a|b)\n\
          zincos g <pat> [dir|file] | d [args] | impact [--topo] grep / diff / change-impact\n\
          zincos init claude|gemini [--print]                    agent instruction snippet\n\
+         zincos serve [-i idx] --stdio|--sock p|--batch f       RAM-resident JSONL server\n\
+         zincos mcp [-i idx]                                    MCP JSON-RPC 2.0 server (stdio)\n\
          zincos eval <cases.jsonl> [-i idx]                     local localization benchmark\n\
          zincos s [-i idx] [--json] | gain                      stats / token savings"
     );

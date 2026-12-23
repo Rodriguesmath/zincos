@@ -233,7 +233,28 @@ zincos s [-i idx] | gain
 zincos serve [-i idx] --stdio
 zincos serve [-i idx] --sock /tmp/zincos.sock [--idle-sec N]
 zincos serve [-i idx] --batch queries.jsonl [--threads 6]
+
+# Agent Integration (MCP stdio JSON-RPC 2.0 + instruction snippet + self-eval)
+zincos mcp [-i idx]                                              # tools: loc, ctx, sig, anchor, impact, grep, find
+zincos init claude|gemini [--print]                              # CLAUDE.md / GEMINI.md rule snippet
+zincos eval <cases.jsonl> [-i idx]                               # local Any@K / MRR self-check
 ```
+
+<details>
+<summary><b>MCP Client Configuration (Claude Code / Gemini CLI / Cursor / Antigravity)</b></summary>
+
+```json
+{
+  "mcpServers": {
+    "zincos": {
+      "command": "zincos",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+</details>
 
 **DSL Operators:** `?bm25[:n]` · `*query[:n]` (PPR) · `^n` (k-core) · `!id` (neighbors) · `>id[:d]` (out BFS) · `<id[:d]` (in BFS) · `a~b[~c]` (shortest path / Steiner bridge) · `#n` (PageRank hubs) · `@K[:n]` (kind filter).
 **Kinds:** `F` file · `C` class/struct · `f` fn · `t` type/enum · `m` md · `v` val · **Edges:** `>` call · `i` import · `e` extend · `d` define · `x` export.

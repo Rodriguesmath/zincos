@@ -1064,33 +1064,105 @@ pub struct LocOpts {
 }
 
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
+    // Nível 2: if a live `zincos serve` Unix socket exists for standard queries, answer from RAM (~0.4ms).
+    #[cfg(unix)]
+    if opts.cascade.is_none() && opts.casc_thresh.is_none() && opts.seen_path.is_none() {
+        if let Some(hit) = crate::serve::try_query_daemon(idx_path, goal, limit, coarse, opts.conf) {
+            return Ok(hit);
+        }
+    }
+    // Nível 1 + Nível 3: single-open read-only `mmap` over `ZBND1` bundle when present.
+    let bnd_path = crate::serve::bundle_path_for(idx_path);
+    if bnd_path.is_file() {
+        if let Ok(mb) = crate::serve::MappedBuf::open_ro(&bnd_path) {
+            if let Some(sp) = crate::serve::parse_bundle_spans(mb.as_slice()) {
+                let all = mb.as_slice();
+                let raw_idx = &all[sp.idx.0..sp.idx.1];
+                let inv = &all[sp.inv.0..sp.inv.1];
+                let ninv = &all[sp.ninv.0..sp.ninv.1];
+                let hist_s = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
+                return cmd_loc_inner(
+                    goal,
+                    idx_path,
+                    raw_idx,
+                    if inv.is_empty() { None } else { Some(inv) },
+                    if ninv.is_empty() { None } else { Some(ninv) },
+                    if hist_s.is_empty() { None } else { Some(hist_s) },
+                    limit,
+                    coarse,
+                    opts,
+                );
+            }
+        }
+    }
     let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
     let inv_data = fs::read(&inv_path).ok();
-    let body_ranked = match inv_data.as_deref() {
+    let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
+    let ninv_data = fs::read(&ninv_path).ok();
+    let hist_path = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
+    let hist_data = fs::read_to_string(&hist_path).ok();
+    cmd_loc_inner(
+        goal,
+        idx_path,
+        &raw_idx,
+        inv_data.as_deref(),
+        ninv_data.as_deref(),
+        hist_data.as_deref(),
+        limit,
+        coarse,
+        opts,
+    )
+}
+
+/// Zero-IO entry point used by `RamIndex` (`zincos serve`) with all buffers resident in RAM.
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_loc_mem(
+    goal: &str,
+    raw_idx: &[u8],
+    inv_data: Option<&[u8]>,
+    ninv_data: Option<&[u8]>,
+    hist_data: Option<&str>,
+    limit: usize,
+    coarse: bool,
+    opts: &LocOpts,
+) -> Result<String, String> {
+    cmd_loc_inner(goal, Path::new("<ram>"), raw_idx, inv_data, ninv_data, hist_data, limit, coarse, opts)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_loc_inner(
+    goal: &str,
+    idx_path: &Path,
+    raw_idx: &[u8],
+    inv_data: Option<&[u8]>,
+    ninv_data: Option<&[u8]>,
+    hist_data: Option<&str>,
+    limit: usize,
+    coarse: bool,
+    opts: &LocOpts,
+) -> Result<String, String> {
+    let body_ranked = match inv_data {
         Some(buf) => crate::intel::query_inv_bm25_bytes(buf, goal, 60),
         None => Vec::new(),
     };
 
-    if let Some(inv_buf) = inv_data.as_deref() {
+    if let Some(inv_buf) = inv_data {
         if inv_buf.len() >= 6 && !inv_buf.starts_with(b"ZINV3\0") && !inv_buf.starts_with(b"ZINV2\0") {
-            eprintln!("W:stale inv schema at {} (run `zincos b` to rebuild)", inv_path.display());
+            eprintln!("W:stale inv schema at {}.inv (run `zincos b` to rebuild)", idx_path.display());
         }
     }
     if raw_idx.len() >= 4 && !raw_idx.starts_with(b"Z2C\0") && !raw_idx.starts_with(b"Z2B\0") {
         eprintln!("W:stale idx schema at {} (run `zincos b` to rebuild)", idx_path.display());
     }
     // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
-    if let Some(fg) = Graph::load_fast_loc(&raw_idx) {
-        let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
-        let ninv_data = fs::read(&ninv_path).ok();
-        if let Some(nb) = ninv_data.as_deref() {
+    if let Some(fg) = Graph::load_fast_loc(raw_idx) {
+        if let Some(nb) = ninv_data {
             if nb.len() >= 6 && !nb.starts_with(b"NINV1\0") {
-                eprintln!("W:stale ninv schema at {} (run `zincos b` to rebuild)", ninv_path.display());
+                eprintln!("W:stale ninv schema at {}.ninv (run `zincos b` to rebuild)", idx_path.display());
             }
         }
         let seeds = ninv_data
-            .as_deref()
             .and_then(|buf| Graph::query_node_inv_bytes(buf, goal, fg.n_nodes()))
             .unwrap_or_else(|| bm25_fast_loc(&fg, goal));
         let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
@@ -1523,10 +1595,9 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
             v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             // H073+H076+H084: subtle co-change & commit-message boost from cached `idx.hist`.
-            let hist_path = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
-            if hist_path.is_file() {
+            if let Some(hraw) = hist_data {
                 let top_seeds: Vec<&str> = v.iter().take(3).map(|(p, _)| *p).collect();
-                let hboost = crate::intel::query_hist_boost(&hist_path, goal, &top_seeds);
+                let hboost = crate::intel::query_hist_boost_str(hraw, goal, &top_seeds);
                 if !hboost.is_empty() {
                     let hmap: crate::graph::FxHashMap<&str, f32> =
                         hboost.iter().map(|(k, w)| (k.as_str(), *w)).collect();

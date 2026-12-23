@@ -30,6 +30,7 @@ zincos mem [add "<err>" "<fix>" | clear | <q>]         # episodic error->fix mem
 zincos f <pat> [dir]                                   # find files by path (a|b, exit 0/1/2)
 zincos g [-l|-c|-w] [--code] [-C n] [--glob p] <pat> [dir|file]  # compact literal search (a|b, exit 0/1/2)
 zincos d [args] | impact [--topo]                      # diff / change-impact+UNTESTED+RUN
+zincos serve [-i idx] [--stdio | --sock p] [--idle-sec N]  # RAM-resident ZBND1+mmap JSONL server (auto-reload mtime)
 zincos s [-i idx] | gain                               # stats / measured token savings (grouped baselines)
 ```
 

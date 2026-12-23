@@ -1770,10 +1770,15 @@ pub fn build_hist_index(root: &Path, hist_path: &Path) {
 
 /// Query `idx.hist` for conservative co-change and commit-message boosts.
 pub fn query_hist_boost(hist_path: &Path, query: &str, seeds: &[&str]) -> Vec<(String, f32)> {
-    use crate::graph::FxHashMap;
     let Ok(raw) = fs::read_to_string(hist_path) else {
         return Vec::new();
     };
+    query_hist_boost_str(&raw, query, seeds)
+}
+
+/// Zero-IO variant of `query_hist_boost` operating on an already-loaded `idx.hist` buffer.
+pub fn query_hist_boost_str(raw: &str, query: &str, seeds: &[&str]) -> Vec<(String, f32)> {
+    use crate::graph::FxHashMap;
     let q_toks: HashSet<String> = crate::dsl::split_ident_tokens(query)
         .into_iter()
         .filter(|t| t.len() >= 4 && !is_hist_stop(t))

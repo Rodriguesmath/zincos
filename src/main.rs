@@ -2,6 +2,7 @@ mod dsl;
 mod graph;
 mod intel;
 mod scan;
+mod serve;
 mod tools;
 
 use graph::Graph;
@@ -83,6 +84,7 @@ fn main() -> ExitCode {
             }
             let hist_path = PathBuf::from(format!("{}.hist", out_path.display()));
             intel::build_hist_index(&root, &hist_path);
+            let _ = serve::write_bundle(&out_path);
             let _ = fs::write(&mt_path, cur_manifest);
             let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
             println!(
@@ -602,6 +604,37 @@ fn main() -> ExitCode {
                 Err(e) => {
                     eprintln!("ERR: {e}");
                     ExitCode::from(2)
+                }
+            }
+        }
+        "serve" => {
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            let stdio = args[1..].iter().any(|a| a == "--stdio");
+            let res = if stdio {
+                serve::serve_stdio(&idx)
+            } else {
+                #[cfg(unix)]
+                {
+                    let sock = find_flag(&args[1..], "--sock")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| serve::sock_path_for(&idx));
+                    let idle = find_flag(&args[1..], "--idle-sec")
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(600);
+                    serve::serve_unix(&idx, &sock, idle)
+                }
+                #[cfg(not(unix))]
+                {
+                    Err("unix socket not supported on this platform; use --stdio".to_string())
+                }
+            };
+            match res {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
                 }
             }
         }

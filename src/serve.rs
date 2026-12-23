@@ -1,0 +1,510 @@
+//! Nível 1 (H144 single-file bundle `ZBND1`), Nível 2 (RAM-resident `zincos serve`
+//! via Unix socket / `--stdio` JSONL), and Nível 3 (read-only Unix `mmap` zero-dep).
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use crate::graph::FxHashMap;
+use crate::tools::{self, LocOpts};
+
+const BND_MAGIC: &[u8; 6] = b"ZBND1\0";
+const BND_VER: u16 = 1;
+const BND_HDR: usize = 40;
+
+pub fn bundle_path_for(idx_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.bnd", idx_path.display()))
+}
+
+pub fn sock_path_for(idx_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.sock", idx_path.display()))
+}
+
+/// Nível 1 (H144): pack `Z2C + ZINV3 + NINV1 + HIST` into one contiguous `ZBND1` file.
+pub fn write_bundle(idx_path: &Path) -> io::Result<PathBuf> {
+    let idx_b = fs::read(idx_path)?;
+    let inv_b = fs::read(format!("{}.inv", idx_path.display())).unwrap_or_default();
+    let ninv_b = fs::read(format!("{}.ninv", idx_path.display())).unwrap_or_default();
+    let hist_b = fs::read(format!("{}.hist", idx_path.display())).unwrap_or_default();
+
+    let idx_off = BND_HDR as u32;
+    let inv_off = idx_off.saturating_add(idx_b.len() as u32);
+    let ninv_off = inv_off.saturating_add(inv_b.len() as u32);
+    let hist_off = ninv_off.saturating_add(ninv_b.len() as u32);
+
+    let total = BND_HDR + idx_b.len() + inv_b.len() + ninv_b.len() + hist_b.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(BND_MAGIC);
+    out.extend_from_slice(&BND_VER.to_le_bytes());
+    out.extend_from_slice(&idx_off.to_le_bytes());
+    out.extend_from_slice(&(idx_b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&inv_off.to_le_bytes());
+    out.extend_from_slice(&(inv_b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&ninv_off.to_le_bytes());
+    out.extend_from_slice(&(ninv_b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&hist_off.to_le_bytes());
+    out.extend_from_slice(&(hist_b.len() as u32).to_le_bytes());
+    out.extend_from_slice(&idx_b);
+    out.extend_from_slice(&inv_b);
+    out.extend_from_slice(&ninv_b);
+    out.extend_from_slice(&hist_b);
+
+    let out_path = bundle_path_for(idx_path);
+    fs::write(&out_path, out)?;
+    Ok(out_path)
+}
+
+#[derive(Clone, Copy)]
+pub struct BundleSpans {
+    pub idx: (usize, usize),
+    pub inv: (usize, usize),
+    pub ninv: (usize, usize),
+    pub hist: (usize, usize),
+}
+
+pub fn parse_bundle_spans(data: &[u8]) -> Option<BundleSpans> {
+    if data.len() < BND_HDR || !data.starts_with(BND_MAGIC) {
+        return None;
+    }
+    let ver = u16::from_le_bytes(data[6..8].try_into().ok()?);
+    if ver != BND_VER {
+        return None;
+    }
+    let pair = |o: usize| -> Option<(usize, usize)> {
+        let off = u32::from_le_bytes(data[o..o + 4].try_into().ok()?) as usize;
+        let len = u32::from_le_bytes(data[o + 4..o + 8].try_into().ok()?) as usize;
+        if off.checked_add(len)? > data.len() {
+            return None;
+        }
+        Some((off, off + len))
+    };
+    Some(BundleSpans {
+        idx: pair(8)?,
+        inv: pair(16)?,
+        ninv: pair(24)?,
+        hist: pair(32)?,
+    })
+}
+
+/// Nível 3: zero-dependency read-only Unix `mmap` with safe `Vec<u8>` fallback.
+pub enum MappedBuf {
+    #[cfg(unix)]
+    Mmap { ptr: *mut u8, len: usize },
+    Owned(Vec<u8>),
+}
+
+#[cfg(unix)]
+unsafe impl Send for MappedBuf {}
+#[cfg(unix)]
+unsafe impl Sync for MappedBuf {}
+
+#[cfg(unix)]
+extern "C" {
+    fn mmap(
+        addr: *mut core::ffi::c_void,
+        length: usize,
+        prot: core::ffi::c_int,
+        flags: core::ffi::c_int,
+        fd: core::ffi::c_int,
+        offset: i64,
+    ) -> *mut core::ffi::c_void;
+    fn munmap(addr: *mut core::ffi::c_void, length: usize) -> core::ffi::c_int;
+}
+
+impl MappedBuf {
+    pub fn open_ro(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let f = File::open(path)?;
+            let len = f.metadata()?.len() as usize;
+            if len == 0 {
+                return Ok(Self::Owned(Vec::new()));
+            }
+            const PROT_READ: core::ffi::c_int = 1;
+            const MAP_PRIVATE: core::ffi::c_int = 2;
+            const MAP_FAILED: isize = -1;
+            let ptr = unsafe {
+                mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    PROT_READ,
+                    MAP_PRIVATE,
+                    f.as_raw_fd(),
+                    0,
+                )
+            };
+            if (ptr as isize) != MAP_FAILED {
+                return Ok(Self::Mmap {
+                    ptr: ptr as *mut u8,
+                    len,
+                });
+            }
+        }
+        Ok(Self::Owned(fs::read(path)?))
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            #[cfg(unix)]
+            Self::Mmap { ptr, len } => unsafe { std::slice::from_raw_parts(*ptr, *len) },
+            Self::Owned(v) => v.as_slice(),
+        }
+    }
+}
+
+impl Drop for MappedBuf {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Self::Mmap { ptr, len } = *self {
+            if len > 0 {
+                unsafe {
+                    munmap(ptr as *mut core::ffi::c_void, len);
+                }
+            }
+        }
+    }
+}
+
+/// Nível 2: RAM-resident index snapshot with mtime-based auto-reload and query cache.
+pub struct RamIndex {
+    idx_path: PathBuf,
+    bnd_path: PathBuf,
+    mtime: Option<SystemTime>,
+    bundle: Option<(MappedBuf, BundleSpans)>,
+    idx_fallback: Vec<u8>,
+    inv_fallback: Vec<u8>,
+    ninv_fallback: Vec<u8>,
+    hist_fallback: String,
+    cache: FxHashMap<String, String>,
+    pub reloads: u64,
+    pub cache_hits: u64,
+    pub queries: u64,
+}
+
+impl RamIndex {
+    pub fn load(idx_path: &Path) -> Result<Self, String> {
+        let mut s = Self {
+            idx_path: idx_path.to_path_buf(),
+            bnd_path: bundle_path_for(idx_path),
+            mtime: None,
+            bundle: None,
+            idx_fallback: Vec::new(),
+            inv_fallback: Vec::new(),
+            ninv_fallback: Vec::new(),
+            hist_fallback: String::new(),
+            cache: FxHashMap::default(),
+            reloads: 0,
+            cache_hits: 0,
+            queries: 0,
+        };
+        s.reload()?;
+        Ok(s)
+    }
+
+    fn current_mtime(&self) -> Option<SystemTime> {
+        if self.bnd_path.is_file() {
+            fs::metadata(&self.bnd_path).and_then(|m| m.modified()).ok()
+        } else {
+            fs::metadata(&self.idx_path).and_then(|m| m.modified()).ok()
+        }
+    }
+
+    pub fn check_reload(&mut self) -> Result<bool, String> {
+        let cur = self.current_mtime();
+        if cur != self.mtime {
+            self.reload()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn reload(&mut self) -> Result<(), String> {
+        self.cache.clear();
+        if self.bnd_path.is_file() {
+            let mb = MappedBuf::open_ro(&self.bnd_path).map_err(|e| format!("mmap:{e}"))?;
+            if let Some(spans) = parse_bundle_spans(mb.as_slice()) {
+                self.mtime = fs::metadata(&self.bnd_path).and_then(|m| m.modified()).ok();
+                self.bundle = Some((mb, spans));
+                self.idx_fallback.clear();
+                self.inv_fallback.clear();
+                self.ninv_fallback.clear();
+                self.hist_fallback.clear();
+                self.reloads += 1;
+                return Ok(());
+            }
+        }
+        self.bundle = None;
+        self.idx_fallback = fs::read(&self.idx_path).map_err(|e| format!("load:{e}"))?;
+        self.inv_fallback = fs::read(format!("{}.inv", self.idx_path.display())).unwrap_or_default();
+        self.ninv_fallback = fs::read(format!("{}.ninv", self.idx_path.display())).unwrap_or_default();
+        self.hist_fallback = fs::read_to_string(format!("{}.hist", self.idx_path.display())).unwrap_or_default();
+        self.mtime = fs::metadata(&self.idx_path).and_then(|m| m.modified()).ok();
+        self.reloads += 1;
+        Ok(())
+    }
+
+    pub fn loc(&mut self, goal: &str, limit: usize, coarse: bool, conf: bool) -> Result<String, String> {
+        let _ = self.check_reload();
+        self.queries += 1;
+        let cache_key = format!("{limit}:{coarse}:{conf}:{goal}");
+        if let Some(hit) = self.cache.get(&cache_key) {
+            self.cache_hits += 1;
+            return Ok(hit.clone());
+        }
+        let opts = LocOpts { conf, ..Default::default() };
+        let res = if let Some((ref mb, sp)) = self.bundle {
+            let all = mb.as_slice();
+            let raw_idx = &all[sp.idx.0..sp.idx.1];
+            let inv = &all[sp.inv.0..sp.inv.1];
+            let ninv = &all[sp.ninv.0..sp.ninv.1];
+            let hist_s = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
+            tools::cmd_loc_mem(
+                goal,
+                raw_idx,
+                if inv.is_empty() { None } else { Some(inv) },
+                if ninv.is_empty() { None } else { Some(ninv) },
+                if hist_s.is_empty() { None } else { Some(hist_s) },
+                limit,
+                coarse,
+                &opts,
+            )?
+        } else {
+            tools::cmd_loc_mem(
+                goal,
+                &self.idx_fallback,
+                if self.inv_fallback.is_empty() { None } else { Some(&self.inv_fallback) },
+                if self.ninv_fallback.is_empty() { None } else { Some(&self.ninv_fallback) },
+                if self.hist_fallback.is_empty() { None } else { Some(&self.hist_fallback) },
+                limit,
+                coarse,
+                &opts,
+            )?
+        };
+        if self.cache.len() >= 256 {
+            self.cache.clear();
+        }
+        self.cache.insert(cache_key, res.clone());
+        Ok(res)
+    }
+
+    pub fn stats_json(&self) -> String {
+        let mode = if self.bundle.is_some() { "zbnd1_mmap" } else { "ram_sidecars" };
+        let bytes = match &self.bundle {
+            Some((mb, _)) => mb.as_slice().len(),
+            None => self.idx_fallback.len() + self.inv_fallback.len() + self.ninv_fallback.len() + self.hist_fallback.len(),
+        };
+        format!(
+            "{{\"ok\":true,\"mode\":\"{mode}\",\"bytes\":{bytes},\"queries\":{},\"cache_hits\":{},\"reloads\":{}}}",
+            self.queries, self.cache_hits, self.reloads
+        )
+    }
+}
+
+fn json_esc_local(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn extract_str(line: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":");
+    let pos = line.find(&pat)? + pat.len();
+    let rest = line[pos..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            return Some(out);
+        }
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(x) => out.push(x),
+                None => break,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    None
+}
+
+fn extract_num(line: &str, key: &str) -> Option<usize> {
+    let pat = format!("\"{key}\":");
+    let pos = line.find(&pat)? + pat.len();
+    let rest = line[pos..].trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn extract_bool(line: &str, key: &str) -> bool {
+    let pat = format!("\"{key}\":");
+    let Some(pos) = line.find(&pat) else { return false };
+    line[pos + pat.len()..].trim_start().starts_with("true")
+}
+
+/// Handle one JSONL request line and return `(response_json, should_quit)`.
+pub fn handle_line(ram: &mut RamIndex, line: &str) -> (String, bool) {
+    let t = line.trim();
+    if t.is_empty() {
+        return (String::new(), false);
+    }
+    let cmd = extract_str(t, "cmd").unwrap_or_else(|| "loc".to_string());
+    match cmd.as_str() {
+        "ping" => ("{\"ok\":true,\"pong\":true}".to_string(), false),
+        "stats" => (ram.stats_json(), false),
+        "quit" | "stop" => ("{\"ok\":true,\"bye\":true}".to_string(), true),
+        "loc" => {
+            let q = extract_str(t, "q").unwrap_or_default();
+            if q.is_empty() {
+                return ("{\"ok\":false,\"err\":\"missing q\"}".to_string(), false);
+            }
+            let n = extract_num(t, "n").unwrap_or(10);
+            let coarse = extract_bool(t, "coarse");
+            let conf = extract_bool(t, "conf");
+            let t0 = Instant::now();
+            match ram.loc(&q, n, coarse, conf) {
+                Ok(out) => {
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    (format!("{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}", json_esc_local(&out)), false)
+                }
+                Err(e) => (format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)), false),
+            }
+        }
+        other => (format!("{{\"ok\":false,\"err\":\"unknown cmd: {}\"}}", json_esc_local(other)), false),
+    }
+}
+
+pub fn serve_stdio(idx_path: &Path) -> Result<(), String> {
+    let mut ram = RamIndex::load(idx_path)?;
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let Ok(l) = line else { break };
+        let (resp, quit) = handle_line(&mut ram, &l);
+        if !resp.is_empty() {
+            let _ = writeln!(out, "{resp}");
+            let _ = out.flush();
+        }
+        if quit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn serve_unix(idx_path: &Path, sock_path: &Path, idle_sec: u64) -> Result<(), String> {
+    use std::os::unix::net::UnixListener;
+    let mut ram = RamIndex::load(idx_path)?;
+    let _ = fs::remove_file(sock_path);
+    if let Some(parent) = sock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let listener = UnixListener::bind(sock_path).map_err(|e| format!("bind:{e}"))?;
+    listener.set_nonblocking(true).map_err(|e| format!("nonblock:{e}"))?;
+    let mut last_active = Instant::now();
+    let mut buf = String::new();
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                last_active = Instant::now();
+                let _ = stream.set_nonblocking(false);
+                buf.clear();
+                let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("clone:{e}"))?);
+                if reader.read_line(&mut buf).is_ok() && !buf.is_empty() {
+                    let (resp, quit) = handle_line(&mut ram, &buf);
+                    let _ = writeln!(stream, "{resp}");
+                    let _ = stream.flush();
+                    if quit {
+                        break;
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if idle_sec > 0 && last_active.elapsed().as_secs() >= idle_sec {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(e) => return Err(format!("accept:{e}")),
+        }
+    }
+    let _ = fs::remove_file(sock_path);
+    Ok(())
+}
+
+/// Optional fast client path: send one JSONL `loc` request to a live Unix socket.
+#[cfg(unix)]
+pub fn try_query_daemon(idx_path: &Path, goal: &str, limit: usize, coarse: bool, conf: bool) -> Option<String> {
+    use std::os::unix::net::UnixStream;
+    let sp = sock_path_for(idx_path);
+    if !sp.exists() {
+        return None;
+    }
+    let mut stream = UnixStream::connect(&sp).ok()?;
+    let req = format!(
+        "{{\"cmd\":\"loc\",\"q\":\"{}\",\"n\":{limit},\"coarse\":{coarse},\"conf\":{conf}}}\n",
+        json_esc_local(goal)
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    stream.flush().ok()?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).ok()?;
+    if resp.contains("\"ok\":true") {
+        extract_str(&resp, "out")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zbnd1_mmap_and_ram_index_work() {
+        let tmp = std::env::temp_dir().join(format!("zincos_srv_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/auth.rs"), "pub fn check_token(tok: &str) -> bool { !tok.is_empty() }\n").unwrap();
+        let idx = tmp.join("idx");
+        let inv = PathBuf::from(format!("{}.inv", idx.display()));
+        let g = crate::scan::scan_dir_with_inv(&tmp, Some(&inv));
+        g.save(&idx).unwrap();
+        let bnd = write_bundle(&idx).unwrap();
+        assert!(bnd.is_file());
+        let mb = MappedBuf::open_ro(&bnd).unwrap();
+        let sp = parse_bundle_spans(mb.as_slice()).unwrap();
+        assert_eq!(sp.idx.1 - sp.idx.0, fs::metadata(&idx).unwrap().len() as usize);
+
+        let mut ram = RamIndex::load(&idx).unwrap();
+        let (r1, q1) = handle_line(&mut ram, r#"{"cmd":"loc","q":"check_token","n":5,"coarse":true}"#);
+        assert!(!q1 && r1.contains("\"ok\":true") && r1.contains("src/auth.rs"), "got: {r1}");
+        let (r2, _) = handle_line(&mut ram, r#"{"cmd":"loc","q":"check_token","n":5,"coarse":true}"#);
+        assert!(r2.contains("src/auth.rs"));
+        assert_eq!(ram.cache_hits, 1);
+        let (st, _) = handle_line(&mut ram, r#"{"cmd":"stats"}"#);
+        assert!(st.contains("zbnd1_mmap"), "got: {st}");
+        let (_, q2) = handle_line(&mut ram, r#"{"cmd":"quit"}"#);
+        assert!(q2);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

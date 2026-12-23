@@ -173,6 +173,9 @@ pub struct RamIndex {
     bnd_path: PathBuf,
     mtime: Option<SystemTime>,
     bundle: Option<(MappedBuf, BundleSpans)>,
+    ram_fg: Option<crate::graph::OwnedFastLoc>,
+    ram_inv: Option<crate::intel::FlatInv3>,
+    ram_scratch: Option<tools::RamScratch>,
     idx_fallback: Vec<u8>,
     inv_fallback: Vec<u8>,
     ninv_fallback: Vec<u8>,
@@ -190,6 +193,9 @@ impl RamIndex {
             bnd_path: bundle_path_for(idx_path),
             mtime: None,
             bundle: None,
+            ram_fg: None,
+            ram_inv: None,
+            ram_scratch: None,
             idx_fallback: Vec::new(),
             inv_fallback: Vec::new(),
             ninv_fallback: Vec::new(),
@@ -225,6 +231,15 @@ impl RamIndex {
         if self.bnd_path.is_file() {
             let mb = MappedBuf::open_ro(&self.bnd_path).map_err(|e| format!("mmap:{e}"))?;
             if let Some(spans) = parse_bundle_spans(mb.as_slice()) {
+                let all = mb.as_slice();
+                let fg = crate::graph::OwnedFastLoc::from_bytes(&all[spans.idx.0..spans.idx.1]);
+                let inv = crate::intel::FlatInv3::from_zinv3_bytes(&all[spans.inv.0..spans.inv.1]);
+                self.ram_scratch = match (&fg, &inv) {
+                    (Some(g), Some(i)) => Some(tools::RamScratch::new(g.n_nodes(), g.paths.len(), i.n_files)),
+                    _ => None,
+                };
+                self.ram_fg = fg;
+                self.ram_inv = inv;
                 self.mtime = fs::metadata(&self.bnd_path).and_then(|m| m.modified()).ok();
                 self.bundle = Some((mb, spans));
                 self.idx_fallback.clear();
@@ -238,6 +253,14 @@ impl RamIndex {
         self.bundle = None;
         self.idx_fallback = fs::read(&self.idx_path).map_err(|e| format!("load:{e}"))?;
         self.inv_fallback = fs::read(format!("{}.inv", self.idx_path.display())).unwrap_or_default();
+        let fg = crate::graph::OwnedFastLoc::from_bytes(&self.idx_fallback);
+        let inv = crate::intel::FlatInv3::from_zinv3_bytes(&self.inv_fallback);
+        self.ram_scratch = match (&fg, &inv) {
+            (Some(g), Some(i)) => Some(tools::RamScratch::new(g.n_nodes(), g.paths.len(), i.n_files)),
+            _ => None,
+        };
+        self.ram_fg = fg;
+        self.ram_inv = inv;
         self.ninv_fallback = fs::read(format!("{}.ninv", self.idx_path.display())).unwrap_or_default();
         self.hist_fallback = fs::read_to_string(format!("{}.hist", self.idx_path.display())).unwrap_or_default();
         self.mtime = fs::metadata(&self.idx_path).and_then(|m| m.modified()).ok();
@@ -254,7 +277,20 @@ impl RamIndex {
             return Ok(hit.clone());
         }
         let opts = LocOpts { conf, ..Default::default() };
-        let res = if let Some((ref mb, sp)) = self.bundle {
+        let res = if let (Some(ref fg), Some(ref inv), Some(ref mut sc)) = (&self.ram_fg, &self.ram_inv, &mut self.ram_scratch) {
+            let (ninv_opt, hist_opt) = if let Some((ref mb, sp)) = self.bundle {
+                let all = mb.as_slice();
+                let n = &all[sp.ninv.0..sp.ninv.1];
+                let h = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
+                (if n.is_empty() { None } else { Some(n) }, if h.is_empty() { None } else { Some(h) })
+            } else {
+                (
+                    if self.ninv_fallback.is_empty() { None } else { Some(self.ninv_fallback.as_slice()) },
+                    if self.hist_fallback.is_empty() { None } else { Some(self.hist_fallback.as_str()) },
+                )
+            };
+            tools::cmd_loc_ram(goal, fg, inv, ninv_opt, hist_opt, sc, limit, coarse, conf)?
+        } else if let Some((ref mb, sp)) = self.bundle {
             let all = mb.as_slice();
             let raw_idx = &all[sp.idx.0..sp.idx.1];
             let inv = &all[sp.inv.0..sp.inv.1];

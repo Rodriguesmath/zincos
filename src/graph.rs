@@ -1317,6 +1317,189 @@ impl Graph {
     }
 }
 
+/// Reusable scratch arena for zero-alloc Forward Push PPR with touched-set clearing (FORA+/SpeedPPR style).
+pub struct PprScratch {
+    pub pi: Vec<f32>,
+    res: Vec<f32>,
+    in_q: Vec<bool>,
+    seen: Vec<u32>,
+    gen: u32,
+    touched: Vec<usize>,
+    q: VecDeque<usize>,
+}
+
+impl PprScratch {
+    pub fn new(n: usize) -> Self {
+        Self {
+            pi: vec![0.0f32; n],
+            res: vec![0.0f32; n],
+            in_q: vec![false; n],
+            seen: vec![0u32; n],
+            gen: 0,
+            touched: Vec::with_capacity(n.min(4096)),
+            q: VecDeque::with_capacity(1024),
+        }
+    }
+
+    pub fn ensure_len(&mut self, n: usize) {
+        if self.pi.len() < n {
+            self.pi.resize(n, 0.0);
+            self.res.resize(n, 0.0);
+            self.in_q.resize(n, false);
+            self.seen.resize(n, 0);
+        }
+    }
+
+    #[inline]
+    fn begin(&mut self) {
+        for u in self.touched.drain(..) {
+            self.pi[u] = 0.0;
+            self.res[u] = 0.0;
+            self.in_q[u] = false;
+        }
+        self.q.clear();
+        self.gen = self.gen.wrapping_add(1);
+        if self.gen == 0 {
+            self.seen.fill(0);
+            self.gen = 1;
+        }
+    }
+
+    #[inline]
+    fn touch(&mut self, u: usize) {
+        if self.seen[u] != self.gen {
+            self.seen[u] = self.gen;
+            self.touched.push(u);
+        }
+    }
+}
+
+/// Owned RAM-resident SoA + flat CSR graph (zero `load_fast_loc` per query, zero clone).
+pub struct OwnedFastLoc {
+    pub paths: Vec<String>,
+    pub path_noise: Vec<bool>,
+    pub kinds: Vec<u8>,
+    pub names: Vec<Vec<u8>>,
+    pub path_ids: Vec<u32>,
+    #[allow(dead_code)]
+    pub lines: Vec<u32>,
+    pub out_off: Vec<u32>,
+    pub out_dst: Vec<u32>,
+    pub in_off: Vec<u32>,
+    pub in_dst: Vec<u32>,
+    pub pid_of: FxHashMap<String, usize>,
+}
+
+impl OwnedFastLoc {
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
+        let fg = Graph::load_fast_loc(data)?;
+        let paths: Vec<String> = fg.paths.into_iter().map(str::to_string).collect();
+        let mut pid_of = FxHashMap::default();
+        pid_of.reserve(paths.len());
+        for (i, p) in paths.iter().enumerate() {
+            pid_of.insert(p.clone(), i);
+        }
+        Some(Self {
+            paths,
+            path_noise: fg.path_noise,
+            kinds: fg.kinds,
+            names: fg.names.into_iter().map(|b| b.to_vec()).collect(),
+            path_ids: fg.path_ids,
+            lines: fg.lines,
+            out_off: fg.out_off,
+            out_dst: fg.out_dst,
+            in_off: fg.in_off,
+            in_dst: fg.in_dst,
+            pid_of,
+        })
+    }
+
+    #[inline]
+    pub fn n_nodes(&self) -> usize {
+        self.kinds.len()
+    }
+
+    #[inline]
+    pub fn is_noise(&self, i: usize) -> bool {
+        self.kinds[i] == b'm' || *self.path_noise.get(self.path_ids[i] as usize).unwrap_or(&false)
+    }
+
+    #[inline]
+    pub fn degree(&self, u: usize) -> usize {
+        (self.out_off[u + 1] - self.out_off[u] + self.in_off[u + 1] - self.in_off[u]) as usize
+    }
+
+    /// Zero-alloc Forward Push PPR into `sc.pi` using touched-set clearing.
+    pub fn ppr_forward_push_scratch(&self, seeds: &[f32], damping: f32, sc: &mut PprScratch) {
+        let n = self.n_nodes();
+        sc.ensure_len(n);
+        sc.begin();
+        let sum: f32 = seeds.iter().copied().sum();
+        if n == 0 || sum <= 0.0 {
+            return;
+        }
+        let inv_sum = 1.0 / sum;
+        let alpha = 1.0 - damping;
+        let eps = 1e-4f32;
+        for (i, &w) in seeds.iter().enumerate() {
+            if w > 0.0 {
+                let rw = w * inv_sum;
+                sc.touch(i);
+                sc.res[i] = rw;
+                let deg = self.degree(i);
+                if deg == 0 || rw > eps * deg as f32 {
+                    sc.in_q[i] = true;
+                    sc.q.push_back(i);
+                }
+            }
+        }
+        let max_pushes = (n * 8).max(2048);
+        let mut pushes = 0usize;
+        while let Some(u) = sc.q.pop_front() {
+            sc.in_q[u] = false;
+            let ru = sc.res[u];
+            if ru <= 0.0 {
+                continue;
+            }
+            sc.res[u] = 0.0;
+            sc.pi[u] += alpha * ru;
+            let deg = self.degree(u);
+            if deg > 0 && pushes < max_pushes {
+                pushes += 1;
+                let push_val = damping * ru / deg as f32;
+                let os = self.out_off[u] as usize;
+                let oe = self.out_off[u + 1] as usize;
+                for &v in &self.out_dst[os..oe] {
+                    let vi = v as usize;
+                    sc.touch(vi);
+                    sc.res[vi] += push_val;
+                    if !sc.in_q[vi] {
+                        let vd = self.degree(vi);
+                        if vd == 0 || sc.res[vi] > eps * vd as f32 {
+                            sc.in_q[vi] = true;
+                            sc.q.push_back(vi);
+                        }
+                    }
+                }
+                let is = self.in_off[u] as usize;
+                let ie = self.in_off[u + 1] as usize;
+                for &v in &self.in_dst[is..ie] {
+                    let vi = v as usize;
+                    sc.touch(vi);
+                    sc.res[vi] += push_val;
+                    if !sc.in_q[vi] {
+                        let vd = self.degree(vi);
+                        if vd == 0 || sc.res[vi] > eps * vd as f32 {
+                            sc.in_q[vi] = true;
+                            sc.q.push_back(vi);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Zero-String-alloc SoA + flat CSR graph view for ultra-fast `cmd_loc` (<10ms on 40k nodes).
 pub struct FastLocGraph<'a> {
     pub paths: Vec<&'a str>,
@@ -1324,6 +1507,7 @@ pub struct FastLocGraph<'a> {
     pub kinds: Vec<u8>,
     pub names: Vec<&'a [u8]>,
     pub path_ids: Vec<u32>,
+    #[allow(dead_code)]
     pub lines: Vec<u32>,
     pub out_off: Vec<u32>,
     pub out_dst: Vec<u32>,

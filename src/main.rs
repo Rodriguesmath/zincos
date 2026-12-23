@@ -789,6 +789,7 @@ fn cmd_init(target: &str, print_only: bool) -> Result<String, String> {
 Prefer `zincos` to cut token usage:\n\
 - `zincos b .` builds the index under `.git/zincos/idx` (incremental + co-change history).\n\
 - `zincos loc \"<goal>\" -n 5` localizes files and ranked symbols.\n\
+- **Skip `zincos loc` if the prompt/traceback already gives an exact `file:line`** — jump straight to that slice to avoid extra turns.\n\
 - `zincos sig <file>` shows signatures without bodies (`impl Struct::` grouped in Rust).\n\
 - `zincos f <pat>` finds files by path; `zincos g [-l|-c|-w] [--code] <pat>` searches literals (`a|b`).\n\
 - If `loc` prints `-- low conf`, fall back to `zincos g`.\n\

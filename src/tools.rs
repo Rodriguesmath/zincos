@@ -2458,6 +2458,85 @@ pub use crate::grep::{cmd_diff, cmd_find, cmd_grep_opts, GrepOpts};
 pub use crate::grep::cmd_grep;
 use crate::grep::{collect_code_files, MAX_GREP_FILES};
 
+/// One-shot agent briefing: combines `loc` + compact signatures + surgical lean slice
+/// of the top-ranked symbol within a hard token budget (`budget_tokens * 4` bytes).
+/// Cuts 2-4 LLM round-trips compared to calling `loc` -> `sig` -> `read_file` separately.
+pub fn cmd_brief(
+    goal: &str,
+    idx_path: &Path,
+    repo_root: &Path,
+    limit: usize,
+    budget_tokens: usize,
+) -> Result<String, String> {
+    let max_bytes = budget_tokens.max(200) * 4;
+    let loc_out = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default())?;
+    let mut out = String::from("LOC:\n");
+    out.push_str(&loc_out);
+    if !loc_out.ends_with('\n') {
+        out.push('\n');
+    }
+
+    // Parse first ranked `file -> sym1@line, ...` entry
+    let first_line = loc_out.lines().find(|l| l.contains(" -> "));
+    if let Some(line) = first_line {
+        let (file_s, syms_s) = line.split_once(" -> ").unwrap();
+        let file_p = repo_root.join(file_s.trim());
+        if file_p.is_file() && out.len() < max_bytes {
+            // 1. Surgical lean slice around the top-ranked symbol line
+            if let Some(first_sym) = syms_s.split(',').next() {
+                if let Some((sym_part, ln_s)) = first_sym.trim().rsplit_once('@') {
+                    if let Ok(ln) = ln_s.trim().parse::<usize>() {
+                        let label = sym_part.split(':').last().unwrap_or(sym_part);
+                        if let Ok(slice) = extract_from_line(&file_p, ln, label, true, None, Some(goal)) {
+                            let header = format!("\nSLICE ({file_s}:{ln}):\n");
+                            let rem = max_bytes.saturating_sub(out.len() + header.len());
+                            if rem > 80 {
+                                out.push_str(&header);
+                                if slice.len() <= rem {
+                                    out.push_str(&slice);
+                                } else {
+                                    let cut = floor_char_boundary(&slice, rem);
+                                    out.push_str(&slice[..cut]);
+                                    out.push_str("\n...[truncated]\n");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // 2. Compact signatures of the top file if budget remains
+            if out.len() + 120 < max_bytes {
+                if let Ok(sig) = cmd_sig_opts(&file_p, true) {
+                    let header = format!("\nSIG ({file_s}):\n");
+                    let rem = max_bytes.saturating_sub(out.len() + header.len());
+                    if rem > 80 && !sig.is_empty() {
+                        out.push_str(&header);
+                        if sig.len() <= rem {
+                            out.push_str(&sig);
+                        } else {
+                            let cut = floor_char_boundary(&sig, rem);
+                            out.push_str(&sig[..cut]);
+                            out.push_str("\n...[truncated]\n");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn floor_char_boundary(s: &str, max_len: usize) -> usize {
+    if max_len >= s.len() {
+        return s.len();
+    }
+    let mut i = max_len;
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2523,6 +2602,25 @@ mod tests {
         fs::write(tmp.join("u.ts"), ts).unwrap();
         let s_ts = cmd_sig_opts(&tmp.join("u.ts"), false).unwrap();
         assert!(s_ts.contains("| ... (+3 more)"), "got: {s_ts}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cmd_brief_combines_loc_slice_and_sig_within_budget() {
+        let tmp = std::env::temp_dir().join(format!("zincos_brief_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/auth.rs"),
+            "pub fn verify_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\npub fn revoke() {}\n",
+        ).unwrap();
+        let idx = tmp.join("idx");
+        let inv = std::path::PathBuf::from(format!("{}.inv", idx.display()));
+        crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+        let out = cmd_brief("verify_token", &idx, &tmp, 3, 400).unwrap();
+        assert!(out.contains("LOC:") && out.contains("src/auth.rs"), "got: {out}");
+        assert!(out.contains("SLICE (") && out.contains("verify_token"), "got: {out}");
+        assert!(out.len() <= 400 * 4 + 64, "exceeded budget: {}", out.len());
         let _ = fs::remove_dir_all(&tmp);
     }
 }

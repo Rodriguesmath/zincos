@@ -532,26 +532,67 @@ pub fn try_query_daemon(idx_path: &Path, goal: &str, limit: usize, coarse: bool,
     }
 }
 
-fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> PathBuf {
+fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> (PathBuf, PathBuf) {
     if let Some(repo) = args.get("repo").and_then(crate::json::Value::as_str) {
-        let rp = Path::new(repo);
+        let rp = PathBuf::from(repo);
         let git_idx = rp.join(".git/zincos/idx");
         if git_idx.exists() {
-            return git_idx;
+            return (git_idx, rp);
         }
         let dot_idx = rp.join(".zincos/idx");
         if dot_idx.exists() {
-            return dot_idx;
+            return (dot_idx, rp);
         }
-        return git_idx;
+        return (git_idx, rp);
     }
-    default_idx.to_path_buf()
+    let root = infer_repo_root(default_idx).unwrap_or_else(|| PathBuf::from("."));
+    (default_idx.to_path_buf(), root)
+}
+
+fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
+    // Expect `<root>/.git/zincos/idx` or `<root>/.zincos/idx`
+    let p1 = idx_path.parent()?;
+    if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
+        let p2 = p1.parent()?;
+        if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
+            return p2.parent().map(Path::to_path_buf);
+        }
+    }
+    if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
+        return p1.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
+/// Auto-build index + ZBND1 bundle on first MCP miss — strictly gated on `<root>/.git`
+/// so we never accidentally scan `/` or `$HOME`.
+fn ensure_mcp_idx(idx_path: &Path) -> Result<(), String> {
+    if idx_path.exists() {
+        return Ok(());
+    }
+    let Some(root) = infer_repo_root(idx_path) else {
+        return Err(format!("Index not ready at {}. Run `zincos b .` first.", idx_path.display()));
+    };
+    if !root.join(".git").exists() {
+        return Err(format!("No .git directory at {}. Run `zincos b <dir>` first.", root.display()));
+    }
+    if let Some(parent) = idx_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let inv = PathBuf::from(format!("{}.inv", idx_path.display()));
+    let g = crate::scan::scan_dir_with_inv(&root, Some(&inv));
+    g.save(idx_path).map_err(|e| format!("save idx:{e}"))?;
+    let hist = PathBuf::from(format!("{}.hist", idx_path.display()));
+    crate::intel::build_hist_index(&root, &hist);
+    let _ = write_bundle(idx_path);
+    Ok(())
 }
 
 fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
-        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500}},"required":["query"]}},"#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
         r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
@@ -641,8 +682,26 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                 Some(a) if a.as_obj().is_some() => a,
                 Some(_) => return Some(mcp_error(&id, -32602, "Invalid params: arguments must be an object")),
             };
-            let target_idx = resolve_mcp_idx(idx_path, args);
+            let (target_idx, repo_root) = resolve_mcp_idx(idx_path, args);
             let res: Result<String, String> = match tool {
+                "zincos_brief" => {
+                    let q = match req_str(args, "query") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let n = match opt_usize(args, "n", 3) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let budget = match opt_usize(args, "budget", 1500) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    if let Err(e) = ensure_mcp_idx(&target_idx) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
+                    tools::cmd_brief(q, &target_idx, &repo_root, n, budget)
+                }
                 "zincos_loc" => {
                     let q = match req_str(args, "query") {
                         Ok(s) => s,
@@ -656,6 +715,9 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    if let Err(e) = ensure_mcp_idx(&target_idx) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
                     let need_load = ram.as_ref().map(|r| r.idx_path != target_idx).unwrap_or(true);
                     if need_load {
                         match RamIndex::load(&target_idx) {
@@ -681,6 +743,9 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    if let Err(e) = ensure_mcp_idx(&target_idx) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
                     crate::intel::cmd_ctx(task, &target_idx, budget)
                 }
                 "zincos_sig" => {

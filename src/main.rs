@@ -646,6 +646,31 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "brief" => {
+            if args.len() < 2 {
+                eprintln!("ERR: usage: zincos brief \"<goal>\" [-i idx] [-n limit] [-b tokens]");
+                return ExitCode::from(2);
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            let limit = find_flag(&args[1..], "-n")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(3);
+            let budget = find_flag(&args[1..], "-b")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1500);
+            match tools::cmd_brief(&args[1], &idx, Path::new("."), limit, budget) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "mcp" => {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
@@ -788,8 +813,10 @@ fn cmd_init(target: &str, print_only: bool) -> Result<String, String> {
 ## Code Navigation (Zincos)\n\
 Prefer `zincos` to cut token usage:\n\
 - `zincos b .` builds the index under `.git/zincos/idx` (incremental + co-change history).\n\
-- `zincos loc \"<goal>\" -n 5` localizes files and ranked symbols.\n\
-- **Skip `zincos loc` if the prompt/traceback already gives an exact `file:line`** — jump straight to that slice to avoid extra turns.\n\
+- `zincos brief \"<goal>\" -b 1500` one-shot briefing (loc + lean slice + sig) to cut turns.\n\
+- `zincos loc \"<goal>\" [-i idx] [-n 5]` localizes files and ranked symbols.\n\
+- **Skip `zincos loc`/`brief` if the prompt/traceback already gives an exact `file:line`** — jump straight to that slice to avoid extra turns.\n\
+- For giant files (>1,000 lines), use `zincos sig --compact <file>` or `zincos x <file:sym> --lean` before paging.\n\
 - `zincos sig <file>` shows signatures without bodies (`impl Struct::` grouped in Rust).\n\
 - `zincos f <pat>` finds files by path; `zincos g [-l|-c|-w] [--code] <pat>` searches literals (`a|b`).\n\
 - If `loc` prints `-- low conf`, fall back to `zincos g`.\n\
@@ -896,6 +923,7 @@ fn print_help() {
         "zincos b [dir] [-o idx]                                build (incremental mtime)\n\
          zincos ctx \"<task>\" [-i idx] [-b tokens]               U-shape context + DEPS pack\n\
          zincos sim <sym|term> [-i idx] [-n limit]              RepoFuse analogy finder\n\
+         zincos brief \"<goal>\" [-i idx] [-n k] [-b tokens]        one-shot loc+slice+sig briefing\n\
          zincos loc \"<goal>\" [-i idx] [-n limit] [--json]       file->ranked sym->line localization\n\
          zincos q \"<dsl>\" [-i idx]                              graph DSL (a~b~c, *elbow)\n\
          zincos m <file|dir> [limit] [-b tokens]                skeleton / knapsack repo map\n\

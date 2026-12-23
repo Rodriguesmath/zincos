@@ -1356,7 +1356,10 @@ pub fn cmd_loc_ram(
                         let union = s_n + h_n - inter.min(s_n.min(h_n));
                         union > 0 && (inter as f32 / union as f32) >= 0.45
                     });
-                    if hit4 { *score += 0.04; }
+                    if hit4 { *score += 0.04; } else if eff_stem.len() >= 5 && eff_stem.is_ascii() {
+                        let sub_hit = hints.iter().any(|h| h.len() >= 6 && !h.contains('/') && !h.contains('.') && (eff_stem.contains(h.as_str()) || h.contains(eff_stem)));
+                        if sub_hit { *score += 0.04; }
+                    }
                 }
             }
         }
@@ -1426,7 +1429,7 @@ pub fn cmd_loc_ram(
                 let t_slice: String = title.chars().take(200).collect();
                 if t_slice.len() + 20 < goal.len() {
                     for (tp, _) in inv.query_bm25f(&t_slice, 5, &mut sc.bm_scores, &mut sc.bm_touched) {
-                        if !Graph::is_noise_path(&tp) { if let Some(s) = fused.get_mut(tp.as_str()) { *s += 0.04; } }
+                        if !Graph::is_noise_path(&tp) { if let Some(s) = fused.get_mut(tp.as_str()) { *s += 0.06; } }
                     }
                 }
             }
@@ -1440,7 +1443,7 @@ pub fn cmd_loc_ram(
             }
             if ent.len() >= 2 {
                 for (ep, _) in inv.query_bm25f(&ent.join(" "), 5, &mut sc.bm_scores, &mut sc.bm_touched) {
-                    if !Graph::is_noise_path(&ep) { if let Some(s) = fused.get_mut(ep.as_str()) { *s += 0.05; } }
+                    if !Graph::is_noise_path(&ep) { if let Some(s) = fused.get_mut(ep.as_str()) { *s += 0.08; } }
                 }
             }
             if q_words >= 40 {
@@ -1824,6 +1827,16 @@ fn cmd_loc_inner(
                         });
                         if hit4 {
                             *score += 0.04;
+                        } else if eff_stem.len() >= 5 && eff_stem.is_ascii() {
+                            let sub_hit = hints.iter().any(|h| {
+                                h.len() >= 6
+                                    && !h.contains('/')
+                                    && !h.contains('.')
+                                    && (eff_stem.contains(h.as_str()) || h.contains(eff_stem))
+                            });
+                            if sub_hit {
+                                *score += 0.04;
+                            }
                         }
                     }
                 }
@@ -1950,7 +1963,7 @@ fn cmd_loc_inner(
                             for (tp, _) in title_hits {
                                 if !Graph::is_noise_path(&tp) {
                                     if let Some(sc) = fused.get_mut(tp.as_str()) {
-                                        *sc += 0.04;
+                                        *sc += 0.06;
                                     }
                                 }
                             }
@@ -1976,7 +1989,7 @@ fn cmd_loc_inner(
                         for (ep, _) in crate::intel::query_inv_bm25_bytes(buf, &ent_q, 5) {
                             if !Graph::is_noise_path(&ep) {
                                 if let Some(sc) = fused.get_mut(ep.as_str()) {
-                                    *sc += 0.05;
+                                    *sc += 0.08;
                                 }
                             }
                         }

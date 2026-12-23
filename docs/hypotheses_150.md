@@ -256,6 +256,8 @@
 | H170 | BM25L / DPH Calibration (Code IR, 2025) `[ ]` | Comparar `BM25F` atual vs `BM25L` (deslocamento em `c`) especificamente em arquivos curtos/repetitivos Go/TS. | Melhora `Rec@10` em repos Go com muitos arquivos pequenos (DeepSWE Go). |
 | H171 | Luxical-style Sparse n-grams (2026) `[x]` | Usar **character 4-gram Jaccard leve** apenas entre os termos `DF=0` da query e os **basenames** dos arquivos (em memória, `<0.3ms`). | Char 4-gram Jaccard ≥0.45 (`+0.04`) em `tools.rs::cmd_loc` (Full 2294 `uncited +3.64pp @1`, DeepSWE `66.4% @1`). |
 | H172 | `ZINV3` Single-Pass Tokenize + Cache `[x]` | Unificar `weighted_query_tokens` entre `full_goal`, `head_probe` e `title_probe` + pré-checar `b"ZINV3\0"` com SIMD/lookup único. | `weighted_query_tokens_pub` + `query_top_idf_terms_map` (`avg_q` Full `5.47ms → 5.13ms`). |
+| H173 | Stem Substring Match `[x]` | Match de substring bidirecional (`len >= 6`) entre tokens da query e `eff_stem` quando `4-gram Jaccard` falha (`+0.04`). | `eval_full_ram.py` (2294 casos): `Any@5 +7/-0 (+0.31pp, p=0.0156)`, `uncited @5 +0.53pp`. |
+| H174 | LLmiRQ Probe Rebalance `[x]` | Reforçar `entity_probe` (`0.05 → 0.08`) e `title_probe` (`0.04 → 0.06`). | Empilhado c/ H173 (`n=2294`, 5.19s): `Any@1 +0.39pp`, `MRR 0.6679→0.6708`, `uncited @1/+0.64pp @5/+0.64pp`. |
 
 ---
 

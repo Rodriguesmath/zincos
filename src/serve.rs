@@ -603,14 +603,30 @@ fn extract_raw_id(line: &str) -> Option<String> {
     }
 }
 
+fn resolve_mcp_idx(default_idx: &Path, args: &str) -> PathBuf {
+    if let Some(repo) = extract_str(args, "repo") {
+        let rp = Path::new(&repo);
+        let git_idx = rp.join(".git/zincos/idx");
+        if git_idx.exists() {
+            return git_idx;
+        }
+        let dot_idx = rp.join(".zincos/idx");
+        if dot_idx.exists() {
+            return dot_idx;
+        }
+        return git_idx;
+    }
+    default_idx.to_path_buf()
+}
+
 fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
-        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false}},"required":["query"]}},"#,
-        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"budget":{"type":"integer","default":2000}},"required":["task"]}},"#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
         r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
-        r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"topo":{"type":"boolean","default":false}}}},"#,
+        r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
         r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false}},"required":["pattern"]}},"#,
         r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."}},"required":["pattern"]}}"#,
         r#"]}"#
@@ -645,18 +661,20 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
             let params = t.find("\"params\"").map(|i| &t[i..]).unwrap_or(t);
             let tool = extract_str(params, "name").unwrap_or_default();
             let args = params.find("\"arguments\"").map(|i| &params[i..]).unwrap_or(params);
+            let target_idx = resolve_mcp_idx(idx_path, args);
             let res: Result<String, String> = match tool.as_str() {
                 "zincos_loc" => {
                     let q = extract_str(args, "query").unwrap_or_default();
                     let n = extract_num(args, "n").unwrap_or(10);
                     let coarse = extract_bool(args, "coarse");
-                    if ram.is_none() {
-                        match RamIndex::load(idx_path) {
+                    let need_load = ram.as_ref().map(|r| r.idx_path != target_idx).unwrap_or(true);
+                    if need_load {
+                        match RamIndex::load(&target_idx) {
                             Ok(r) => *ram = Some(r),
                             Err(e) => {
                                 return Some(mcp_tool_result(
                                     &id,
-                                    &format!("Index not ready ({e}). Run `zincos b .` first."),
+                                    &format!("Index not ready at {} ({e}). Run `zincos b .` first.", target_idx.display()),
                                     true,
                                 ));
                             }
@@ -668,7 +686,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                 "zincos_ctx" => {
                     let task = extract_str(args, "task").unwrap_or_default();
                     let budget = extract_num(args, "budget").unwrap_or(2000);
-                    crate::intel::cmd_ctx(&task, idx_path, budget)
+                    crate::intel::cmd_ctx(&task, &target_idx, budget)
                 }
                 "zincos_sig" => {
                     let p = extract_str(args, "path").unwrap_or_default();
@@ -681,7 +699,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                 }
                 "zincos_impact" => {
                     let topo = extract_bool(args, "topo");
-                    tools::cmd_impact(idx_path, &[], topo)
+                    tools::cmd_impact(&target_idx, &[], topo)
                 }
                 "zincos_grep" => {
                     let pat = extract_str(args, "pattern").unwrap_or_default();

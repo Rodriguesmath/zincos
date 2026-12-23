@@ -1184,16 +1184,38 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     *fused.entry(path.as_str()).or_insert(0.0) += w_body / (RRF_K + (i as f32) + 1.0);
                 }
             }
-            // Traceback frames (innermost repo frame gets strongest boost)
-            let tb_frames = extract_traceback_frames(goal);
-            if !tb_frames.is_empty() {
-                for &p_str in &fg.paths {
-                    if Graph::is_noise_path(p_str) { continue; }
-                    let low = p_str.to_lowercase();
-                    for (fp, w) in &tb_frames {
-                        if fp.ends_with(low.as_str()) || low.ends_with(fp.as_str()) {
-                            *fused.entry(p_str).or_insert(0.0) += *w;
-                            break;
+            // H163 (LARGER, 2026): test -> production link transfer.
+            // If `.inv` matches a test file (e.g. test_foo.py / bar_test.go), softly vote its prod peer.
+            {
+                let mut prod_votes: Vec<String> = Vec::new();
+                for (path, _) in body_ranked.iter().take(20) {
+                    if !Graph::is_noise_path(path) {
+                        continue;
+                    }
+                    let fname = path.rsplit('/').next().unwrap_or(path.as_str());
+                    let low = fname.to_ascii_lowercase();
+                    let stem = if let Some(r) = low.strip_prefix("test_") {
+                        r.split('.').next().unwrap_or("")
+                    } else if let Some(r) = low.strip_suffix("_test.go") {
+                        r
+                    } else if let Some(r) = low.strip_suffix("_test.rs") {
+                        r
+                    } else {
+                        continue;
+                    };
+                    if stem.len() >= 4 && !prod_votes.iter().any(|s| s == stem) {
+                        prod_votes.push(stem.to_string());
+                    }
+                }
+                if !prod_votes.is_empty() {
+                    for &p_str in &fg.paths {
+                        if Graph::is_noise_path(p_str) {
+                            continue;
+                        }
+                        let fname = p_str.rsplit('/').next().unwrap_or(p_str);
+                        let pstem = fname.split('.').next().unwrap_or(fname).to_ascii_lowercase();
+                        if prod_votes.iter().any(|s| s == &pstem) {
+                            *fused.entry(p_str).or_insert(0.0) += 0.04;
                         }
                     }
                 }
@@ -1267,6 +1289,20 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                         let s_ppr = *ppr_n.get(path).unwrap_or(&0.0);
                         let chan = w_inv * s_inv + w_ninv * s_ninv + w_ppr * s_ppr;
                         *score = ALPHA * rrf_norm + (1.0 - ALPHA) * chan;
+                    }
+                }
+            }
+            // Traceback frames applied POST Stage-2 z-norm so innermost repo frame beats god-files.
+            let tb_frames = extract_traceback_frames(goal);
+            if !tb_frames.is_empty() {
+                for &p_str in &fg.paths {
+                    if Graph::is_noise_path(p_str) { continue; }
+                    let low = p_str.to_lowercase();
+                    for (fp, w) in &tb_frames {
+                        if fp.ends_with(low.as_str()) || low.ends_with(fp.as_str()) {
+                            *fused.entry(p_str).or_insert(0.0) += *w;
+                            break;
+                        }
                     }
                 }
             }
@@ -1467,9 +1503,10 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                             }
                         }
                     }
-                    // H167 (IQLoc): Top-10 highest-IDF query reduction probe for long issues (+0.04).
+                    // H167 (IQLoc) + H172: reuse single tokenized goal map for top-10 IDF query reduction.
                     if goal.split_whitespace().count() >= 40 {
-                        let top_idf = crate::intel::query_top_idf_terms(buf, goal, 10);
+                        let q_map = crate::intel::weighted_query_tokens_pub(goal);
+                        let top_idf = crate::intel::query_top_idf_terms_map(buf, &q_map, 10);
                         if top_idf.len() >= 3 {
                             let idf_q = top_idf.join(" ");
                             for (ip, _) in crate::intel::query_inv_bm25_bytes(buf, &idf_q, 5) {

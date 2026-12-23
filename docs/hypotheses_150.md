@@ -200,7 +200,7 @@
 | H135 | Comment Entropy Filter `[x]` | Filtrar comentários de baixa entropia mantendo `TODO`/`FIXME`/`SAFETY`/`NOTE:`. | Já presente em `tools.rs` e `intel.rs`. |
 | H136 | Go Struct Field Folding `[x]` | Em `sig` de Go, limitar structs de config com >15 campos exibindo os campos mais referenciados + `(+N fields)`. | Folding compacto `[struct: N fields folded]` em `tools.rs::cmd_sig_opts`. |
 | H137 | TS/JS Type Alias Folding `[x]` | Em `sig` de TS, compactar tipos literais/unions gigantes (>5 ramos) mantendo o nome e primeiros ramos. | Truncamento `\| ... (+N more)` em `tools.rs::cmd_sig_opts`. |
-| H138 | Progressive Disclosure (`ctx` levels) `[ ]` | Suportar `--depth 1|2|3` no `ctx` (só paths → assinaturas → slices de corpo) conforme o orçamento disponível. | Permite que o agente escale detalhe sob demanda. |
+| H138 | Progressive Disclosure (`ctx` levels) `[x]` | Suportar `--depth 1|2|3` no `ctx` (só paths → assinaturas → slices de corpo) conforme o orçamento disponível. | `ctx --depth 1\|2\|3` e `--seen` em `main.rs`. |
 
 ---
 
@@ -246,7 +246,7 @@
 |---|---|---|---|
 | H161 | Adaptive $q$-log IDF (Code Retrieval, 2025–2026) `[x]` | Substituir `ln` RSJ-IDF por deformação $q$-log (`(x^(1-q)-1)/(1-q)`, testar `q∈[0.75, 0.90]`) no `ZINV3`. | `q=0.85` em `intel.rs::query_inv_bm25f_zinv3` (gate300 `61.33% @1`, MRR `0.7204`, DeepSWE `65.5% @1`). |
 | H162 | LARGER (arXiv May 2026) `[x]` | Expansão estrutural CSR **filtrada por confiança da âncora lexical** (*active-set gating*: só expande top-1..3 quando `top_score` alto). | `v[0].1 >= 0.70` em `tools.rs::cmd_loc` (validado no Full 2294: `58.81% @1`, `90.54% @10`, `p=8.6e-9`). |
-| H163 | LARGER (arXiv May 2026) `[ ]` | Integrar peso de **link de teste ↔ produção** (`test_foo.py`/`foo_test.go` aponta para `foo.py`/`foo.go`) durante a expansão de grafo. | Usa o acoplamento natural de testes como sinal estrutural sem exibir testes na saída. |
+| H163 | LARGER (arXiv May 2026) `[x]` | Integrar peso de **link de teste ↔ produção** (`test_foo.py`/`foo_test.go` aponta para `foo.py`/`foo.go`) durante a expansão de grafo. | Transferência `+0.04` test→prod em `tools.rs::cmd_loc` (`Full 2294 Any@10 +10/-0` vs `v210`). |
 | H164 | CoSIL (ASE/arXiv Oct 2025) `[ ]` | Busca em 2 fases determinística: poda de módulos irrelevantes no grafo de arquivos antes da propagação PPR no grafo de funções. | Reduz ruído de módulos vizinhos em monorepos grandes (Django, SymPy, OPA). |
 | H165 | Repo Memory (ICLR 2026, Wang et al.) `[x]` | **Memória Semântica de Commits**: associar a cada arquivo o top-15 de tokens não-stop de suas mensagens de commit históricas em `idx.hist`. | `split_ident_tokens` + top-15 ponderado em `intel.rs::build_hist_index`. |
 | H166 | Repo Memory (ICLR 2026) `[x]` | **Decaimento temporal + bug-fix churn** no `idx.hist`: commits recentes e com prefixo `fix`/`bug`/`regression` pesam mais que refactors antigos. | `recency = exp(-idx/250)` + `fix_mult = 1.6×` em `intel.rs::build_hist_index`. |
@@ -255,7 +255,7 @@
 | H169 | LLmiRQ (Shao & Yu, arXiv:2412.03754) `[ ]` | Fusão explícita em **3 canais independentes**: (1) entidades de código, (2) stack trace, (3) prosa BM25F — em vez de misturar pesos no mesmo mapa. | Evita que prosa longa afogue 1 erro/entidade exata citada no meio do texto. |
 | H170 | BM25L / DPH Calibration (Code IR, 2025) `[ ]` | Comparar `BM25F` atual vs `BM25L` (deslocamento em `c`) especificamente em arquivos curtos/repetitivos Go/TS. | Melhora `Rec@10` em repos Go com muitos arquivos pequenos (DeepSWE Go). |
 | H171 | Luxical-style Sparse n-grams (2026) `[x]` | Usar **character 4-gram Jaccard leve** apenas entre os termos `DF=0` da query e os **basenames** dos arquivos (em memória, `<0.3ms`). | Char 4-gram Jaccard ≥0.45 (`+0.04`) em `tools.rs::cmd_loc` (Full 2294 `uncited +3.64pp @1`, DeepSWE `66.4% @1`). |
-| H172 | `ZINV3` Single-Pass Tokenize + Cache `[ ]` | Unificar `weighted_query_tokens` entre `full_goal`, `head_probe` e `title_probe` + pré-checar `b"ZINV3\0"` com SIMD/lookup único. | Reduz `avg_q` de `5.12ms` de volta para `<4.0ms` sem alterar nenhum bit do ranking. |
+| H172 | `ZINV3` Single-Pass Tokenize + Cache `[x]` | Unificar `weighted_query_tokens` entre `full_goal`, `head_probe` e `title_probe` + pré-checar `b"ZINV3\0"` com SIMD/lookup único. | `weighted_query_tokens_pub` + `query_top_idf_terms_map` (`avg_q` Full `5.47ms → 5.13ms`). |
 
 ---
 

@@ -197,9 +197,40 @@ fn main() -> ExitCode {
             let budget = find_flag(&args[1..], "-b")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(400);
-            match intel::cmd_ctx(&task, &idx, budget) {
+            // H138: progressive disclosure depth (1=paths, 2=signatures, 3=slices/default).
+            let depth = find_flag(&args[1..], "--depth")
+                .and_then(|s| s.parse::<u8>().ok())
+                .unwrap_or(3);
+            let seen_path = find_flag(&args[1..], "--seen").map(PathBuf::from);
+            if depth == 1 {
+                let opts = tools::LocOpts { seen_path, ..Default::default() };
+                match tools::cmd_loc(&task, &idx, 10, true, &opts) {
+                    Ok(out) => {
+                        print!("{out}");
+                        return ExitCode::SUCCESS;
+                    }
+                    Err(e) => {
+                        eprintln!("E:{e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let eff_budget = if depth == 2 { budget.min(250) } else { budget };
+            match intel::cmd_ctx(&task, &idx, eff_budget) {
                 Ok(out) => {
-                    print!("{out}");
+                    if let Some(ref sp) = seen_path {
+                        let existing = fs::read_to_string(sp).unwrap_or_default();
+                        let seen: std::collections::HashSet<&str> = existing.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                        for l in out.lines() {
+                            let head = l.split(':').next().unwrap_or("").trim();
+                            if !head.is_empty() && seen.contains(head) {
+                                continue;
+                            }
+                            println!("{l}");
+                        }
+                    } else {
+                        print!("{out}");
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

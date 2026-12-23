@@ -1335,15 +1335,24 @@ fn weighted_query_tokens(query: &str) -> crate::graph::FxHashMap<String, f32> {
             continue;
         }
         let tb = t.as_bytes();
+        // Skip external stdlib/site-packages traceback frames that pollute BM25F
+        if t.contains("/site-packages/") || t.contains("/usr/lib/") || t.contains("/dist-packages/") {
+            continue;
+        }
         let w = if !seen_title {
             seen_title = true;
             1.5f32
-        } else if starts_ci(tb, b"environment")
+        } else if starts_ci(tb, b"installed versions")
+            || starts_ci(tb, b"installed packages")
+            || starts_ci(tb, b"output of ")
             || starts_ci(tb, b"system info")
-            || starts_ci(tb, b"expected behavior")
+            || starts_ci(tb, b"environment")
+        {
+            in_low_sec = true;
+            0.2f32
+        } else if starts_ci(tb, b"expected behavior")
             || starts_ci(tb, b"expected behaviour")
             || starts_ci(tb, b"additional context")
-            || starts_ci(tb, b"installed packages")
             || starts_ci(tb, b"version:")
         {
             in_low_sec = true;
@@ -1359,7 +1368,7 @@ fn weighted_query_tokens(query: &str) -> crate::graph::FxHashMap<String, f32> {
             in_low_sec = false;
             1.35f32
         } else if in_low_sec {
-            0.5f32
+            0.2f32
         } else if t.contains("Error")
             || t.contains("Exception")
             || t.contains("raise ")
@@ -1417,8 +1426,8 @@ fn abbrev_expand(t: &str) -> Option<&'static str> {
     })
 }
 
-/// H167 (IQLoc): return top-`k` highest-IDF terms present in the inverted index (DF > 0, df_ratio <= 0.45).
-pub fn query_top_idf_terms(data: &[u8], query: &str, k: usize) -> Vec<String> {
+/// H172: zero-reparse variant of H167 (IQLoc) reusing an already-tokenized `weighted_query_tokens` map.
+pub fn query_top_idf_terms_map(data: &[u8], q_map: &crate::graph::FxHashMap<String, f32>, k: usize) -> Vec<String> {
     let is_v3 = data.len() >= 38 && data.starts_with(b"ZINV3\0");
     let is_v2 = !is_v3 && data.len() >= 30 && data.starts_with(b"ZINV2\0");
     if !is_v3 && !is_v2 {
@@ -1433,7 +1442,6 @@ pub fn query_top_idf_terms(data: &[u8], query: &str, k: usize) -> Vec<String> {
     if n_files == 0 || n_terms == 0 {
         return Vec::new();
     }
-    let q_map = weighted_query_tokens(query);
     let mut scored: Vec<(String, u32)> = Vec::new();
     let max_df = if n_files >= 50 { (n_files as f32 * 0.45) as u32 } else { u32::MAX };
     for qt in q_map.keys() {
@@ -1461,6 +1469,11 @@ pub fn query_top_idf_terms(data: &[u8], query: &str, k: usize) -> Vec<String> {
     scored.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
     scored.truncate(k);
     scored.into_iter().map(|(t, _)| t).collect()
+}
+
+/// H172: expose `weighted_query_tokens` so callers parse the goal string only once.
+pub fn weighted_query_tokens_pub(query: &str) -> crate::graph::FxHashMap<String, f32> {
+    weighted_query_tokens(query)
 }
 
 /// Zero-IO variant of `query_inv_bm25` reusing an already-loaded `ZINV2`/`ZINV3` buffer.
@@ -1691,10 +1704,15 @@ pub fn build_hist_index(root: &Path, hist_path: &Path) {
                 *co.entry((a.to_string(), b.to_string())).or_insert(0.0) += w;
             }
         }
-        // H165: camelCase/snake_case aware semantic memory tokens from commit subjects.
+        // H165: camelCase/snake_case aware semantic memory tokens from commit subjects (skip pure nums/hex hashes).
         let mut toks: Vec<String> = split_ident_tokens(subj)
             .into_iter()
-            .filter(|t| t.len() >= 4 && !is_hist_stop(t))
+            .filter(|t| {
+                t.len() >= 4
+                    && !is_hist_stop(t)
+                    && t.bytes().any(|b| b.is_ascii_alphabetic())
+                    && !(t.len() >= 6 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
             .collect();
         toks.sort();
         toks.dedup();

@@ -838,6 +838,7 @@ impl Graph {
                     || seg.eq_ignore_ascii_case("tutorials")
                     || seg.eq_ignore_ascii_case("tutorial")
                     || seg.eq_ignore_ascii_case("fixtures")
+                    || seg.eq_ignore_ascii_case("release")
                 {
                     return true;
                 }
@@ -855,6 +856,9 @@ impl Graph {
                     || ends(b".min.js")
                     || ends(b".bundle.js")
                     || (ends(b".js") && (starts(b"jquery") || starts(b"bootstrap")))
+                    || seg.eq_ignore_ascii_case("fabfile.py")
+                    || seg.eq_ignore_ascii_case("print_versions.py")
+                    || seg.eq_ignore_ascii_case("show_versions.py")
                 {
                     return true;
                 }
@@ -1453,6 +1457,8 @@ mod tests {
             "sphinx/themes/basic/static/jquery-3.5.1.js",
             "web/dist/app.min.js",
             "web/dist/vendor.bundle.js",
+            "release/fabfile.py",
+            "xarray/util/print_versions.py",
         ] {
             assert!(Graph::is_noise_path(p), "expected noise: {p}");
         }

@@ -1222,7 +1222,7 @@ mod tests {
         fs::create_dir_all(tmp.join("src")).unwrap();
         fs::create_dir_all(tmp.join("target")).unwrap();
         fs::create_dir_all(tmp.join("gen")).unwrap();
-        let long = format!("fn alpha() {{ let x = \"{}\"; }}\n", "z".repeat(100));
+        let long = format!("fn alpha() {{ let x = \"{}\"; }}\n", "z".repeat(140));
         fs::write(tmp.join("src/a.rs"), format!("{long}fn beta() {{}}\n")).unwrap();
         fs::write(tmp.join("target/t.rs"), "fn alpha() {}\n").unwrap();
         fs::write(tmp.join("gen/g.rs"), "fn alpha() {}\n").unwrap();
@@ -1232,7 +1232,7 @@ mod tests {
         let r = tools::cmd_grep("alpha", &tmp).unwrap();
         assert_eq!(r.hits, 1);
         assert!(r.out.contains("src/a.rs") && !r.out.contains("target/") && !r.out.contains("gen/"));
-        assert!(r.out.contains('…') && r.out.contains("-- 1 hits in 1 / 1 files") && r.out.contains("cut at 72"));
+        assert!(r.out.contains('…') && r.out.contains("-- 1 hits in 1 / 1 files") && r.out.contains("cut at 120"));
 
         // alternation `alpha|beta` now matches both lines
         let r = tools::cmd_grep("alpha|beta", &tmp).unwrap();

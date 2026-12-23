@@ -11,7 +11,7 @@ use std::process::Command;
 
 pub(crate) const MAX_GREP_FILES: usize = 3000;
 const MAX_GREP_HITS_PER_FILE: usize = 6;
-const GREP_SNIPPET_CHARS: usize = 72;
+const GREP_SNIPPET_CHARS: usize = 120;
 const MAX_GREP_TOTAL_FILES: usize = 25;
 const MAX_DIFF_LINES: usize = 160;
 

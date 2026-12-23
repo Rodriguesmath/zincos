@@ -570,6 +570,10 @@ fn ensure_mcp_idx(idx_path: &Path) -> Result<(), String> {
     if idx_path.exists() {
         return Ok(());
     }
+    rebuild_mcp_idx(idx_path)
+}
+
+fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
     let Some(root) = infer_repo_root(idx_path) else {
         return Err(format!("Index not ready at {}. Run `zincos b .` first.", idx_path.display()));
     };
@@ -733,7 +737,22 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         }
                     }
                     let r = ram.as_mut().unwrap();
-                    r.loc(q, n, coarse, false)
+                    let first = r.loc(q, n, coarse, false);
+                    match first {
+                        Ok(ref out) if out.trim() == "0hit" || out.contains("-- low conf") => {
+                            if rebuild_mcp_idx(&target_idx).is_ok() {
+                                if let Ok(fresh) = RamIndex::load(&target_idx) {
+                                    *ram = Some(fresh);
+                                    ram.as_mut().unwrap().loc(q, n, coarse, false)
+                                } else {
+                                    first
+                                }
+                            } else {
+                                first
+                            }
+                        }
+                        other => other,
+                    }
                 }
                 "zincos_ctx" => {
                     let task = match req_str(args, "task") {
@@ -801,8 +820,9 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'hint': expected non-empty string")),
                     };
                     let mut combined = String::new();
-                    let mut err_out: Option<String> = None;
-                    for (k, spec) in targets.iter().enumerate() {
+                    let mut ok_count = 0usize;
+                    let mut errors: Vec<String> = Vec::new();
+                    for spec in &targets {
                         let resolved_spec = if let Some((file_s, sel)) = spec.rsplit_once(':') {
                             let p = Path::new(file_s);
                             if !p.is_file() && repo_root.join(file_s).is_file() {
@@ -815,20 +835,28 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         };
                         match tools::cmd_extract(&resolved_spec, &target_idx, lean, slice_var, hint) {
                             Ok(chunk) => {
-                                if k > 0 && !combined.is_empty() {
+                                if !combined.is_empty() && !chunk.is_empty() {
                                     combined.push('\n');
                                 }
                                 combined.push_str(&chunk);
+                                ok_count += 1;
                             }
                             Err(e) => {
-                                err_out = Some(format!("{spec}: {e}"));
-                                break;
+                                errors.push(format!("E:{spec}: {e}"));
                             }
                         }
                     }
-                    match err_out {
-                        Some(e) => Err(e),
-                        None => Ok(combined),
+                    if ok_count == 0 {
+                        Err(errors.join("\n"))
+                    } else {
+                        if !errors.is_empty() {
+                            if !combined.ends_with('\n') {
+                                combined.push('\n');
+                            }
+                            combined.push_str(&errors.join("\n"));
+                            combined.push('\n');
+                        }
+                        Ok(combined)
                     }
                 }
                 "zincos_anchor" => {
@@ -1009,7 +1037,38 @@ mod tests {
             ),
         ).unwrap();
         assert!(ex_batch.contains("\"isError\":false") && ex_batch.contains("def alpha") && ex_batch.contains("def beta"), "got: {ex_batch}");
+        // Partial success in batch specs: valid symbol still returned alongside error line
+        let ex_partial = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"specs":["{0}:missing_sym","{0}:beta"],"lean":true}}}}}}"#,
+                ex_tmp.display()
+            ),
+        ).unwrap();
+        assert!(ex_partial.contains("\"isError\":false") && ex_partial.contains("def beta") && ex_partial.contains("E:"), "got: {ex_partial}");
         let _ = fs::remove_file(&ex_tmp);
+
+        // Stale RamIndex auto-rebuild in zincos_loc when a brand-new symbol is added to a git repo
+        let stale_tmp = std::env::temp_dir().join(format!("zincos_mcp_stale_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&stale_tmp);
+        fs::create_dir_all(stale_tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(stale_tmp.join("src")).unwrap();
+        fs::write(stale_tmp.join("src/old.rs"), "pub fn old_marker() {}\n").unwrap();
+        let stale_idx = stale_tmp.join(".git/zincos/idx");
+        let _ = rebuild_mcp_idx(&stale_idx).unwrap();
+        let mut live_ram = Some(RamIndex::load(&stale_idx).unwrap());
+        fs::write(stale_tmp.join("src/new.rs"), "pub fn brand_new_mcp_symbol() -> u32 { 7 }\n").unwrap();
+        let loc_fresh = mcp_handle_line(
+            &mut live_ram,
+            &stale_idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"brand_new_mcp_symbol","repo":"{}"}}}}}}"#,
+                stale_tmp.display()
+            ),
+        ).unwrap();
+        assert!(loc_fresh.contains("\"isError\":false") && loc_fresh.contains("src/new.rs"), "got: {loc_fresh}");
+        let _ = fs::remove_dir_all(&stale_tmp);
     }
 
     #[test]

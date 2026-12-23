@@ -8,7 +8,7 @@
 
 `59.50% Any@1` · `91.33% Any@10` (SWE-bench Full) · `31×` fewer tokens · `1.03s` for all 2,294 queries (`PGO + batch 6t`)
 
-[![Version](https://img.shields.io/badge/version-1.4.0-2563eb.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-1.5.0-2563eb.svg)](Cargo.toml)
 [![Dependencies](https://img.shields.io/badge/crates-0_external-0d9488.svg)](Cargo.toml)
 [![SWE-bench Full](https://img.shields.io/badge/SWE--bench_Full-59.50%25_%401_%7C_91.33%25_%4010-d97706.svg)](bench_out/audit_report.md)
 [![DeepSWE-113](https://img.shields.io/badge/DeepSWE--113-66.4%25_%401_%7C_92.9%25_%4010-4f46e5.svg)](bench_out/audit_report.md)
@@ -316,7 +316,7 @@ zincos loc "<goal>" -n 30 --json | python3 scripts/rerank_pipe.py [--cmd "..."] 
   author  = {Lima, Rodrigues},
   title   = {Zincos: Deterministic Zero-LLM Codebase Graph Indexer and Localization Engine},
   year    = {2026},
-  version = {1.4.0},
+  version = {1.5.0},
   url     = {https://github.com/Rodriguesmath/zincos}
 }
 ```

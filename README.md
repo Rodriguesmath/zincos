@@ -143,21 +143,37 @@ To verify that gains are not overfit to Python or SWE-bench issue templates, we 
 
 On a deterministic stratified sample (seed=42, 4 tasks per language) from `DeepSWE-113`, replacing raw reads of the gold files with `zincos loc` + `zincos sig` shrinks the agent's initial context from **498,914** tokens to **16,334** tokens (**30.5× / ~31× compression**, median **2.4%** of raw cost). This is a conservative lower bound—it does not even count wasted reads of wrong files during unguided exploration.
 
-### Head-to-Head vs `ripgrep` (`n=120` stratified across all 12 SWE-bench repos, `seed=42`)
+### Head-to-Head vs `ripgrep` & Token Economics (`n=282`, 12 SWE-bench repos, `seed=42`)
 
-Reproducible via `python3 scripts/bench_vs_rg.py --per-repo 10 --seed 42` (10 random tasks per repo, all gold files verified present at `HEAD`). `rg` receives the top-5 extracted code identifiers/keywords in a single OR query (with `--glob !*.md --glob !*.rst --glob !docs/**`):
+Reproducible via `python3 scripts/bench_vs_rg.py --per-repo 25 --seed 42` (raw per-task log: [`bench_out/token_eval_vs_rg.jsonl`](bench_out/token_eval_vs_rg.jsonl)). Up to 25 random tasks per repo across all 12 SWE-bench repositories (all gold files verified present at `HEAD`). `rg` receives the top-5 extracted code identifiers/keywords in a single OR query (with `--glob !*.md --glob !*.rst --glob !docs/**`).
 
-| Method | Any@1 | Any@3 | Any@5 | Any@10 | MRR@10 | Mean ms/q | Median ms/q |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `rg -l` (naive order) | 1.7% | 3.3% | 5.0% | 12.5% | 0.0379 | 11.62 | 10.48 |
-| `rg -c` (count-ranked) | 5.8% | 22.5% | 30.8% | 47.5% | 0.1662 | 11.62 | 10.48 |
-| **`zincos v1.5.0` (RAM)** | **60.0%** | **82.5%** | **91.7%** | **95.8%** | **0.7314** | **1.98** | **2.01** |
+| Method | Any@1 | Any@3 | Any@5 | Any@10 | MRR@10 | Mean ms | Median ms | p90 ms |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `rg -l` (naive order) | 0.7% | 2.8% | 6.0% | 12.1% | 0.0316 | 10.82 | 10.23 | 17.41 |
+| `rg -c` (count-ranked) | 6.0% | 23.4% | 34.4% | 47.9% | 0.1745 | 10.82 | 10.23 | 17.41 |
+| **`zincos v1.5.0` (RAM)** | **59.2%** | **81.2%** | **88.3%** | **94.7%** | **0.7194** | **2.13** | **2.16** | **3.26** |
 
-- **Paired exact McNemar (`zincos` vs `rg -c` count-ranked):** Any@1 **`+66/-1`** ($p = 9.22 \times 10^{-19}$), Any@5 **`+74/-1`** ($p = 4.02 \times 10^{-21}$), Any@10 **`+59/-1`** ($p = 1.06 \times 10^{-16}$).
-- **Speed:** **`5.9×` faster** mean latency than `ripgrep` (`1.98 ms` vs `11.62 ms`).
-- **Token budget (`chars/4`, all 120 tasks):** `rg -c` top-3 raw = **`8,070,120`** tok (`67,251`/task) · oracle raw gold = **`2,092,856`** tok (`17,440`/task) · **`zincos loc + sig --compact` top-3 = `385,051` tok (`3,209`/task)** (**`21.0×` saved / `-95.2%`** vs `rg -c`, **`5.4×`** vs oracle raw gold).
+**Paired exact two-sided McNemar (`zincos` vs `rg -c`):** Any@1 `+152/-2` ($p = 1.05 \times 10^{-42}$) · Any@3 `+164/-1` ($p = 7.10 \times 10^{-48}$) · Any@5 `+155/-3` ($p = 3.60 \times 10^{-42}$) · Any@10 `+134/-2` ($p = 2.14 \times 10^{-37}$) · **`5.1×` faster** mean latency (`2.13 ms` vs `10.82 ms`).
 
-> *Caveat:* `rg` is evaluated on a single automated query (not an interactive multi-turn agent), and cached `HEAD` indexes include only tasks whose gold files exist at `HEAD`. Official exact-`base_commit` numbers remain in Section 1.
+| Phase / Method (`chars/4` proxy) | Mean | Median | IQR | p90 | Total (`n=282`) | \$/1k tasks (`$3/1M`) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Discovery: `rg -c` list | 3,082 | 1,267 | 508–4,071 | 8,957 | 869,216 | `$9.25` |
+| Discovery: `zincos loc` | **67** | **65** | 59–74 | **82** | **18,804** | **`$0.20`** |
+| Entry: `rg -c` list + top-3 raw | 71,611 | 55,686 | 33,833–105,623 | 133,453 | 20,194,326 | `$214.83` |
+| Entry: **`zincos loc + sig3`** | **3,313** | **2,560** | 1,453–4,109 | **7,284** | **934,315** | **`$9.94`** |
+| Oracle: gold raw files | 18,512 | 11,832 | 6,296–19,536 | 34,277 | 5,220,408 | `$55.54` |
+| Oracle: gold `sig --compact` | **1,332** | **810** | 443–1,522 | **2,519** | **375,670** | **`$4.00`** |
+
+**Non-parametric paired tests (10,000-resample bootstrap 95% CI, Wilcoxon signed-rank):**
+- **Entry (`rg+top3` vs `zincos loc+sig3`):**
+  - `chars/4`: **`21.6×`** (`-95.4%` overall) · paired median reduction **`95.5%`** **[95% CI: `95.2%`, `96.0%`]** · Wilcoxon $z = 14.56, p = 5.39 \times 10^{-48}$.
+  - Code-token BPE-proxy: **`19.2×`** (`-94.8%`) · paired median **`94.9%`** **[95% CI: `94.4%`, `95.4%`]** · Wilcoxon $z = 14.56, p = 5.39 \times 10^{-48}$.
+- **Oracle (`gold raw` vs `gold sig --compact`):**
+  - `chars/4`: **`13.9×`** (`-92.8%`) · paired median **`92.7%`** **[95% CI: `92.3%`, `93.1%`]** · Wilcoxon $z = 14.56, p = 5.38 \times 10^{-48}$.
+  - Code-token BPE-proxy: **`10.7×`** (`-90.6%`) · paired median **`90.4%`** **[95% CI: `89.7%`, `90.9%`]** · Wilcoxon $z = 14.56, p = 5.38 \times 10^{-48}$.
+- **Effective tokens per successful `Hit@3` (`total / hits@3`):** `rg -c` **`305,975 tok/hit`** (`66/282`) vs `zincos` **`4,080 tok/hit`** (`229/282`) (**`75.0×`**).
+
+> *Methodological caveats:* (1) `rg` is evaluated in a single automated OR query rather than an interactive multi-turn agent; (2) no external BPE tokenizer (`tiktoken`) is bundled, so both `chars/4` and a deterministic code-token regex proxy are reported side-by-side; (3) cached `HEAD` indexes restrict sampling to tasks whose gold files exist at `HEAD`—official exact-`base_commit` localization metrics remain in Section 1; (4) `$/1k tasks` uses an illustrative `$3.00 / 1M` input-token rate.
 
 ---
 

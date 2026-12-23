@@ -1,19 +1,33 @@
 <div align="center">
 
-# Zincos
+# `zincos`
 
-**Deterministic, Zero-LLM Codebase Graph Indexing and Hybrid File Localization in Pure Rust**
+### Deterministic Codebase Graph Indexing & Hybrid Localization
+
+**Zero LLMs · Zero GPUs · Zero External Crates · Pure Rust (`std`)**
+
+`59.50% Any@1` · `91.33% Any@10` (SWE-bench Full) · `31×` fewer tokens · `1.03s` for all 2,294 queries (`PGO + batch 6t`)
 
 [![Version](https://img.shields.io/badge/version-1.4.0-2563eb.svg)](Cargo.toml)
-[![Dependencies](https://img.shields.io/badge/dependencies-0_external_crates-0d9488.svg)](Cargo.toml)
+[![Dependencies](https://img.shields.io/badge/crates-0_external-0d9488.svg)](Cargo.toml)
 [![SWE-bench Full](https://img.shields.io/badge/SWE--bench_Full-59.50%25_%401_%7C_91.33%25_%4010-d97706.svg)](bench_out/audit_report.md)
 [![DeepSWE-113](https://img.shields.io/badge/DeepSWE--113-66.4%25_%401_%7C_92.9%25_%4010-4f46e5.svg)](bench_out/audit_report.md)
-[![Latency](https://img.shields.io/badge/Full_2294_batch-1.03s_(PGO)-0d9488.svg)](#4-systems-performance--scaling)
+[![Binary](https://img.shields.io/badge/binary-~1.4_MB_(PGO)-64748b.svg)](#6-quickstart--usage)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748b.svg)](#license)
 
 [Abstract](#abstract) · [Architecture](#architecture) · [Results](#1-swe-bench-evaluation--progression) · [Systems](#4-systems-performance--scaling) · [Quickstart](#6-quickstart--usage) · [References](#8-references--theoretical-foundations) · [Citation](#9-citation)
 
 </div>
+
+```console
+$ zincos b .
+N288 E607 F23 16700B 15ms
+
+$ zincos loc "atomic ZBND1 bundle mmap serve batch" -n 3
+src/serve.rs -> f:bundle_path_for@16, f:write_bundle@25, C:BundleSpans@62, f:mmap@107, f:serve_batch_file@454
+src/main.rs  -> f:restore_sigpipe@19, f:signal@21, f:default_build_idx@29, f:default_read_idx@37, f:main@46
+src/tools.rs -> f:gain_path@18, f:log_gain@26, f:show_gain@46, f:cmd_map@110, f:is_low_entropy_comment@188
+```
 
 ---
 

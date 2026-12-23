@@ -143,6 +143,22 @@ To verify that gains are not overfit to Python or SWE-bench issue templates, we 
 
 On a deterministic stratified sample (seed=42, 4 tasks per language) from `DeepSWE-113`, replacing raw reads of the gold files with `zincos loc` + `zincos sig` shrinks the agent's initial context from **498,914** tokens to **16,334** tokens (**30.5× / ~31× compression**, median **2.4%** of raw cost). This is a conservative lower bound—it does not even count wasted reads of wrong files during unguided exploration.
 
+### Head-to-Head vs `ripgrep` (`n=120` stratified across all 12 SWE-bench repos, `seed=42`)
+
+Reproducible via `python3 scripts/bench_vs_rg.py --per-repo 10 --seed 42` (10 random tasks per repo, all gold files verified present at `HEAD`). `rg` receives the top-5 extracted code identifiers/keywords in a single OR query (with `--glob !*.md --glob !*.rst --glob !docs/**`):
+
+| Method | Any@1 | Any@3 | Any@5 | Any@10 | MRR@10 | Mean ms/q | Median ms/q |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `rg -l` (naive order) | 1.7% | 3.3% | 5.0% | 12.5% | 0.0379 | 11.62 | 10.48 |
+| `rg -c` (count-ranked) | 5.8% | 22.5% | 30.8% | 47.5% | 0.1662 | 11.62 | 10.48 |
+| **`zincos v1.5.0` (RAM)** | **60.0%** | **82.5%** | **91.7%** | **95.8%** | **0.7314** | **1.98** | **2.01** |
+
+- **Paired exact McNemar (`zincos` vs `rg -c` count-ranked):** Any@1 **`+66/-1`** ($p = 9.22 \times 10^{-19}$), Any@5 **`+74/-1`** ($p = 4.02 \times 10^{-21}$), Any@10 **`+59/-1`** ($p = 1.06 \times 10^{-16}$).
+- **Speed:** **`5.9×` faster** mean latency than `ripgrep` (`1.98 ms` vs `11.62 ms`).
+- **Token budget (`chars/4`, all 120 tasks):** `rg -c` top-3 raw = **`8,070,120`** tok (`67,251`/task) · oracle raw gold = **`2,092,856`** tok (`17,440`/task) · **`zincos loc + sig --compact` top-3 = `385,051` tok (`3,209`/task)** (**`21.0×` saved / `-95.2%`** vs `rg -c`, **`5.4×`** vs oracle raw gold).
+
+> *Caveat:* `rg` is evaluated on a single automated query (not an interactive multi-turn agent), and cached `HEAD` indexes include only tasks whose gold files exist at `HEAD`. Official exact-`base_commit` numbers remain in Section 1.
+
 ---
 
 ## 4. Systems Performance & Scaling

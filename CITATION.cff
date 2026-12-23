@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "Zincos: Deterministic Zero-LLM Codebase Graph Indexer and Hybrid Localization Engine"
+message: "If you use Zincos in your research or tooling, please cite it using this metadata."
+type: software
+authors:
+  - family-names: Lima
+    given-names: Rodrigues
+version: 1.4.0
+date-released: "2026-12-22"
+license: MIT
+repository-code: "https://github.com/Rodriguesmath/zincos"
+url: "https://github.com/Rodriguesmath/zincos"
+keywords:
+  - rust
+  - code-localization
+  - swe-bench
+  - bm25f
+  - pagerank
+  - zero-llm
+  - code-graph
+  - information-retrieval
+  - coding-agents

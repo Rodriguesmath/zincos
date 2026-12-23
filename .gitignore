@@ -4,3 +4,5 @@
 *.idx.*
 bench_out/bins/
 bench_out/data/
+__pycache__/
+*.pyc

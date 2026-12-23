@@ -2,7 +2,12 @@
 name = "zincos"
 version = "1.4.0"
 edition = "2021"
-description = "Ultra-lightweight codebase graph indexer and AI-compact query DSL"
+description = "Deterministic, zero-LLM codebase graph indexer and hybrid localization engine"
+license = "MIT"
+repository = "https://github.com/Rodriguesmath/zincos"
+readme = "README.md"
+keywords = ["code-localization", "bm25f", "pagerank", "swe-bench", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 
 [profile.release]
 opt-level = 3

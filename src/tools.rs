@@ -2458,6 +2458,26 @@ pub use crate::grep::{cmd_diff, cmd_find, cmd_grep_opts, GrepOpts};
 pub use crate::grep::cmd_grep;
 use crate::grep::{collect_code_files, MAX_GREP_FILES};
 
+fn rebuild_idx_if_git(idx_path: &Path, repo_root: &Path) -> bool {
+    if !repo_root.join(".git").exists() {
+        return false;
+    }
+    if let Some(parent) = idx_path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let inv = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
+    let g = crate::scan::scan_dir_with_inv(repo_root, Some(&inv));
+    if g.save(idx_path).is_err() {
+        return false;
+    }
+    let hist = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
+    crate::intel::build_hist_index(repo_root, &hist);
+    let _ = crate::serve::write_bundle(idx_path);
+    true
+}
+
 /// One-shot agent briefing: combines `loc` + compact signatures + surgical lean slice
 /// of the top-ranked symbol within a hard token budget (`budget_tokens * 4` bytes).
 /// Cuts 2-4 LLM round-trips compared to calling `loc` -> `sig` -> `read_file` separately.
@@ -2469,11 +2489,21 @@ pub fn cmd_brief(
     budget_tokens: usize,
 ) -> Result<String, String> {
     let max_bytes = budget_tokens.max(200) * 4;
-    let loc_out = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default())?;
+    let mut loc_out = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default())?;
+    if (loc_out.trim() == "0hit" || loc_out.contains("-- low conf"))
+        && rebuild_idx_if_git(idx_path, repo_root)
+    {
+        if let Ok(re_out) = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default()) {
+            loc_out = re_out;
+        }
+    }
     let mut out = String::from("LOC:\n");
     out.push_str(&loc_out);
     if !loc_out.ends_with('\n') {
         out.push('\n');
+    }
+    if loc_out.trim() == "0hit" || loc_out.contains("-- low conf (0 term match)") {
+        return Ok(out);
     }
 
     // Parse first ranked `file -> sym1@line, ...` entry
@@ -2621,6 +2651,26 @@ mod tests {
         assert!(out.contains("LOC:") && out.contains("src/auth.rs"), "got: {out}");
         assert!(out.contains("SLICE (") && out.contains("verify_token"), "got: {out}");
         assert!(out.len() <= 400 * 4 + 64, "exceeded budget: {}", out.len());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cmd_brief_auto_rebuilds_stale_git_idx() {
+        let tmp = std::env::temp_dir().join(format!("zincos_brief_stale_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/old.rs"), "pub fn old_sym() {}\n").unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        let inv = std::path::PathBuf::from(format!("{}.inv", idx.display()));
+        crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+        // Add a brand new file after index build (stale index scenario)
+        fs::write(
+            tmp.join("src/fresh.rs"),
+            "pub fn brand_new_cache_sym() -> usize { 42 }\n",
+        ).unwrap();
+        let out = cmd_brief("brand_new_cache_sym", &idx, &tmp, 3, 600).unwrap();
+        assert!(out.contains("src/fresh.rs") && out.contains("brand_new_cache_sym"), "got: {out}");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

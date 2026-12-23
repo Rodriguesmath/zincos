@@ -111,7 +111,11 @@ fn main() -> ExitCode {
             let g = match Graph::load(&idx) {
                 Ok(g) => g,
                 Err(e) => {
-                    eprintln!("E:load:{e}");
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        eprintln!("E:load:{e} (hint: run 'zincos b' to build the index)");
+                    } else {
+                        eprintln!("E:load:{e}");
+                    }
                     return ExitCode::FAILURE;
                 }
             };
@@ -150,34 +154,35 @@ fn main() -> ExitCode {
             }
         }
         "x" | "extract" => {
-            if args.len() < 2 {
-                eprintln!("E:usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>] [--deps]");
-                return ExitCode::FAILURE;
-            }
-            let idx = find_flag(&args[1..], "-i")
-                .map(PathBuf::from)
-                .unwrap_or_else(default_read_idx);
-            let lean = args[1..].iter().any(|a| a == "--lean" || a == "-l");
-            let want_deps = args[1..].iter().any(|a| a == "--deps");
-            let use_seen = args[1..].iter().any(|a| a == "--seen");
-            let slice_var = find_flag(&args[1..], "--slice");
-            let hint = find_flag(&args[1..], "--hint");
-            match tools::cmd_extract(&args[1], &idx, lean, slice_var, hint) {
-                Ok(mut out) => {
-                    if want_deps {
-                        let file_part = args[1].rsplit_once(':').map(|(f, _)| f).unwrap_or(&args[1]);
-                        if let Some(d) = intel::deps_for_file(Path::new(file_part), &idx, 8, use_seen) {
-                            out.push_str(&d);
-                        }
-                    }
-                    print!("{out}");
-                    ExitCode::SUCCESS
-                }
+            let (specs, idx, lean, want_deps, use_seen, slice_var, hint) = match parse_extract_args(&args[1..]) {
+                Ok(v) => v,
                 Err(e) => {
                     eprintln!("E:{e}");
-                    ExitCode::FAILURE
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut failed = false;
+            for (k, spec) in specs.iter().enumerate() {
+                match tools::cmd_extract(spec, &idx, lean, slice_var.as_deref(), hint.as_deref()) {
+                    Ok(mut out) => {
+                        if want_deps {
+                            let file_part = spec.rsplit_once(':').map(|(f, _)| f).unwrap_or(spec);
+                            if let Some(d) = intel::deps_for_file(Path::new(file_part), &idx, 8, use_seen) {
+                                out.push_str(&d);
+                            }
+                        }
+                        if k > 0 && !out.is_empty() {
+                            println!();
+                        }
+                        print!("{out}");
+                    }
+                    Err(e) => {
+                        eprintln!("E:{spec}: {e}");
+                        failed = true;
+                    }
                 }
             }
+            if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
         }
         "ctx" => {
             let from_stdin = args[1..].iter().any(|a| a == "--from-stdin");
@@ -590,7 +595,11 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("E:load:{e}");
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        eprintln!("E:load:{e} (hint: run 'zincos b' to build the index)");
+                    } else {
+                        eprintln!("E:load:{e}");
+                    }
                     ExitCode::FAILURE
                 }
             }
@@ -757,6 +766,13 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
             opts.word = true;
         } else if !flags_done && a == "-s" {
             opts.case_sensitive = true;
+        } else if !flags_done
+            && matches!(
+                a.as_str(),
+                "-n" | "--line-number" | "-r" | "-R" | "--recursive" | "-rn" | "-nr" | "-H" | "--with-filename"
+            )
+        {
+            // No-op compatibility with rg/grep muscle memory (line numbers & recursion are always on).
         } else if !flags_done && a == "--code" {
             opts.code_only = true;
         } else if !flags_done && a == "-C" {
@@ -781,6 +797,50 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
         [p, d] => Ok(((*p).clone(), PathBuf::from(d), opts)),
         _ => Err(format!("too many arguments; {USAGE}")),
     }
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_extract_args(
+    rest: &[String],
+) -> Result<(Vec<String>, PathBuf, bool, bool, bool, Option<String>, Option<String>), String> {
+    const USAGE: &str = "usage: zincos x <id|file:a-b|file:sym> [spec2 ...] [--lean] [--slice <var>] [--hint <goal>] [--deps]";
+    let mut specs: Vec<String> = Vec::new();
+    let mut idx: Option<PathBuf> = None;
+    let mut lean = false;
+    let mut want_deps = false;
+    let mut use_seen = false;
+    let mut slice_var: Option<String> = None;
+    let mut hint: Option<String> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        match a.as_str() {
+            "--lean" | "-l" => lean = true,
+            "--deps" => want_deps = true,
+            "--seen" => use_seen = true,
+            "-i" => {
+                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for -i; {USAGE}"))?;
+                idx = Some(PathBuf::from(v));
+                i += 1;
+            }
+            "--slice" => {
+                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for --slice; {USAGE}"))?;
+                slice_var = Some(v.clone());
+                i += 1;
+            }
+            "--hint" => {
+                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for --hint; {USAGE}"))?;
+                hint = Some(v.clone());
+                i += 1;
+            }
+            _ => specs.push(a.clone()),
+        }
+        i += 1;
+    }
+    if specs.is_empty() {
+        return Err(USAGE.to_string());
+    }
+    Ok((specs, idx.unwrap_or_else(default_read_idx), lean, want_deps, use_seen, slice_var, hint))
 }
 
 fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -1219,6 +1279,15 @@ mod tests {
         assert_eq!(p, "foo");
         assert!(o.word && o.files_only && o.context == 2 && o.globs == vec!["!*test*"]);
         assert_eq!(super::parse_grep_args(&v(&["--", "-x", "d"])).unwrap().0, "-x");
+        // rg/grep compatibility no-ops (-n, -rn, --line-number) work without error
+        let (pn, dn, _) = super::parse_grep_args(&v(&["-n", "needle", "src"])).unwrap();
+        assert_eq!((pn.as_str(), dn.to_str()), ("needle", Some("src")));
+        assert_eq!(super::parse_grep_args(&v(&["-rn", "--line-number", "needle"])).unwrap().0, "needle");
+        // multi-spec zincos x accepts multiple targets + flags in any order
+        let (xs, _, xl, xd, _, xsl, xh) = super::parse_extract_args(&v(&["--lean", "a.py:1-5", "b.py:foo", "--deps", "--slice", "x", "--hint", "auth"])).unwrap();
+        assert_eq!(xs, vec!["a.py:1-5", "b.py:foo"]);
+        assert!(xl && xd && xsl.as_deref() == Some("x") && xh.as_deref() == Some("auth"));
+        assert!(super::parse_extract_args(&v(&["--lean"])).is_err());
 
         // default_build_idx uses .git/zincos/idx inside git repos and .zincos/idx otherwise
         assert_eq!(super::default_build_idx(&tmp), tmp.join(".zincos/idx"));

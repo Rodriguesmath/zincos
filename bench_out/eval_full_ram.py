@@ -4,7 +4,7 @@
 Uses the 12 cached `HEAD` ZBND1 indexes (for rapid A/B hypothesis screening — NOT a
 replacement for `run_local.py` exact base_commit runs when publishing official numbers).
 """
-import argparse, collections, json, os, pathlib, re, subprocess, time
+import argparse, collections, concurrent.futures, json, os, pathlib, re, subprocess, time
 
 HOME = pathlib.Path.home()
 DATA = HOME / "scratch/zincos_bench/data/full.json"
@@ -40,6 +40,7 @@ def main():
     ap.add_argument("--bin", default=DEFAULT_BIN)
     ap.add_argument("--save", default=None, help="Optional JSONL output path")
     ap.add_argument("--rebuild", action="store_true", help="Force rebuild of all 12 ZBND1 indexes")
+    ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 6), help="Parallel repo workers")
     args = ap.parse_args()
 
     IDX_DIR.mkdir(parents=True, exist_ok=True)
@@ -61,11 +62,10 @@ def main():
     if built:
         print(f"Built {built} ZBND1 indexes in {time.perf_counter()-t_build:.2f}s")
 
-    t0 = time.perf_counter()
-    out_rows = []
-    for repo in sorted(by_repo):
+    def eval_one_repo(repo):
         slug = repo.replace("/", "__")
         idx = str(IDX_DIR / slug)
+        local_rows = []
         proc = subprocess.Popen([args.bin, "serve", "-i", idx, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         proc.stdin.write('{"cmd":"ping"}\n')
         proc.stdin.flush()
@@ -78,7 +78,7 @@ def main():
             resp = json.loads(proc.stdout.readline())
             top = resp["out"].splitlines()[:10] if resp.get("ok") else []
             ranks = [top.index(g) + 1 if g in top else 0 for g in gold]
-            out_rows.append({
+            local_rows.append({
                 "instance_id": r["instance_id"],
                 "repo": repo,
                 "gold_files": gold,
@@ -90,6 +90,18 @@ def main():
         proc.stdin.write('{"cmd":"quit"}\n')
         proc.stdin.flush()
         proc.wait()
+        return local_rows
+
+    t0 = time.perf_counter()
+    out_rows = []
+    repos_sorted = sorted(by_repo)
+    if args.workers <= 1:
+        for repo in repos_sorted:
+            out_rows.extend(eval_one_repo(repo))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
+            for batch in ex.map(eval_one_repo, repos_sorted):
+                out_rows.extend(batch)
 
     wall = time.perf_counter() - t0
     if args.save:

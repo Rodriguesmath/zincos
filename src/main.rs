@@ -1,5 +1,6 @@
 mod dsl;
 mod graph;
+mod grep;
 mod intel;
 mod json;
 mod scan;

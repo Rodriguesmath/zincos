@@ -1046,4 +1046,40 @@ mod tests {
         assert_eq!(extract_def("[dependencies]", Lang::Toml), Some((Kind::Type, "dependencies".into(), false)));
         assert_eq!(extract_def("export component AppWindow inherits Window {", Lang::Slint), Some((Kind::Class, "AppWindow".into(), true)));
     }
+
+    #[test]
+    fn edge_cases_go_rust_ts_python() {
+        // Go interfaces & generics
+        assert_eq!(extract_def("type Reader interface {", Lang::Go), Some((Kind::Class, "Reader".into(), true)));
+        assert_eq!(extract_def("func Map[T any](xs []T) []T {", Lang::Go), Some((Kind::Fn, "Map".into(), true)));
+        // Rust const fn, macro_rules, associated fn
+        assert_eq!(extract_def("pub const fn max_buf() -> usize { 4096 }", Lang::Rs), Some((Kind::Fn, "max_buf".into(), true)));
+        assert_eq!(extract_def("macro_rules! my_vec {", Lang::Rs), Some((Kind::Fn, "my_vec".into(), true)));
+        assert_eq!(extract_def("impl Server { fn start(&self) {", Lang::Rs), None);
+        // TypeScript declare, enum, async export
+        assert_eq!(extract_def("export declare function initApp(): void;", Lang::Js), Some((Kind::Fn, "initApp".into(), true)));
+        assert_eq!(extract_def("export enum Mode {", Lang::Js), Some((Kind::Type, "Mode".into(), true)));
+        assert_eq!(extract_def("export async function fetchData(url: string) {", Lang::Js), Some((Kind::Fn, "fetchData".into(), true)));
+        // Python async def & class
+        assert_eq!(extract_def("async def handle_request(req):", Lang::Py), Some((Kind::Fn, "handle_request".into(), false)));
+        assert_eq!(extract_def("def _private_helper():", Lang::Py), Some((Kind::Fn, "_private_helper".into(), false)));
+        assert_eq!(extract_def("class HttpAdapter(BaseAdapter):", Lang::Py), Some((Kind::Class, "HttpAdapter".into(), false)));
+    }
+
+    #[test]
+    fn scan_dir_with_inv_produces_valid_zinv3_index() {
+        let tmp = std::env::temp_dir().join(format!("zincos_scan_z3_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("pkg")).unwrap();
+        fs::write(tmp.join("pkg/auth.go"), "package pkg\n\ntype (\n\tTokenStore struct{}\n)\nfunc ValidateJWT(tok string) bool { return true }\n").unwrap();
+        fs::write(tmp.join("pkg/render.ts"), "export abstract class View {\n  render(): void {}\n}\n").unwrap();
+        let inv = tmp.join("idx.inv");
+        let g = scan_dir_with_inv(&tmp, Some(&inv));
+        assert!(g.nodes.iter().any(|n| n.name == "ValidateJWT"));
+        assert!(g.nodes.iter().any(|n| n.name == "TokenStore"));
+        assert!(g.nodes.iter().any(|n| n.name == "View"));
+        let bytes = fs::read(&inv).unwrap();
+        assert!(bytes.starts_with(b"ZINV3\0"), "expected ZINV3 magic");
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

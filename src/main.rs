@@ -1,6 +1,7 @@
 mod dsl;
 mod graph;
 mod intel;
+mod json;
 mod scan;
 mod serve;
 mod tools;

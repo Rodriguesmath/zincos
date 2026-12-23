@@ -342,60 +342,7 @@ impl RamIndex {
 }
 
 fn json_esc_local(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn extract_str(line: &str, key: &str) -> Option<String> {
-    let pat = format!("\"{key}\":");
-    let pos = line.find(&pat)? + pat.len();
-    let rest = line[pos..].trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            return Some(out);
-        }
-        if c == '\\' {
-            match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some(x) => out.push(x),
-                None => break,
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    None
-}
-
-fn extract_num(line: &str, key: &str) -> Option<usize> {
-    let pat = format!("\"{key}\":");
-    let pos = line.find(&pat)? + pat.len();
-    let rest = line[pos..].trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
-fn extract_bool(line: &str, key: &str) -> bool {
-    let pat = format!("\"{key}\":");
-    let Some(pos) = line.find(&pat) else { return false };
-    line[pos + pat.len()..].trim_start().starts_with("true")
+    crate::json::escape_str(s)
 }
 
 /// Handle one JSONL request line and return `(response_json, should_quit)`.
@@ -404,21 +351,25 @@ pub fn handle_line(ram: &mut RamIndex, line: &str) -> (String, bool) {
     if t.is_empty() {
         return (String::new(), false);
     }
-    let cmd = extract_str(t, "cmd").unwrap_or_else(|| "loc".to_string());
-    match cmd.as_str() {
+    let val = match crate::json::parse(t) {
+        Ok(v) => v,
+        Err(e) => return (format!("{{\"ok\":false,\"err\":\"invalid json: {}\"}}", json_esc_local(&e)), false),
+    };
+    let cmd = val.get("cmd").and_then(crate::json::Value::as_str).unwrap_or("loc");
+    match cmd {
         "ping" => ("{\"ok\":true,\"pong\":true}".to_string(), false),
         "stats" => (ram.stats_json(), false),
         "quit" | "stop" => ("{\"ok\":true,\"bye\":true}".to_string(), true),
         "loc" => {
-            let q = extract_str(t, "q").unwrap_or_default();
+            let q = val.get("q").and_then(crate::json::Value::as_str).unwrap_or("");
             if q.is_empty() {
                 return ("{\"ok\":false,\"err\":\"missing q\"}".to_string(), false);
             }
-            let n = extract_num(t, "n").unwrap_or(10);
-            let coarse = extract_bool(t, "coarse");
-            let conf = extract_bool(t, "conf");
+            let n = val.get("n").and_then(crate::json::Value::as_usize).unwrap_or(10);
+            let coarse = val.get("coarse").and_then(crate::json::Value::as_bool).unwrap_or(false);
+            let conf = val.get("conf").and_then(crate::json::Value::as_bool).unwrap_or(false);
             let t0 = Instant::now();
-            match ram.loc(&q, n, coarse, conf) {
+            match ram.loc(q, n, coarse, conf) {
                 Ok(out) => {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     (format!("{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}", json_esc_local(&out)), false)
@@ -462,9 +413,10 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
         .filter_map(|l| {
             let t = l.trim();
             if t.is_empty() { return None; }
-            let q = extract_str(t, "q")?;
-            let n = extract_num(t, "n").unwrap_or(10);
-            let coarse = extract_bool(t, "coarse");
+            let v = crate::json::parse(t).ok()?;
+            let q = v.get("q")?.as_str()?.to_string();
+            let n = v.get("n").and_then(crate::json::Value::as_usize).unwrap_or(10);
+            let coarse = v.get("coarse").and_then(crate::json::Value::as_bool).unwrap_or(false);
             Some((q, n, coarse))
         })
         .collect();
@@ -572,40 +524,17 @@ pub fn try_query_daemon(idx_path: &Path, goal: &str, limit: usize, coarse: bool,
     stream.flush().ok()?;
     let mut resp = String::new();
     stream.read_to_string(&mut resp).ok()?;
-    if resp.contains("\"ok\":true") {
-        extract_str(&resp, "out")
+    let val = crate::json::parse(&resp).ok()?;
+    if val.get("ok").and_then(crate::json::Value::as_bool) == Some(true) {
+        val.get("out").and_then(crate::json::Value::as_str).map(String::from)
     } else {
         None
     }
 }
 
-fn extract_raw_id(line: &str) -> Option<String> {
-    let pos = line.find("\"id\"")?;
-    let rest = line[pos + 4..].trim_start().strip_prefix(':')?.trim_start();
-    if let Some(s) = rest.strip_prefix('"') {
-        let mut out = String::from("\"");
-        let mut esc = false;
-        for ch in s.chars() {
-            out.push(ch);
-            if esc {
-                esc = false;
-            } else if ch == '\\' {
-                esc = true;
-            } else if ch == '"' {
-                return Some(out);
-            }
-        }
-        None
-    } else {
-        let end = rest.find(|c: char| c == ',' || c == '}' || c.is_whitespace()).unwrap_or(rest.len());
-        let tok = &rest[..end];
-        if tok.is_empty() { None } else { Some(tok.to_string()) }
-    }
-}
-
-fn resolve_mcp_idx(default_idx: &Path, args: &str) -> PathBuf {
-    if let Some(repo) = extract_str(args, "repo") {
-        let rp = Path::new(&repo);
+fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> PathBuf {
+    if let Some(repo) = args.get("repo").and_then(crate::json::Value::as_str) {
+        let rp = Path::new(repo);
         let git_idx = rp.join(".git/zincos/idx");
         if git_idx.exists() {
             return git_idx;
@@ -633,6 +562,13 @@ fn mcp_tools_list_json() -> &'static str {
     )
 }
 
+fn mcp_error(id: &str, code: i32, msg: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{code},"message":"{}"}}}}"#,
+        json_esc_local(msg)
+    )
+}
+
 fn mcp_tool_result(id: &str, text: &str, is_error: bool) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{}"}}],"isError":{is_error}}}}}"#,
@@ -640,17 +576,52 @@ fn mcp_tool_result(id: &str, text: &str, is_error: bool) -> String {
     )
 }
 
+fn req_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<&'a str, String> {
+    match args.get(key) {
+        Some(crate::json::Value::Str(s)) if !s.is_empty() => Ok(s.as_str()),
+        Some(_) => Err(format!("invalid param '{key}': expected non-empty string")),
+        None => Err(format!("missing required param '{key}'")),
+    }
+}
+
+fn opt_usize(args: &crate::json::Value, key: &str, default: usize) -> Result<usize, String> {
+    match args.get(key) {
+        None | Some(crate::json::Value::Null) => Ok(default),
+        Some(v) => v.as_usize().ok_or_else(|| format!("invalid param '{key}': expected non-negative integer")),
+    }
+}
+
+fn opt_bool(args: &crate::json::Value, key: &str, default: bool) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(crate::json::Value::Null) => Ok(default),
+        Some(v) => v.as_bool().ok_or_else(|| format!("invalid param '{key}': expected boolean")),
+    }
+}
+
 fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> Option<String> {
     let t = line.trim();
     if t.is_empty() {
         return None;
     }
-    let method = extract_str(t, "method").unwrap_or_default();
-    let id_opt = extract_raw_id(t);
-    // Notifications have no id -> no response per JSON-RPC 2.0
-    let id = id_opt?;
+    let val = match crate::json::parse(t) {
+        Ok(v) => v,
+        Err(e) => return Some(mcp_error("null", -32700, &format!("Parse error: {e}"))),
+    };
+    if val.as_obj().is_none() {
+        return Some(mcp_error("null", -32600, "Invalid Request: expected JSON object"));
+    }
+    let id = match val.get("id") {
+        None => return None, // JSON-RPC notification -> no response
+        Some(v) => match v.to_json_id() {
+            Some(s) => s,
+            None => return Some(mcp_error("null", -32600, "Invalid Request: bad id type")),
+        },
+    };
+    let Some(method) = val.get("method").and_then(crate::json::Value::as_str) else {
+        return Some(mcp_error(&id, -32600, "Invalid Request: missing method string"));
+    };
 
-    match method.as_str() {
+    match method {
         "initialize" => Some(format!(
             r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"zincos","version":"{}"}}}}}}"#,
             env!("CARGO_PKG_VERSION")
@@ -658,15 +629,33 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
         "ping" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)),
         "tools/list" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{}}}"#, mcp_tools_list_json())),
         "tools/call" => {
-            let params = t.find("\"params\"").map(|i| &t[i..]).unwrap_or(t);
-            let tool = extract_str(params, "name").unwrap_or_default();
-            let args = params.find("\"arguments\"").map(|i| &params[i..]).unwrap_or(params);
+            let Some(params) = val.get("params") else {
+                return Some(mcp_error(&id, -32602, "Invalid params: missing params object"));
+            };
+            let Some(tool) = params.get("name").and_then(crate::json::Value::as_str) else {
+                return Some(mcp_error(&id, -32602, "Invalid params: missing tool name"));
+            };
+            let empty_obj = crate::json::Value::Obj(std::collections::BTreeMap::new());
+            let args = match params.get("arguments") {
+                None | Some(crate::json::Value::Null) => &empty_obj,
+                Some(a) if a.as_obj().is_some() => a,
+                Some(_) => return Some(mcp_error(&id, -32602, "Invalid params: arguments must be an object")),
+            };
             let target_idx = resolve_mcp_idx(idx_path, args);
-            let res: Result<String, String> = match tool.as_str() {
+            let res: Result<String, String> = match tool {
                 "zincos_loc" => {
-                    let q = extract_str(args, "query").unwrap_or_default();
-                    let n = extract_num(args, "n").unwrap_or(10);
-                    let coarse = extract_bool(args, "coarse");
+                    let q = match req_str(args, "query") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let n = match opt_usize(args, "n", 10) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let coarse = match opt_bool(args, "coarse", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     let need_load = ram.as_ref().map(|r| r.idx_path != target_idx).unwrap_or(true);
                     if need_load {
                         match RamIndex::load(&target_idx) {
@@ -681,39 +670,72 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         }
                     }
                     let r = ram.as_mut().unwrap();
-                    r.loc(&q, n, coarse, false)
+                    r.loc(q, n, coarse, false)
                 }
                 "zincos_ctx" => {
-                    let task = extract_str(args, "task").unwrap_or_default();
-                    let budget = extract_num(args, "budget").unwrap_or(2000);
-                    crate::intel::cmd_ctx(&task, &target_idx, budget)
+                    let task = match req_str(args, "task") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let budget = match opt_usize(args, "budget", 2000) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    crate::intel::cmd_ctx(task, &target_idx, budget)
                 }
                 "zincos_sig" => {
-                    let p = extract_str(args, "path").unwrap_or_default();
-                    let compact = if args.contains("\"compact\"") { extract_bool(args, "compact") } else { true };
-                    tools::cmd_sig_opts(Path::new(&p), compact)
+                    let p = match req_str(args, "path") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let compact = match opt_bool(args, "compact", true) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    tools::cmd_sig_opts(Path::new(p), compact)
                 }
                 "zincos_anchor" => {
-                    let target = extract_str(args, "target").unwrap_or_default();
-                    crate::intel::cmd_anchor(&target)
+                    let target = match req_str(args, "target") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    crate::intel::cmd_anchor(target)
                 }
                 "zincos_impact" => {
-                    let topo = extract_bool(args, "topo");
+                    let topo = match opt_bool(args, "topo", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     tools::cmd_impact(&target_idx, &[], topo)
                 }
                 "zincos_grep" => {
-                    let pat = extract_str(args, "pattern").unwrap_or_default();
-                    let root = extract_str(args, "path").unwrap_or_else(|| ".".to_string());
-                    let opts = tools::GrepOpts {
-                        code_only: extract_bool(args, "code_only"),
-                        ..tools::GrepOpts::default()
+                    let pat = match req_str(args, "pattern") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    tools::cmd_grep_opts(&pat, Path::new(&root), &opts).map(|g| g.out)
+                    let root = match args.get("path") {
+                        None | Some(crate::json::Value::Null) => ".",
+                        Some(crate::json::Value::Str(s)) if !s.is_empty() => s.as_str(),
+                        Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'path': expected string")),
+                    };
+                    let code_only = match opt_bool(args, "code_only", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let opts = tools::GrepOpts { code_only, ..tools::GrepOpts::default() };
+                    tools::cmd_grep_opts(pat, Path::new(root), &opts).map(|g| g.out)
                 }
                 "zincos_find" => {
-                    let pat = extract_str(args, "pattern").unwrap_or_default();
-                    let root = extract_str(args, "path").unwrap_or_else(|| ".".to_string());
-                    tools::cmd_find(&pat, Path::new(&root)).map(|g| g.out)
+                    let pat = match req_str(args, "pattern") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let root = match args.get("path") {
+                        None | Some(crate::json::Value::Null) => ".",
+                        Some(crate::json::Value::Str(s)) if !s.is_empty() => s.as_str(),
+                        Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'path': expected string")),
+                    };
+                    tools::cmd_find(pat, Path::new(root)).map(|g| g.out)
                 }
                 other => Err(format!("unknown tool: {other}")),
             };
@@ -722,10 +744,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                 Err(e) => mcp_tool_result(&id, &e, true),
             })
         }
-        _ => Some(format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32601,"message":"Method not found: {}"}}}}"#,
-            json_esc_local(&method)
-        )),
+        _ => Some(mcp_error(&id, -32601, &format!("Method not found: {method}"))),
     }
 }
 
@@ -774,13 +793,15 @@ mod tests {
         assert_eq!(ram.cache_hits, 1);
         let (st, _) = handle_line(&mut ram, r#"{"cmd":"stats"}"#);
         assert!(st.contains("zbnd1_mmap"), "got: {st}");
+        let (bad, _) = handle_line(&mut ram, r#"{not json"#);
+        assert!(bad.contains("invalid json"), "got: {bad}");
         let (_, q2) = handle_line(&mut ram, r#"{"cmd":"quit"}"#);
         assert!(q2);
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn mcp_jsonrpc_protocol_works() {
+    fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
         let mut ram = None;
         let fake_idx = Path::new("/tmp/zincos_nonexistent_mcp_idx");
         let init = mcp_handle_line(
@@ -796,11 +817,55 @@ mod tests {
         assert!(ping.contains("\"result\":{}"));
         let unkn = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#).unwrap();
         assert!(unkn.contains("-32601"));
-        let missing = mcp_handle_line(
+        // Parse error (-32700)
+        let perr = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0", broken"#).unwrap();
+        assert!(perr.contains("-32700"), "got: {perr}");
+        // Invalid request (-32600)
+        let ireq = mcp_handle_line(&mut ram, fake_idx, r#"[1, 2, 3]"#).unwrap();
+        assert!(ireq.contains("-32600"), "got: {ireq}");
+        // Missing required param (-32602)
+        let mparam = mcp_handle_line(
             &mut ram,
             fake_idx,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zincos_loc","arguments":{"query":"foo"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_loc","arguments":{}}}"#,
         ).unwrap();
-        assert!(missing.contains("\"isError\":true") && missing.contains("zincos b ."));
+        assert!(mparam.contains("-32602"), "got: {mparam}");
+        // Wrong param type (-32602)
+        let btype = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"zincos_loc","arguments":{"query":"foo","n":"ten"}}}"#,
+        ).unwrap();
+        assert!(btype.contains("-32602"), "got: {btype}");
+        // Colliding key names inside nested arguments + \uXXXX escape
+        let nested = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"arguments":{"query":"{\"name\":\"fake\"} \u00e9","n":5},"name":"zincos_loc"}}"#,
+        ).unwrap();
+        assert!(nested.contains("\"isError\":true") && nested.contains("zincos b ."), "got: {nested}");
+    }
+
+    #[test]
+    fn zbnd1_atomic_rewrite_keeps_live_mmap_valid() {
+        let tmp = std::env::temp_dir().join(format!("zincos_atomic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/a.rs"), "pub fn first_fn() {}\n").unwrap();
+        let idx = tmp.join("idx");
+        let inv = PathBuf::from(format!("{}.inv", idx.display()));
+        crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+        let bnd = write_bundle(&idx).unwrap();
+        let live_mb = MappedBuf::open_ro(&bnd).unwrap();
+        let old_len = live_mb.as_slice().len();
+
+        // Rewrite bundle atomically while old mmap stays alive
+        fs::write(tmp.join("src/b.rs"), "pub fn second_fn_with_longer_name() {}\n").unwrap();
+        crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+        let _ = write_bundle(&idx).unwrap();
+        // Old mapping must remain intact and valid
+        assert_eq!(live_mb.as_slice().len(), old_len);
+        assert!(live_mb.as_slice().starts_with(BND_MAGIC));
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -449,6 +449,71 @@ pub fn serve_stdio(idx_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Shared-memory parallel batch evaluator: 1 immutable `OwnedFastLoc` + `FlatInv3` in RAM
+/// shared across `threads` scoped workers (each with its own private `RamScratch`).
+pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> Result<(), String> {
+    let ram = RamIndex::load(idx_path)?;
+    let (Some(ref fg), Some(ref inv)) = (&ram.ram_fg, &ram.ram_inv) else {
+        return Err("batch requires Z2C + ZINV3 bundle/index".to_string());
+    };
+    let raw = fs::read_to_string(batch_path).map_err(|e| format!("batch read:{e}"))?;
+    let queries: Vec<(String, usize, bool)> = raw
+        .lines()
+        .filter_map(|l| {
+            let t = l.trim();
+            if t.is_empty() { return None; }
+            let q = extract_str(t, "q")?;
+            let n = extract_num(t, "n").unwrap_or(10);
+            let coarse = extract_bool(t, "coarse");
+            Some((q, n, coarse))
+        })
+        .collect();
+    let (ninv_opt, hist_opt) = if let Some((ref mb, sp)) = ram.bundle {
+        let all = mb.as_slice();
+        let n = &all[sp.ninv.0..sp.ninv.1];
+        let h = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
+        (if n.is_empty() { None } else { Some(n) }, if h.is_empty() { None } else { Some(h) })
+    } else {
+        (
+            if ram.ninv_fallback.is_empty() { None } else { Some(ram.ninv_fallback.as_slice()) },
+            if ram.hist_fallback.is_empty() { None } else { Some(ram.hist_fallback.as_str()) },
+        )
+    };
+    let n_threads = threads.clamp(1, 16);
+    let chunk_size = if queries.is_empty() { 1 } else { (queries.len() + n_threads - 1) / n_threads };
+    let results: Vec<Vec<String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in queries.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                let mut sc = tools::RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
+                let mut local = Vec::with_capacity(chunk.len());
+                for (q, n, coarse) in chunk {
+                    let t0 = Instant::now();
+                    let resp = match tools::cmd_loc_ram(q, fg, inv, ninv_opt, hist_opt, &mut sc, *n, *coarse, false) {
+                        Ok(out) => {
+                            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            format!("{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}", json_esc_local(&out))
+                        }
+                        Err(e) => format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
+                    };
+                    local.push(resp);
+                }
+                local
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for batch in results {
+        for line in batch {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    let _ = out.flush();
+    Ok(())
+}
+
 #[cfg(unix)]
 pub fn serve_unix(idx_path: &Path, sock_path: &Path, idle_sec: u64) -> Result<(), String> {
     use std::os::unix::net::UnixListener;

@@ -612,7 +612,13 @@ fn main() -> ExitCode {
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
             let stdio = args[1..].iter().any(|a| a == "--stdio");
-            let res = if stdio {
+            let batch_file = find_flag(&args[1..], "--batch").map(PathBuf::from);
+            let threads = find_flag(&args[1..], "--threads")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(6);
+            let res = if let Some(bf) = batch_file {
+                serve::serve_batch_file(&idx, &bf, threads)
+            } else if stdio {
                 serve::serve_stdio(&idx)
             } else {
                 #[cfg(unix)]

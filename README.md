@@ -1,10 +1,8 @@
+<p align="center">
+  <img src="docs/figures/hero_banner.svg" alt="zincos v1.5.0 — Deterministic Graph-Lexical Code Localization" width="100%"/>
+</p>
+
 <div align="center">
-
-# `zincos`
-
-### Deterministic Graph-Lexical Codebase Indexing and Hybrid Localization Under Strict Resource Constraints
-
-**Pure Rust (`std`) · Zero External Crates · Zero LLMs · Zero GPUs · Version `1.5.0`**
 
 [![Version](https://img.shields.io/badge/version-1.5.0-2563eb.svg)](Cargo.toml)
 [![Dependencies](https://img.shields.io/badge/crates-0_external-0d9488.svg)](Cargo.toml)

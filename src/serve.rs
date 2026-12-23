@@ -602,7 +602,7 @@ fn mcp_tools_list_json() -> &'static str {
         r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}}}},"#,
         r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
         r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
-        r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false}},"required":["pattern"]}},"#,
+        r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."}},"required":["pattern"]}},"#,
         r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."}},"required":["pattern"]}}"#,
         r#"]}"#
     )
@@ -887,7 +887,11 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    let opts = tools::GrepOpts { code_only, ..tools::GrepOpts::default() };
+                    let all_hits = match opt_bool(args, "all", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let opts = tools::GrepOpts { code_only, all_hits, ..tools::GrepOpts::default() };
                     tools::cmd_grep_opts(pat, Path::new(root), &opts).map(|g| g.out)
                 }
                 "zincos_find" => {

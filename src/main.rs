@@ -470,6 +470,7 @@ fn main() -> ExitCode {
                        -c          hit counts per file\n\
                        -w          whole-word match ([A-Za-z0-9_] boundaries)\n\
                        -s          case-sensitive match\n\
+                       -a, --all   disable per-file 6-hit cap (auto-on for single file)\n\
                        --code      exclude docs, *.md, tests, benchmarks, fixtures\n\
                        --json      emit JSON object {{hits, output}}\n\
                        -C <n>      show n lines of context around each hit (max 5)\n\
@@ -766,6 +767,8 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
             opts.word = true;
         } else if !flags_done && a == "-s" {
             opts.case_sensitive = true;
+        } else if !flags_done && (a == "-a" || a == "--all") {
+            opts.all_hits = true;
         } else if !flags_done
             && matches!(
                 a.as_str(),
@@ -1267,6 +1270,11 @@ mod tests {
         fs::write(tmp.join("src/m.rs"), many).unwrap();
         let r = tools::cmd_grep("needle", &tmp).unwrap();
         assert!(r.out.contains("+3h") && r.out.contains("capped at 6"));
+        // -a/--all or single-file target lifts the per-file hit cap
+        let r_all = tools::cmd_grep_opts("needle", &tmp, &tools::GrepOpts { all_hits: true, ..Default::default() }).unwrap();
+        assert!(!r_all.out.contains("+3h") && r_all.out.contains("9:needle 8"));
+        let r_single_many = tools::cmd_grep("needle", &tmp.join("src/m.rs")).unwrap();
+        assert!(!r_single_many.out.contains("+3h") && r_single_many.out.contains("9:needle 8"));
         let r_g = tools::cmd_grep_opts("needle", &tmp, &tools::GrepOpts { globs: vec!["!*m.rs".into()], ..Default::default() }).unwrap();
         assert_eq!(r_g.hits, 0);
 
@@ -1283,6 +1291,8 @@ mod tests {
         let (pn, dn, _) = super::parse_grep_args(&v(&["-n", "needle", "src"])).unwrap();
         assert_eq!((pn.as_str(), dn.to_str()), ("needle", Some("src")));
         assert_eq!(super::parse_grep_args(&v(&["-rn", "--line-number", "needle"])).unwrap().0, "needle");
+        assert!(super::parse_grep_args(&v(&["-a", "needle"])).unwrap().2.all_hits);
+        assert!(super::parse_grep_args(&v(&["--all", "needle"])).unwrap().2.all_hits);
         // multi-spec zincos x accepts multiple targets + flags in any order
         let (xs, _, xl, xd, _, xsl, xh) = super::parse_extract_args(&v(&["--lean", "a.py:1-5", "b.py:foo", "--deps", "--slice", "x", "--hint", "auth"])).unwrap();
         assert_eq!(xs, vec!["a.py:1-5", "b.py:foo"]);

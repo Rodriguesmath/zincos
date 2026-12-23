@@ -29,6 +29,7 @@ pub struct GrepOpts {
     pub word: bool,
     pub code_only: bool,
     pub case_sensitive: bool,
+    pub all_hits: bool,
     pub context: usize,
     pub globs: Vec<String>,
 }
@@ -361,6 +362,7 @@ fn grep_one_file(
         };
     }
     let raw: &[u8] = raw_buf.as_slice();
+    let hit_cap = if opts.all_hits || single { usize::MAX } else { MAX_GREP_HITS_PER_FILE };
     // Ultra-fast whole-buffer AVX2/SWAR path for single ASCII needle, case-insensitive, no context, no word-boundary.
     if all_ascii && !opts.case_sensitive && opts.context == 0 && !opts.word && needle_bytes.len() == 1 {
         let needle = needle_bytes[0];
@@ -390,7 +392,7 @@ fn grep_one_file(
             };
             file_hits += 1;
             raw_est += rel.len() + lb.len() + 6;
-            if !opts.files_only && !opts.count_only && file_hits <= MAX_GREP_HITS_PER_FILE {
+            if !opts.files_only && !opts.count_only && file_hits <= hit_cap {
                 if buf.is_empty() {
                     buf.push_str(rel);
                     buf.push('\n');
@@ -427,8 +429,8 @@ fn grep_one_file(
         } else if opts.count_only {
             format!("{rel}: {file_hits}\n")
         } else {
-            if file_hits > MAX_GREP_HITS_PER_FILE {
-                buf.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+            if file_hits > hit_cap {
+                buf.push_str(&format!("  +{}h\n", file_hits - hit_cap));
                 hit_trunc = true;
             }
             buf
@@ -460,7 +462,7 @@ fn grep_one_file(
             if hit {
                 file_hits += 1;
                 raw_est += rel.len() + lb.len() + 6;
-                if !opts.files_only && !opts.count_only && file_hits <= MAX_GREP_HITS_PER_FILE {
+                if !opts.files_only && !opts.count_only && file_hits <= hit_cap {
                     if buf.is_empty() {
                         buf.push_str(rel);
                         buf.push('\n');
@@ -494,8 +496,8 @@ fn grep_one_file(
         } else if opts.count_only {
             format!("{rel}: {file_hits}\n")
         } else {
-            if file_hits > MAX_GREP_HITS_PER_FILE {
-                buf.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+            if file_hits > hit_cap {
+                buf.push_str(&format!("  +{}h\n", file_hits - hit_cap));
                 hit_trunc = true;
             }
             buf
@@ -575,7 +577,7 @@ fn grep_one_file(
         let mut buf = format!("{rel}\n");
         let mut emitted_lines = HashSet::new();
         if opts.context > 0 {
-            for &midx in match_idxs.iter().take(MAX_GREP_HITS_PER_FILE) {
+            for &midx in match_idxs.iter().take(hit_cap) {
                 let lo = midx.saturating_sub(opts.context);
                 let hi = (midx + opts.context + 1).min(line_count);
                 for li in lo..hi {
@@ -595,7 +597,7 @@ fn grep_one_file(
         } else {
             let mut cur_take = 0usize;
             for (idx, line) in content.lines().enumerate() {
-                if cur_take >= MAX_GREP_HITS_PER_FILE.min(file_hits) {
+                if cur_take >= hit_cap.min(file_hits) {
                     break;
                 }
                 if match_idxs[cur_take] == idx {
@@ -877,7 +879,7 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
         notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
     }
     if hit_trunc_files > 0 {
-        notes.push(format!("{hit_trunc_files} files capped at {MAX_GREP_HITS_PER_FILE} hits (+Nh)"));
+        notes.push(format!("{hit_trunc_files} files capped at {MAX_GREP_HITS_PER_FILE} hits (+Nh; -a for all)"));
     }
     if more_files > 0 {
         notes.push(format!("{more_files} matching files not shown (+Nf)"));

@@ -1422,7 +1422,7 @@ pub fn cmd_loc_ram(
                     }
                 }
                 for (path, score) in fused.iter_mut() {
-                    if probe_paths.iter().any(|p| p == *path) { *score += 0.08; }
+                    if probe_paths.iter().any(|p| p == *path) { *score += 0.12; }
                 }
             }
             if let Some(title) = goal.lines().map(str::trim).find(|l| l.len() >= 12) {
@@ -1911,7 +1911,7 @@ fn cmd_loc_inner(
             // (24 word tokens) in .inv/.ninv get a small boost — restores the
             // sharp top-1 of curated short queries on top of full-text recall.
             {
-                const PROBE_W: f32 = 0.08;
+                const PROBE_W: f32 = 0.12;
                 const PROBE_TOP: usize = 5;
                 let probe = head_probe(goal);
                 if !probe.is_empty() {

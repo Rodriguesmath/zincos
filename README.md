@@ -233,6 +233,19 @@ Reproducible via `uv run --with tiktoken python3 scripts/bench_vs_rg.py --per-re
 - **Effective tokens per successful `Hit@3`:** `rg -c` **`320,993 tok/hit`** (`66/282`) vs `zincos` **`4,934 tok/hit`** (`229/282`) (**`65.1×`**).
 - **Scale stratification (`Entry`):** Small (3 repos, `n=57`): **`14.9×`** (`-93.3%`, Hit@3 `91.2%` vs `38.6%`) · Medium (4 repos, `n=100`): **`15.1×`** (`-93.4%`, `76.0%` vs `15.0%`) · **Large (5 repos, `n=125`): `23.7×`** (`-95.8%`, `80.8%` vs `23.2%`).
 
+#### End-to-End Reality Check: Paired Blind Agent Case Study (`n=9`, Real LLM API Tokens)
+
+To avoid conflating **retrieval-phase token savings (`18.8×`)** with **end-to-end cached coding-agent billing**, we ran 10 stratified random tasks (1 per repo, `seed=42`) using paired, isolated read-only subagents (`Model=flash`, blind to each other and to the gold patch). Control was forbidden from calling `zincos` (`rg`/`find`/`read_file` only); Treatment was instructed to invoke `zincos` first. `T7 sympy` was terminated on both arms after 130–173 steps because `HEAD` already fixed the issue (`n=9` completed pairs, exact tokens read from `transcript.jsonl`):
+
+| Arm (`n=9` pairs) | Uncached `in+out` | Total (incl. `cache_read`) | Tool Calls | Wall-Clock (s) | Wins (`in+out` / total) |
+| :--- | ---: | ---: | ---: | ---: | :---: |
+| Control (no `zincos`) | `482,687` | `3,192,278` | `141` | **`364.0`** | `2/9` / `3/9` |
+| **Treatment (`zincos`)** | **`451,147`** (`-6.5%`) | **`3,188,840`** (`-0.1%`) | `143` | `500.0` | **`7/9`** / **`6/9`** |
+
+- **Statistical note:** Paired Wilcoxon signed-rank on `in+out`: $p = 0.2863$ (favorable direction, **not statistically significant** at `n=9`). Both arms located the target files/symbols on `9/9` completed tasks.
+- **Per-task highlights:** Strongest savings occurred on non-traceback / large-module tasks (`xarray-4248`: **`-56.1%`**, `astropy-14379`: **`-31.4%`**, `sklearn-14012`: **`-28.1%`**, `requests-3362`: **`-26.8%`**). The single major outlier against `zincos` (`matplotlib-21318`: `+45.6k in+out`, `+306k total`, `29` vs `19` calls) already contained an exact traceback in the prompt, so forcing `zincos` before reading the cited line added unnecessary turns.
+- **Takeaway:** Retrieval-phase compression (`18.8×`) does **not** automatically translate to `18.8×` total agent billing when prompt caching replays a large fixed system prompt every turn. End-to-end savings are strongest when `zincos` eliminates exploratory turns—and negligible or negative when the prompt already gives `file:line`.
+
 ### 4.4 RQ4 — Systems Performance & Scaling (AMD Ryzen 5 3500X, 6c/6t Zen 2)
 
 <p align="center">

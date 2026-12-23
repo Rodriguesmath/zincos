@@ -51,7 +51,10 @@ pub fn write_bundle(idx_path: &Path) -> io::Result<PathBuf> {
     out.extend_from_slice(&hist_b);
 
     let out_path = bundle_path_for(idx_path);
-    fs::write(&out_path, out)?;
+    // Atomic write-to-temp + rename on same filesystem so live `mmap` readers keep the old inode (no SIGBUS/UB).
+    let tmp_path = PathBuf::from(format!("{}.tmp.{}", out_path.display(), std::process::id()));
+    fs::write(&tmp_path, out)?;
+    fs::rename(&tmp_path, &out_path)?;
     Ok(out_path)
 }
 

@@ -1222,7 +1222,7 @@ pub fn cmd_loc_ram(
         let score = if b > 0.0 { 0.85 * (b / max_b) + 0.15 * (p / max_p) } else { 0.08 * (p / max_p) };
         graph_ranked.push((fg.paths[pid].as_str(), score));
     }
-    graph_ranked.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    graph_ranked.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
 
     let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
         const RRF_K: f32 = 25.0;
@@ -1457,14 +1457,14 @@ pub fn cmd_loc_ram(
             }
         }
         let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
-        v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
         if let Some(hraw) = hist_data {
             let top_seeds: Vec<&str> = v.iter().take(3).map(|(p, _)| *p).collect();
             let hboost = crate::intel::query_hist_boost_str(hraw, goal, &top_seeds);
             if !hboost.is_empty() {
                 let hmap: crate::graph::FxHashMap<&str, f32> = hboost.iter().map(|(k, w)| (k.as_str(), *w)).collect();
                 for (path, score) in v.iter_mut() { if let Some(&add) = hmap.get(*path) { *score += add; } }
-                v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
             }
         }
         if v.len() > 5 && v[0].1 >= 0.70 {
@@ -1638,7 +1638,7 @@ fn cmd_loc_inner(
             };
             graph_ranked.push((fg.paths[pid], score));
         }
-        graph_ranked.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        graph_ranked.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
 
         let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
             const RRF_K: f32 = 25.0;
@@ -2012,7 +2012,7 @@ fn cmd_loc_inner(
                 }
             }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
-            v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
             // H073+H076+H084: subtle co-change & commit-message boost from cached `idx.hist`.
             if let Some(hraw) = hist_data {
                 let top_seeds: Vec<&str> = v.iter().take(3).map(|(p, _)| *p).collect();
@@ -2025,7 +2025,7 @@ fn cmd_loc_inner(
                             *score += add;
                         }
                     }
-                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
                 }
             }
             // Stage-3 soft 1-hop CSR boost with H162 LARGER active-set confidence gating:
@@ -2090,7 +2090,7 @@ fn cmd_loc_inner(
                     }
                 }
                 if changed {
-                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
                 }
             }
             v

@@ -2,6 +2,18 @@
 
 All notable changes to `zincos` are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] — 2026-12-23
+
+### Added
+- **Hardened MCP & RFC 8259 JSON (`src/json.rs`):** zero-dep recursive-descent JSON parser supporting nested objects/arrays, `\uXXXX` escapes + UTF-16 surrogate pairs, depth limiting (`MAX_DEPTH=64`), and strict JSON-RPC 2.0 error codes (`-32700/-32600/-32601/-32602`).
+- **Modularization (`src/grep.rs`):** extracted `grep`/`find`/`diff` and runtime AVX2 helpers from `src/tools.rs` (`3,650 → 2,528` LOC, `-30.7%`, Δ = 0.0000).
+- **Cross-platform Release & CI:** added `.github/workflows/release.yml` (prebuilt Linux/macOS `x86_64`/`aarch64` `.tar.gz` + `.sha256` on tags `v*`) and `windows-latest` to `.github/workflows/ci.yml`.
+- **Expanded Unit Tests (`18 → 30`):** added tests across `src/json.rs`, `src/serve.rs` (MCP fuzz + atomic `ZBND1` overwrite), `src/scan.rs` (Go/Rust/TS/Py edge cases + `ZINV3`), `src/intel.rs` (BM25F, prefix, CJK, `hist`), `src/dsl.rs`, and `src/graph.rs` (`Z2C` round-trip).
+- **Peer-Review Token Evaluation (`scripts/bench_vs_rg.py`):** `n=282` stratified across 12 repos using exact `tiktoken/cl100k_base` (`Any@5k`: `81.2%` vs `2.5% rg`, `+222/-0`, Cliff's `δ=+0.9919`, Bonferroni `α=0.00556`).
+
+### Fixed
+- Fixed pre-existing UTF-8 char-boundary panic in `FlatInv3::lookup_prefix` on non-ASCII/CJK queries (`!q.is_ascii()` guard + regression test).
+
 ## [1.5.0] — 2026-12-22
 
 ### Added

@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-1.5.0-2563eb.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-1.5.1-2563eb.svg)](Cargo.toml)
 [![Dependencies](https://img.shields.io/badge/crates-0_external-0d9488.svg)](Cargo.toml)
 [![SWE-bench Full](https://img.shields.io/badge/SWE--bench_Full-59.50%25_%401_%7C_91.33%25_%4010-d97706.svg)](bench_out/audit_report.md)
 [![DeepSWE-113](https://img.shields.io/badge/DeepSWE--113-66.4%25_%401_%7C_92.9%25_%4010-4f46e5.svg)](bench_out/audit_report.md)
@@ -272,13 +272,15 @@ Reproducible via `uv run --with tiktoken python3 scripts/bench_vs_rg.py --per-re
 
 | Path | Role |
 | :--- | :--- |
-| [`src/scan.rs`](src/scan.rs) | Multi-language symbol, signature, and edge extractor (Py, TS/JS, Go, Rust, etc.) — 1,049 LOC |
+| [`src/scan.rs`](src/scan.rs) | Multi-language symbol, signature, and edge extractor (Py, TS/JS, Go, Rust, etc.) — 1,085 LOC |
 | [`src/graph.rs`](src/graph.rs) | Code graph construction, `Z2C` CSR format, Forward Push PPR, `OwnedFastLoc` — 1,660 LOC |
-| [`src/intel.rs`](src/intel.rs) | `ZINV3` BM25F, `FlatInv3`, `NINV1`, `idx.hist` Repo Memory, `ctx`, `anchor` — 2,016 LOC |
+| [`src/intel.rs`](src/intel.rs) | `ZINV3` BM25F, `FlatInv3`, `NINV1`, `idx.hist` Repo Memory, `ctx`, `anchor` — 2,077 LOC |
 | [`src/dsl.rs`](src/dsl.rs) | Composable graph DSL (`?bm25`, `*ppr`, `^k-core`, `a~b`, `#hubs`, `@kind`) — 507 LOC |
-| [`src/tools.rs`](src/tools.rs) | `loc`, `sig`, `x`, `f`, `g` (AVX2), `trace`, `log`, `check`, `impact` — 3,650 LOC |
-| [`src/serve.rs`](src/serve.rs) | `ZBND1` atomic bundle, `MappedBuf`, `serve --stdio/--sock/--batch`, `zincos mcp` — 807 LOC |
-| [`src/main.rs`](src/main.rs) | CLI dispatcher, `--json`, `init`, `eval`, `mcp`, exit codes (`0/1/2`) — 1,209 LOC |
+| [`src/json.rs`](src/json.rs) | Zero-dep strict RFC 8259 JSON parser (`\uXXXX` + surrogates, `MAX_DEPTH=64`) — 380 LOC |
+| [`src/grep.rs`](src/grep.rs) | Fast literal search (`zincos g`, runtime AVX2), `f`, `d`, file collectors — 1,145 LOC |
+| [`src/tools.rs`](src/tools.rs) | `loc`, `sig`, `x`, `trace`, `log`, `check`, `impact`, `gain` — 2,528 LOC |
+| [`src/serve.rs`](src/serve.rs) | `ZBND1` atomic bundle, `MappedBuf`, `serve --stdio/--sock/--batch`, `zincos mcp` — 871 LOC |
+| [`src/main.rs`](src/main.rs) | CLI dispatcher, `--json`, `init`, `eval`, `mcp`, exit codes (`0/1/2`) — 1,211 LOC |
 | [`docs/hypotheses_150.md`](docs/hypotheses_150.md) | Complete ledger of accepted (`[x]`), open (`[ ]`), and rejected (`[✗]`) hypotheses |
 | [`docs/figures/`](docs/figures/) | Vector SVG figures (`fig1_progression.svg` – `fig4_token_budget.svg`) |
 | [`bench_out/audit_report.md`](bench_out/audit_report.md) | Sealed SWE-bench audit report with 2×2 tables, Wilson 95% CIs, and McNemar tests |
@@ -380,7 +382,7 @@ zincos init claude|gemini [--print] | eval <cases.jsonl>         # agent rules /
   author  = {Lima, Rodrigues},
   title   = {Zincos: Deterministic Zero-LLM Codebase Graph Indexer and Hybrid Localization Engine},
   year    = {2026},
-  version = {1.5.0},
+  version = {1.5.1},
   url     = {https://github.com/Rodriguesmath/zincos}
 }
 ```

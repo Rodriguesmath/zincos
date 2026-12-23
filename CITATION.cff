@@ -5,8 +5,8 @@ type: software
 authors:
   - family-names: Lima
     given-names: Rodrigues
-version: 1.5.0
-date-released: "2026-12-22"
+version: 1.5.1
+date-released: "2026-12-23"
 license: MIT
 repository-code: "https://github.com/Rodriguesmath/zincos"
 url: "https://github.com/Rodriguesmath/zincos"

@@ -504,4 +504,25 @@ mod tests {
         let t2 = split_ident_tokens("parse_go_imports");
         assert_eq!(t2, vec!["parse", "go", "imports"]);
     }
+
+    #[test]
+    fn bm25_and_dsl_operators_work() {
+        let tmp = std::env::temp_dir().join(format!("zincos_dsl_ops_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("src")).unwrap();
+        std::fs::write(tmp.join("src/auth.rs"), "pub fn validate_token() {}\npub fn refresh_session() { validate_token(); }\n").unwrap();
+        std::fs::write(tmp.join("src/math.rs"), "pub fn add(a: i32, b: i32) -> i32 { a + b }\n").unwrap();
+        let g = crate::scan::scan_dir_with_inv(&tmp, None);
+
+        let scores = bm25_scores(&g, "validate_token");
+        let (best_idx, best_s) = scores.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        assert!(best_s > 0.0);
+        assert!(g.nodes[best_idx].name.contains("validate_token"), "got {}", g.nodes[best_idx].name);
+
+        let by_kind = eval(&g, "@f:5").unwrap();
+        assert!(by_kind.contains("validate_token") && by_kind.contains("refresh_session"));
+        let by_bm25 = eval(&g, "?validate:2").unwrap();
+        assert!(by_bm25.contains("validate_token"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

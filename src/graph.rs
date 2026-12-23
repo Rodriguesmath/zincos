@@ -1657,4 +1657,26 @@ mod tests {
             assert!(!Graph::is_noise_path(p), "unexpected noise: {p}");
         }
     }
+
+    #[test]
+    fn z2c_save_load_and_owned_fast_loc_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("zincos_z2c_rt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/a.rs"), "pub fn entry() { helper(); }\n").unwrap();
+        fs::write(tmp.join("src/b.rs"), "pub fn helper() {}\n").unwrap();
+        let g = crate::scan::scan_dir_with_inv(&tmp, None);
+        let idx = tmp.join("idx");
+        g.save(&idx).unwrap();
+
+        let loaded = Graph::load(&idx).unwrap();
+        assert_eq!(loaded.nodes.len(), g.nodes.len());
+        assert_eq!(loaded.edges.len(), g.edges.len());
+
+        let raw = fs::read(&idx).unwrap();
+        let fg = OwnedFastLoc::from_bytes(&raw).expect("OwnedFastLoc parse");
+        assert_eq!(fg.n_nodes(), g.nodes.len());
+        assert_eq!(fg.paths.len(), 2);
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

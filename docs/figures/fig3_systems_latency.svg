@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 345" width="920" height="345" role="img" aria-label="Figure 3: Systems latency and throughput scaling" style="font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;background:#ffffff;border:1px solid #d1d5db;border-radius:8px;">
+<title>Figure 3: Systems latency and throughput scaling</title>
+<rect width="920" height="345" fill="#ffffff" rx="8"/>
+<text x="28" y="32" font-size="15" font-weight="700" fill="#1f2937">Figure 3. Systems Performance &amp; Multi-Thread Scaling (AMD Ryzen 5 3500X, 6c/6t Zen 2)</text>
+<text x="28" y="50" font-size="11.5" fill="#6b7280">Query-only latency over cached ZBND1 bundles (diff = 0 / 850 exact parity vs serve --stdio on django__django).</text>
+<text x="32" y="74" font-size="12.5" font-weight="600" fill="#1f2937">(A) Django n=850 Effective ms / Query</text>
+<line x1="180.0" y1="88" x2="180.0" y2="288" stroke="#e5e7eb" stroke-width="1"/>
+<text x="180.0" y="304" font-size="10.5" fill="#6b7280" text-anchor="middle">0 ms</text>
+<line x1="267.7" y1="88" x2="267.7" y2="288" stroke="#e5e7eb" stroke-width="1"/>
+<text x="267.7" y="304" font-size="10.5" fill="#6b7280" text-anchor="middle">2 ms</text>
+<line x1="355.4" y1="88" x2="355.4" y2="288" stroke="#e5e7eb" stroke-width="1"/>
+<text x="355.4" y="304" font-size="10.5" fill="#6b7280" text-anchor="middle">4 ms</text>
+<line x1="443.1" y1="88" x2="443.1" y2="288" stroke="#e5e7eb" stroke-width="1"/>
+<text x="443.1" y="304" font-size="10.5" fill="#6b7280" text-anchor="middle">6 ms</text>
+<text x="170" y="108.7" font-size="10.8" fill="#1f2937" text-anchor="end">CLI ZINV2 (legacy)</text>
+<rect x="180" y="95.7" width="250.4" height="18" fill="#cbd5e1" rx="2"/>
+<text x="436.4" y="108.7" font-size="10" font-weight="500" fill="#1f2937">5.71 ms</text>
+<text x="170" y="142.0" font-size="10.8" fill="#1f2937" text-anchor="end">CLI ZBND1 + mmap</text>
+<rect x="180" y="129.0" width="138.6" height="18" fill="#64748b" rx="2"/>
+<text x="324.6" y="142.0" font-size="10" font-weight="500" fill="#1f2937">3.16 ms</text>
+<text x="170" y="175.3" font-size="10.8" fill="#1f2937" text-anchor="end">serve --stdio (1t)</text>
+<rect x="180" y="162.3" width="106.1" height="18" fill="#2563eb" rx="2"/>
+<text x="292.1" y="175.3" font-size="10" font-weight="500" fill="#1f2937">2.42 ms</text>
+<text x="170" y="208.7" font-size="10.8" fill="#1f2937" text-anchor="end">batch --threads 6</text>
+<rect x="180" y="195.7" width="20.6" height="18" fill="#0d9488" rx="2"/>
+<text x="206.6" y="208.7" font-size="10" font-weight="700" fill="#1f2937">0.469 ms</text>
+<text x="170" y="242.0" font-size="10.8" fill="#1f2937" text-anchor="end">PGO + batch 6t</text>
+<rect x="180" y="229.0" width="18.8" height="18" fill="#4f46e5" rx="2"/>
+<text x="204.8" y="242.0" font-size="10" font-weight="700" fill="#1f2937">0.428 ms</text>
+<text x="170" y="275.3" font-size="10.8" fill="#1f2937" text-anchor="end">serve cache HIT</text>
+<rect x="180" y="262.3" width="2.5" height="18" fill="#d97706" rx="2"/>
+<text x="188.5" y="275.3" font-size="10" font-weight="500" fill="#1f2937">0.016 ms</text>
+<line x1="180" y1="88" x2="180" y2="288" stroke="#d1d5db" stroke-width="1"/>
+<text x="545" y="74" font-size="12.5" font-weight="600" fill="#1f2937">(B) Full 2294 Wall-Clock Time (seconds)</text>
+<line x1="565" y1="288.0" x2="885" y2="288.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="557" y="292.0" font-size="10.5" fill="#6b7280" text-anchor="end">0s</text>
+<line x1="565" y1="221.3" x2="885" y2="221.3" stroke="#e5e7eb" stroke-width="1"/>
+<text x="557" y="225.3" font-size="10.5" fill="#6b7280" text-anchor="end">2s</text>
+<line x1="565" y1="154.7" x2="885" y2="154.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="557" y="158.7" font-size="10.5" fill="#6b7280" text-anchor="end">4s</text>
+<line x1="565" y1="88.0" x2="885" y2="88.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="557" y="92.0" font-size="10.5" fill="#6b7280" text-anchor="end">6s</text>
+<line x1="565" y1="88" x2="565" y2="288" stroke="#d1d5db" stroke-width="1"/>
+<line x1="565" y1="288" x2="885" y2="288" stroke="#d1d5db" stroke-width="1"/>
+<rect x="581.0" y="115.3" width="48" height="172.7" fill="#cbd5e1" rx="3"/>
+<text x="605.0" y="109.3" font-size="11" font-weight="700" fill="#1f2937" text-anchor="middle">5.18s</text>
+<text x="605.0" y="95.3" font-size="9.5" font-weight="600" fill="#6b7280" text-anchor="middle">1.00×</text>
+<text x="605.0" y="306" font-size="10.5" fill="#1f2937" text-anchor="middle">stdio 1w</text>
+<rect x="661.0" y="216.3" width="48" height="71.7" fill="#2563eb" rx="3"/>
+<text x="685.0" y="210.3" font-size="11" font-weight="700" fill="#1f2937" text-anchor="middle">2.15s</text>
+<text x="685.0" y="196.3" font-size="9.5" font-weight="600" fill="#6b7280" text-anchor="middle">2.41×</text>
+<text x="685.0" y="306" font-size="10.5" fill="#1f2937" text-anchor="middle">stdio 6w</text>
+<rect x="741.0" y="252.3" width="48" height="35.7" fill="#0d9488" rx="3"/>
+<text x="765.0" y="246.3" font-size="11" font-weight="700" fill="#1f2937" text-anchor="middle">1.07s</text>
+<text x="765.0" y="232.3" font-size="9.5" font-weight="600" fill="#0d9488" text-anchor="middle">4.85×</text>
+<text x="765.0" y="306" font-size="10.5" fill="#1f2937" text-anchor="middle">batch 6t</text>
+<rect x="821.0" y="253.7" width="48" height="34.3" fill="#4f46e5" rx="3"/>
+<text x="845.0" y="247.7" font-size="11" font-weight="700" fill="#1f2937" text-anchor="middle">1.03s</text>
+<text x="845.0" y="233.7" font-size="9.5" font-weight="600" fill="#0d9488" text-anchor="middle">5.05×</text>
+<text x="845.0" y="306" font-size="10.5" fill="#1f2937" text-anchor="middle">PGO+batch 6t</text>
+</svg>

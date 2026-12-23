@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 390" width="920" height="390" role="img" aria-label="Figure 1: SWE-bench Full (n=2294) localization progression and tiered lift" style="font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;background:#ffffff;border:1px solid #d1d5db;border-radius:8px;">
+<title>Figure 1: SWE-bench Full (n=2294) localization progression and tiered lift</title>
+<rect width="920" height="390" fill="#ffffff" rx="8"/>
+<text x="28" y="32" font-size="15" font-weight="700" fill="#1f2937">Figure 1. SWE-bench Full (n=2294) Official Evaluation — Exact base_commit</text>
+<text x="28" y="50" font-size="11.5" fill="#6b7280">Deterministic zero-LLM retrieval (no neural reranker, no GPU). Paired exact McNemar p-values vs dqp2.</text>
+<text x="64" y="76" font-size="12.5" font-weight="600" fill="#1f2937">(A) Version Progression (Full n=2294)</text>
+<line x1="64" y1="302.0" x2="504" y2="302.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="56" y="306.0" font-size="10.5" fill="#6b7280" text-anchor="end">50%</text>
+<line x1="64" y1="255.9" x2="504" y2="255.9" stroke="#e5e7eb" stroke-width="1"/>
+<text x="56" y="259.9" font-size="10.5" fill="#6b7280" text-anchor="end">60%</text>
+<line x1="64" y1="209.8" x2="504" y2="209.8" stroke="#e5e7eb" stroke-width="1"/>
+<text x="56" y="213.8" font-size="10.5" fill="#6b7280" text-anchor="end">70%</text>
+<line x1="64" y1="163.7" x2="504" y2="163.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="56" y="167.7" font-size="10.5" fill="#6b7280" text-anchor="end">80%</text>
+<line x1="64" y1="117.6" x2="504" y2="117.6" stroke="#e5e7eb" stroke-width="1"/>
+<text x="56" y="121.6" font-size="10.5" fill="#6b7280" text-anchor="end">90%</text>
+<line x1="64" y1="90" x2="64" y2="325" stroke="#d1d5db" stroke-width="1"/>
+<line x1="64" y1="325" x2="504" y2="325" stroke="#d1d5db" stroke-width="1"/>
+<text x="64.0" y="343" font-size="10.5" font-weight="400" fill="#6b7280" text-anchor="middle">e3adbe0</text>
+<text x="152.0" y="343" font-size="10.5" font-weight="400" fill="#6b7280" text-anchor="middle">6d8e74a</text>
+<text x="240.0" y="343" font-size="10.5" font-weight="400" fill="#6b7280" text-anchor="middle">dqp2</text>
+<text x="328.0" y="343" font-size="10.5" font-weight="400" fill="#6b7280" text-anchor="middle">v210</text>
+<text x="416.0" y="343" font-size="10.5" font-weight="400" fill="#6b7280" text-anchor="middle">v230</text>
+<text x="504.0" y="343" font-size="10.5" font-weight="700" fill="#1f2937" text-anchor="middle">v240</text>
+<polyline points="64.0,138.5 152.0,132.0 240.0,122.4 328.0,115.2 416.0,113.1 504.0,111.5" fill="none" stroke="#0d9488" stroke-width="2.3"/>
+<circle cx="64.0" cy="138.5" r="3.0" fill="#0d9488" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="152.0" cy="132.0" r="3.0" fill="#0d9488" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="240.0" cy="122.4" r="3.0" fill="#0d9488" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="328.0" cy="115.2" r="3.0" fill="#0d9488" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="416.0" cy="113.1" r="3.0" fill="#0d9488" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="504.0" cy="111.5" r="4.2" fill="#0d9488" stroke="#ffffff" stroke-width="1.2"/>
+<text x="512.0" y="114.5" font-size="10" font-weight="700" fill="#0d9488">91.3%</text>
+<polyline points="64.0,173.0 152.0,167.4 240.0,150.7 328.0,143.9 416.0,144.3 504.0,138.5" fill="none" stroke="#2563eb" stroke-width="2.3"/>
+<circle cx="64.0" cy="173.0" r="3.0" fill="#2563eb" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="152.0" cy="167.4" r="3.0" fill="#2563eb" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="240.0" cy="150.7" r="3.0" fill="#2563eb" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="328.0" cy="143.9" r="3.0" fill="#2563eb" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="416.0" cy="144.3" r="3.0" fill="#2563eb" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="504.0" cy="138.5" r="4.2" fill="#2563eb" stroke="#ffffff" stroke-width="1.2"/>
+<text x="512.0" y="142.5" font-size="10" font-weight="700" fill="#2563eb">85.5%</text>
+<polyline points="64.0,250.8 152.0,235.3 240.0,224.3 328.0,211.6 416.0,210.0 504.0,207.8" fill="none" stroke="#4f46e5" stroke-width="2.3" stroke-dasharray="4,3"/>
+<circle cx="64.0" cy="250.8" r="3.0" fill="#4f46e5" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="152.0" cy="235.3" r="3.0" fill="#4f46e5" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="240.0" cy="224.3" r="3.0" fill="#4f46e5" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="328.0" cy="211.6" r="3.0" fill="#4f46e5" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="416.0" cy="210.0" r="3.0" fill="#4f46e5" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="504.0" cy="207.8" r="4.2" fill="#4f46e5" stroke="#ffffff" stroke-width="1.2"/>
+<text x="512.0" y="211.8" font-size="10" font-weight="700" fill="#4f46e5">70.4%</text>
+<polyline points="64.0,308.6 152.0,285.9 240.0,277.9 328.0,261.4 416.0,260.0 504.0,258.2" fill="none" stroke="#d97706" stroke-width="2.3"/>
+<circle cx="64.0" cy="308.6" r="3.0" fill="#d97706" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="152.0" cy="285.9" r="3.0" fill="#d97706" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="240.0" cy="277.9" r="3.0" fill="#d97706" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="328.0" cy="261.4" r="3.0" fill="#d97706" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="416.0" cy="260.0" r="3.0" fill="#d97706" stroke="#ffffff" stroke-width="1.2"/>
+<circle cx="504.0" cy="258.2" r="4.2" fill="#d97706" stroke="#ffffff" stroke-width="1.2"/>
+<text x="512.0" y="262.2" font-size="10" font-weight="700" fill="#d97706">59.5%</text>
+<line x1="64" y1="365" x2="82" y2="365" stroke="#0d9488" stroke-width="2.3"/>
+<text x="87" y="369" font-size="10.5" fill="#1f2937">Any@10</text>
+<line x1="146" y1="365" x2="164" y2="365" stroke="#2563eb" stroke-width="2.3"/>
+<text x="169" y="369" font-size="10.5" fill="#1f2937">Any@5</text>
+<line x1="228" y1="365" x2="246" y2="365" stroke="#4f46e5" stroke-width="2.3" stroke-dasharray="4,3"/>
+<text x="251" y="369" font-size="10.5" fill="#1f2937">MRR@10</text>
+<line x1="316" y1="365" x2="334" y2="365" stroke="#d97706" stroke-width="2.3"/>
+<text x="339" y="369" font-size="10.5" fill="#1f2937">Any@1</text>
+<text x="590" y="76" font-size="12.5" font-weight="600" fill="#1f2937">(B) Tiered Lift: dqp2 → v240 (Any@1)</text>
+<line x1="590" y1="325.0" x2="890" y2="325.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="582" y="329.0" font-size="10.5" fill="#6b7280" text-anchor="end">0%</text>
+<line x1="590" y1="267.7" x2="890" y2="267.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="582" y="271.7" font-size="10.5" fill="#6b7280" text-anchor="end">20%</text>
+<line x1="590" y1="210.4" x2="890" y2="210.4" stroke="#e5e7eb" stroke-width="1"/>
+<text x="582" y="214.4" font-size="10.5" fill="#6b7280" text-anchor="end">40%</text>
+<line x1="590" y1="153.0" x2="890" y2="153.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="582" y="157.0" font-size="10.5" fill="#6b7280" text-anchor="end">60%</text>
+<line x1="590" y1="95.7" x2="890" y2="95.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="582" y="99.7" font-size="10.5" fill="#6b7280" text-anchor="end">80%</text>
+<line x1="590" y1="90" x2="590" y2="325" stroke="#d1d5db" stroke-width="1"/>
+<line x1="590" y1="325" x2="890" y2="325" stroke="#d1d5db" stroke-width="1"/>
+<rect x="606.0" y="166.7" width="32" height="158.3" fill="#cbd5e1" rx="2"/>
+<rect x="642.0" y="154.5" width="32" height="170.5" fill="#2563eb" rx="2"/>
+<text x="622.0" y="161.7" font-size="9.5" fill="#6b7280" text-anchor="middle">55.2</text>
+<text x="658.0" y="149.5" font-size="9.5" font-weight="700" fill="#2563eb" text-anchor="middle">59.5</text>
+<text x="640.0" y="134.5" font-size="9.5" font-weight="700" fill="#0d9488" text-anchor="middle">+4.27pp***</text>
+<text x="640.0" y="341" font-size="10.5" font-weight="600" fill="#1f2937" text-anchor="middle">Full</text>
+<text x="640.0" y="354" font-size="9.5" fill="#6b7280" text-anchor="middle">(n=2294)</text>
+<rect x="706.0" y="136.1" width="32" height="188.9" fill="#cbd5e1" rx="2"/>
+<rect x="742.0" y="125.8" width="32" height="199.2" fill="#2563eb" rx="2"/>
+<text x="722.0" y="131.1" font-size="9.5" fill="#6b7280" text-anchor="middle">65.9</text>
+<text x="758.0" y="120.8" font-size="9.5" font-weight="700" fill="#2563eb" text-anchor="middle">69.5</text>
+<text x="740.0" y="105.8" font-size="9.5" font-weight="700" fill="#0d9488" text-anchor="middle">+3.60pp***</text>
+<text x="740.0" y="341" font-size="10.5" font-weight="600" fill="#1f2937" text-anchor="middle">cited</text>
+<text x="740.0" y="354" font-size="9.5" fill="#6b7280" text-anchor="middle">(n=1361)</text>
+<rect x="806.0" y="211.3" width="32" height="113.7" fill="#cbd5e1" rx="2"/>
+<rect x="842.0" y="196.3" width="32" height="128.7" fill="#2563eb" rx="2"/>
+<text x="822.0" y="206.3" font-size="9.5" fill="#6b7280" text-anchor="middle">39.7</text>
+<text x="858.0" y="191.3" font-size="9.5" font-weight="700" fill="#2563eb" text-anchor="middle">44.9</text>
+<text x="840.0" y="176.3" font-size="9.5" font-weight="700" fill="#0d9488" text-anchor="middle">+5.25pp***</text>
+<text x="840.0" y="341" font-size="10.5" font-weight="600" fill="#1f2937" text-anchor="middle">uncited</text>
+<text x="840.0" y="354" font-size="9.5" fill="#6b7280" text-anchor="middle">(n=933)</text>
+<rect x="600" y="365" width="12" height="10" fill="#cbd5e1" rx="2"/>
+<text x="617" y="374" font-size="10.5" fill="#1f2937">dqp2 baseline</text>
+<rect x="708" y="365" width="12" height="10" fill="#2563eb" rx="2"/>
+<text x="725" y="374" font-size="10.5" fill="#1f2937">v240 (*** p &lt; 10⁻⁴)</text>
+</svg>

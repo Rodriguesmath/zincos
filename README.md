@@ -1,16 +1,91 @@
+<div align="center">
+
 # Zincos
 
-**Deterministic, zero-LLM codebase graph indexer, file/symbol localization engine, and token-compression CLI in pure Rust (`std`).**
+**Deterministic, Zero-LLM Codebase Graph Indexing and Hybrid File Localization in Pure Rust**
 
-Zincos builds a compact code dependency graph and inverted index (`ZBND1` bundle) with **zero external Cargo dependencies** (~10.7k LOC, ~1.5 MB stripped release binary, ~1.4 MB with PGO) and executes hybrid lexical-structural retrieval (`ZINV3` 3-field BM25F + Personalized PageRank + git co-change memory) in milliseconds—or sub-millisecond in RAM-resident server mode.
+[![Version](https://img.shields.io/badge/version-1.4.0-2563eb.svg)](Cargo.toml)
+[![Dependencies](https://img.shields.io/badge/dependencies-0_external_crates-0d9488.svg)](Cargo.toml)
+[![SWE-bench Full](https://img.shields.io/badge/SWE--bench_Full-59.50%25_%401_%7C_91.33%25_%4010-d97706.svg)](bench_out/audit_report.md)
+[![DeepSWE-113](https://img.shields.io/badge/DeepSWE--113-66.4%25_%401_%7C_92.9%25_%4010-4f46e5.svg)](bench_out/audit_report.md)
+[![Latency](https://img.shields.io/badge/Full_2294_batch-1.03s_(PGO)-0d9488.svg)](#4-systems-performance--scaling)
+[![License: MIT](https://img.shields.io/badge/License-MIT-64748b.svg)](#license)
+
+[Abstract](#abstract) · [Architecture](#architecture) · [Results](#1-swe-bench-evaluation--progression) · [Systems](#4-systems-performance--scaling) · [Quickstart](#6-quickstart--usage) · [References](#8-references--theoretical-foundations) · [Citation](#9-citation)
+
+</div>
 
 ---
 
-## Key Results
+## Abstract
 
-### 1. Official SWE-bench Evaluation (exact `base_commit`, zero LLM, zero reranker)
+Coding agents spend a disproportionate fraction of their token budget and wall-clock latency simply locating the right files and symbols before editing a single line of code. Existing solutions rely on expensive iterative LLM exploration or dense neural embedding pipelines requiring GPUs, external vector databases, and non-deterministic rerankers.
 
-Evaluated on the exact `base_commit` checkout of each instance (`bench_out/v240_final_full2294.jsonl`). Full methodology, 2×2 tables, and paired exact McNemar p-values are sealed in [`bench_out/audit_report.md`](bench_out/audit_report.md).
+**Zincos** investigates how far a **100% deterministic, zero-LLM, zero-GPU, zero-dependency** Rust engine (`std` only, ~10.7k LOC, ~1.4–1.5 MB binary) can push repository localization and context compression. By combining a 3-field BM25F inverted index (`ZINV3`), adaptive issue-level query processing (`DQP` + entity/IDF probes), confidence-gated Personalized PageRank over a flat CSR code graph (`Z2C`), and git co-change memory with exponential recency decay, Zincos achieves **59.50% Any@1 / 85.48% Any@5 / 91.33% Any@10 (MRR@10 0.7043)** on exact-`base_commit` **SWE-bench Full (`n=2294`)**—improving **+4.27pp Any@1 ($p = 1.10 \times 10^{-10}$)** and **+5.25pp on uncited issues ($p = 1.24 \times 10^{-7}$)** over our prior `dqp2` baseline. In RAM-resident shared-memory batch mode (`ZBND1` + `mmap` + `std::thread::scope`), Zincos evaluates all **2,294** SWE-bench Full queries in **1.07s** (**1.03s** with PGO) with bit-for-bit ranking parity (`diff = 0/850` on `django__django`).
+
+### Key Contributions
+1. **High-Recall Deterministic Localization:** `ZINV3` 3-field BM25F + `DQP` + `H161–H174` + Repo Memory reaches **91.33% Any@10** on SWE-bench Full and **61.00% Any@1 / 92.20% Any@10** on SWE-bench Verified without any LLM or reranker.
+2. **31× Agent Token Compression:** Combining `zincos loc` and signature extraction (`sig --compact`) reduces the starting-point token budget on a stratified `DeepSWE-113` sample from **498,914** raw tokens to **16,334** tokens (3.3%).
+3. **Sub-Millisecond RAM-Resident Architecture:** Atomic single-file bundle (`ZBND1`), read-only Unix `mmap`, uncompressed `FlatInv3` postings, and scoped multi-thread batch execution cut `django__django` (`n=850`) from **2.06s** (`stdio`) to **0.364s** (`PGO + batch 6t`, **5.50×** speedup on 6 physical cores).
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Input["Repository Input"]
+        SRC["Source Files\n(Py, TS/JS, Go, Rs, …)"]
+        GIT["Git History\n(Commits & Co-change)"]
+    end
+
+    subgraph Build["Indexing (zincos b)"]
+        SCAN["src/scan.rs\nAST-lite Symbols & Edges"]
+        GRAPH["src/graph.rs\nFlat CSR Graph (Z2C)"]
+        INTEL["src/intel.rs\nZINV3 BM25F + NINV1 + Hist"]
+        BND[("ZBND1 Atomic Bundle\nidx.bnd (tmp+rename)")]
+    end
+
+    subgraph Runtime["Zero-Copy RAM Runtime (src/serve.rs)"]
+        MMAP["Unix RO mmap\nMappedBuf"]
+        RAM["OwnedFastLoc + FlatInv3\n(immutable, shared)"]
+        SCRATCH["Private RamScratch\n(gen-stamped PPR)"]
+    end
+
+    subgraph Interfaces["Agent & CLI Interfaces"]
+        CLI["CLI\nloc · ctx · sig · x · g · f"]
+        STDIO["serve --stdio / --sock\nJSONL (~0.97ms MISS, 16µs HIT)"]
+        BATCH["serve --batch --threads N\nstd::thread::scope"]
+    end
+
+    SRC --> SCAN --> GRAPH --> BND
+    SRC --> INTEL --> BND
+    GIT --> INTEL
+    BND --> MMAP --> RAM --> SCRATCH
+    SCRATCH --> CLI
+    SCRATCH --> STDIO
+    SCRATCH --> BATCH
+```
+
+| Module | LOC | Responsibility |
+| :--- | ---: | :--- |
+| [`src/scan.rs`](src/scan.rs) | 1,049 | Multi-language symbol, signature, and edge extractor (Py, TS/JS, Go, Rust, etc.) |
+| [`src/graph.rs`](src/graph.rs) | 1,660 | Code graph construction, compact binary CSR (`Z2C`), and Forward Push PPR |
+| [`src/intel.rs`](src/intel.rs) | 2,016 | `ZINV3` 3-field BM25F (`body` / `sym` / `path`), `NINV1`, git co-change & Repo Memory |
+| [`src/dsl.rs`](src/dsl.rs) | 507 | Composable graph DSL (`?bm25`, `*ppr`, `^k-core`, `a~b` Steiner bridge, `#hubs`, `@kind`) |
+| [`src/tools.rs`](src/tools.rs) | 3,650 | `loc`, `ctx`, `sig`, `anchor`, `x`, `f`, `g` (runtime AVX2), `trace`, `log`, `check`, `impact` |
+| [`src/serve.rs`](src/serve.rs) | 614 | `ZBND1` atomic bundle, Unix `mmap`, RAM-resident `--stdio`, `--sock`, and `--batch` |
+| [`src/main.rs`](src/main.rs) | 1,195 | CLI dispatcher, flags, and Unix exit codes (`0/1/2`) |
+
+---
+
+## 1. SWE-bench Evaluation & Progression
+
+All headline numbers are measured on the **exact `base_commit` checkout** of each instance (zero LLM, zero neural reranker, zero GPU). Full 2×2 contingency tables, Wilson 95% intervals, and exact paired McNemar tests are sealed in [`bench_out/audit_report.md`](bench_out/audit_report.md).
+
+<p align="center">
+  <img src="docs/figures/fig1_progression.svg" alt="Figure 1: SWE-bench Full progression and tiered lift" width="100%"/>
+</p>
 
 | Split | Version | n | Any@1 | Any@5 | Any@10 | MRR@10 | CLI `avg_q` |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -23,63 +98,75 @@ Evaluated on the exact `base_commit` checkout of each instance (`bench_out/v240_
 | **Verified** | `v240` | 500 | **61.00%** | **86.00%** | **92.20%** | — | — |
 | **Lite** | `v240` | 300 | **53.33%** | **82.00%** | **87.67%** | — | — |
 
-**Paired exact McNemar (`v240` vs `dqp2`, Full `n=2294`):**
-- **Any@1:** `+4.27pp` (`+162/-64`, $p = 1.10 \times 10^{-10}$)
-- **Any@5:** `+2.66pp` (`+100/-39`, $p = 3.60 \times 10^{-7}$)
-- **Any@10:** `+2.35pp` (`+68/-14`, $p = 1.14 \times 10^{-9}$)
-- **Miss@10:** `253 → 199` (`-21.3%`)
-- **By tier (`v240`):** `cited` (`n=1361`): `69.51% / 94.05% / 97.13%` · `uncited` (`n=933`): `44.91% (+5.25pp, p=1.24e-07) / 72.99% / 82.85% (+3.54pp, p=8.70e-06)`
-- **Recall / All (`v240`):** `Rec@1/5/10 = 49.84% / 76.89% / 84.24%` · `All@1/5/10 = 43.90% / 69.97% / 77.59%`
+**Statistical Significance (`v240` vs `dqp2`, Full `n=2294`, paired exact McNemar):**
+- **Any@1:** `+4.27pp` (`+162 / -64`, $p = 1.101 \times 10^{-10}$) · **Any@5:** `+2.66pp` (`+100 / -39`, $p = 3.597 \times 10^{-7}$) · **Any@10:** `+2.35pp` (`+68 / -14`, $p = 1.135 \times 10^{-9}$)
+- **Miss@10 reduced by 21.3%** (`253 → 199`) · **Rec@1/5/10:** `49.84% / 76.89% / 84.24%` · **All@1/5/10:** `43.90% / 69.97% / 77.59%`
+- **Hard tier (`uncited`, `n=933`):** Any@1 jumps **`39.66% → 44.91%`** (`+5.25pp`, $p = 1.24 \times 10^{-7}$); Any@10 reaches **`82.85%`** (`+3.54pp`, $p = 8.70 \times 10^{-6}$).
 
-### 2. Out-of-Distribution Multi-Language Benchmark (`DeepSWE-113`)
+---
 
-113 tasks across 92 repos (35 TS / 34 Go / 34 Python / 5 Rust / 5 JS; 106/113 feature requests without tracebacks). Evaluated with `ZINV2` cached indexes:
+## 2. Cross-Repository & Out-of-Distribution Generalization
 
-| Version | Any@1 | Any@5 | Any@10 | Rec@10 |
+<p align="center">
+  <img src="docs/figures/fig2_repo_breakdown.svg" alt="Figure 2: Per-repository SWE-bench Full v240 breakdown" width="100%"/>
+</p>
+
+To verify that gains are not overfit to Python or SWE-bench issue templates, we evaluated on **DeepSWE-113** (`datacurve-ai/deep-swe`): 113 tasks across **92 unseen repositories** in 5 languages (35 TS / 34 Go / 34 Python / 5 Rust / 5 JS), where **106/113** tasks are feature requests without stack traces:
+
+| Benchmark / Version | Any@1 | Any@5 | Any@10 | Rec@10 |
 | :--- | ---: | ---: | ---: | ---: |
-| `dqp2+cascade` | 61.1% | 88.5% | 92.9% | 43.3% |
-| `v230` (cached `ZINV2`) | **66.4%** | **91.2%** | **92.9%** | **46.4%** |
+| `6d8e74a` (600-char / 24-token query) | 49.6% | 79.6% | 83.2% | 39.1% |
+| `dqp2+cascade` (full-text + probe consensus) | 61.1% | 88.5% | 92.9% | 43.3% |
+| **`v230` (cached `ZINV2`)** | **66.4%** | **91.2%** | **92.9%** | **46.4%** |
 
-*Token budget demo (20 stratified DeepSWE tasks, seed 42):* raw gold files = `498,914` tokens vs `zincos loc + sig` = **`16,334` tokens** (**31× compression**, 3.3% of budget).
+---
 
-### 3. Systems & Latency Benchmarks (AMD Ryzen 5 3500X, 6c/6t Zen 2)
+## 3. Token Compression for Coding Agents
 
-RAM-resident query evaluation over cached `HEAD` `ZBND1` bundles (query-only latency, excluding `git checkout` and index build):
+<p align="center">
+  <img src="docs/figures/fig4_token_budget.svg" alt="Figure 4: Token budget compression across 5 languages" width="100%"/>
+</p>
+
+On a deterministic stratified sample (seed=42, 4 tasks per language) from `DeepSWE-113`, replacing raw reads of the gold files with `zincos loc` + `zincos sig` shrinks the agent's initial context from **498,914** tokens to **16,334** tokens (**30.5× / ~31× compression**, median **2.4%** of raw cost). This is a conservative lower bound—it does not even count wasted reads of wrong files during unguided exploration.
+
+---
+
+## 4. Systems Performance & Scaling
+
+<p align="center">
+  <img src="docs/figures/fig3_systems_latency.svg" alt="Figure 3: Systems latency and multi-thread scaling" width="100%"/>
+</p>
+
+Moving from cold CLI invocations to a RAM-resident `ZBND1` bundle with uncompressed `FlatInv3` postings and scoped multi-thread workers removes process-spawn, I/O, and varint-decode bottlenecks:
 
 | Mode | Django (`n=850`) | Full (`n=2294`) | Speedup vs `stdio` 1w | Binary | Max RSS (Django) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| CLI cold (`ZBND1+mmap`, `v240`) | `~3.16 ms/q` | — | — | 1.4 MB | — |
+| CLI cold (`ZBND1+mmap`) | `~3.16 ms/q` | — | — | 1.4 MB | — |
 | `serve --stdio` (1 worker) | `2.056 s` | `5.18 s` (`2.17 ms/q`) | `1.00×` | 1.5 MB | `~13.4 MB` |
 | `serve --stdio` (6 workers) | `2.056 s` | `2.15 s` (`2.26 ms/q`) | `2.41×` | 1.5 MB | — |
 | `serve --batch --threads 6` | **`0.399 s`** | **`1.067 s`** | **`4.85×`** | 1.5 MB | `29.7 MB` |
 | PGO + `serve --stdio` (1 worker) | `2.001 s` | `5.10 s` (`2.14 ms/q`) | `1.02×` | 1.4 MB | — |
 | **PGO + `serve --batch --threads 6`** | **`0.364 s`** | **`1.026 s`** | **`5.05×`** | **1.4 MB** | **`29.5 MB`** |
 
-- **Parity:** `serve --batch` (`1t` and `6t`) produces **`diff = 0 / 850`** exact matches vs `serve --stdio` on `django__django`.
-- **Cache hit latency:** `~0.016 ms/q` (256-entry query cache in `serve`).
+- **Exact Parity:** `serve --batch` (`1t` and `6t`) yields **`diff = 0 / 850`** exact matches against `serve --stdio` on `django__django`.
+- **Cache Hit Latency:** `~0.016 ms/q` via the 256-entry query cache inside `serve`.
+- **Hardware Observation:** On Zen 2 (Ryzen 5 3500X), `RUSTFLAGS="-C target-cpu=native"` was **5.9% slower** (`5.48s` vs `5.17s`) due to aggressive loop unrolling on short branchy loops; default release flags (optionally with PGO) are strictly preferred.
 
 ---
 
-## Architecture
+## 5. Method & Retrieval Pipeline
 
-| Module | LOC | Responsibility |
-| :--- | ---: | :--- |
-| `src/scan.rs` | 1,049 | Multi-language lexical/structural symbol & edge extractor (Py, TS/JS, Go, Rust, etc.) |
-| `src/graph.rs` | 1,660 | Code graph construction, compact binary index (`Z2C`), and Personalized PageRank (`PPR`) |
-| `src/intel.rs` | 2,016 | `ZINV3` 3-field BM25F (`body` / `sym` / `path`), `NINV1`, git co-change & Repo Memory |
-| `src/dsl.rs` | 507 | Graph query DSL (`?bm25`, `*ppr`, `^k-core`, `a~b` Steiner bridge, `#hubs`, `@kind`) |
-| `src/tools.rs` | 3,650 | `loc`, `ctx`, `sig`, `anchor`, `x`, `f`, `g` (runtime AVX2), `trace`, `log`, `check`, `impact` |
-| `src/serve.rs` | 614 | `ZBND1` atomic single-file bundle, Unix `mmap`, RAM-resident `--stdio`, `--sock`, and `--batch` |
-| `src/main.rs` | 1,195 | CLI dispatcher, flags, and exit codes (`0/1/2`) |
+1. **Three-Field BM25F (`ZINV3`):** Independent field weights and length normalization across `body` (`w=1.0, b=0.75`), `sym`/error literals (`w=2.2, b=0.45`), and `path` (`w=2.8, b=0.30`), with `K1=1.2` and no coordination factor (`coord` retained only in `ZINV2`).
+2. **Adaptive Query Processing:** Full-issue query (`DQP`) with head-probe consensus (`0.15`), issue sectioning (`BRaIn`), dynamic DF stopwording (`>0.45`), $q$-log RSJ-IDF deformation (`q=0.85`), 5-char prefix and char 4-gram Jaccard basename fallback (`H171`), bigram phrase boost, and dedicated entity/IDF probes (`IQLoc` / `BoatSE`).
+3. **Graph Propagation & Repo Memory:** Confidence-gated CSR expansion (`LARGER`, `top >= 0.70`), `test ↔ prod` link transfer (`+0.04`), Forward Push PPR fused via Stage-2 z-normalization (`ALPHA=0.30`), traceback frame boost post-znorm, and git co-change history with exponential recency decay (`exp(-idx/250)`) and `fix`/`bug` churn weighting (`1.6×`).
 
-### Retrieval Pipeline (`loc`)
-1. **3-Field BM25F (`ZINV3`):** `body` (`w=1.0, b=0.75`), `sym`/errors (`w=2.2, b=0.45`), `path` (`w=2.8, b=0.30`), `K1=1.2`.
-2. **Adaptive Query Processing:** full issue text (`DQP`) with head-probe consensus (`0.15`), dynamic DF stopwording (`>0.45`), adaptive q-log IDF (`q=0.85`), 5-char prefix & stem fallback, bigram phrase boost, and entity/title probes (`H161–H174`).
-3. **Graph & History Fusion:** PPR propagation over call/import/define edges, Stage-2 z-norm fusion (`ALPHA=0.30`), traceback frame boosting post-znorm, and git co-change Repo Memory with exponential recency decay.
+> **Negative Results (Tested & Rejected):** BM25+ (`delta=0.5`) + `log-TF` (`-3.33pp @1`), RM3/PRF (even guarded, `-0.8pp @5`), CoSIL 2-phase PPR (`0.00pp`, `+0.21ms/q`), ListNet gradient re-weighting over `ZINV3` (overfit hold-out MRR), and god-hub damping (`-1.8pp @1` on DeepSWE). Full log in [`docs/hypotheses_150.md`](docs/hypotheses_150.md).
 
 ---
 
-## Build & Install
+## 6. Quickstart & Usage
+
+### Build & Install
 
 ```bash
 cargo test
@@ -87,20 +174,21 @@ cargo build --release
 install -m 755 target/release/zincos ~/.local/bin/zincos
 ```
 
-### Optional PGO Build (profile-guided, ~2–9% faster)
+<details>
+<summary><b>Optional PGO Build (profile-guided, −1.5% to −8.8% latency, ~1.4 MB)</b></summary>
 
 ```bash
 mkdir -p /tmp/zincos-pgo
 RUSTFLAGS="-Cprofile-generate=/tmp/zincos-pgo" cargo build --release --target-dir /tmp/zincos-pgo-target
-# Run representative workload against /tmp/zincos-pgo-target/release/zincos
+# Run representative workload using /tmp/zincos-pgo-target/release/zincos
 llvm-profdata merge -o /tmp/zincos-pgo/merged.profdata /tmp/zincos-pgo
 RUSTFLAGS="-Cprofile-use=/tmp/zincos-pgo/merged.profdata -Cllvm-args=-pgo-warn-missing-function" \
   cargo build --release --target-dir /tmp/zincos-pgo-use
 ```
 
----
+</details>
 
-## Commands
+### Core Commands
 
 ```bash
 # Indexing (writes .git/zincos/idx + idx.bnd bundle + idx.hist)
@@ -119,80 +207,74 @@ zincos anchor <file:line|file:sym>
 zincos x <spec> [--lean] [--slice v] [--hint g] [--deps] [--seen]
 
 # Search, Diagnostics & Memory
-zincos f <pat> [dir]                                                   # path match (a|b, exit 0/1/2)
-zincos g [-l|-c|-w] [--code] [-C n] [--glob p] <pat> [dir|file]        # literal search (exit 0/1/2)
-zincos d [args] | impact [--topo]                                      # diff / impact + UNTESTED
+zincos f <pat> [dir]                                             # path match (a|b, exit 0/1/2)
+zincos g [-l|-c|-w] [--code] [-C n] [--glob p] <pat> [dir|file]  # literal search (exit 0/1/2)
+zincos d [args] | impact [--topo]                                # diff / impact + UNTESTED
 zincos trace [file] [-i idx] | log [file] [-n lines]
-zincos check [-i idx] -- <cmd...>                                      # OK or compact folded log+trace
+zincos check [-i idx] -- <cmd...>                                # OK or compact folded log+trace
 zincos mem [add "<err>" "<fix>" | clear | <q>]
 zincos s [-i idx] | gain
 
-# RAM-Resident Server & Batch Mode (JSONL)
+# RAM-Resident Server & Multi-Thread Batch (JSONL)
 zincos serve [-i idx] --stdio
 zincos serve [-i idx] --sock /tmp/zincos.sock [--idle-sec N]
 zincos serve [-i idx] --batch queries.jsonl [--threads 6]
 ```
 
 **DSL Operators:** `?bm25[:n]` · `*query[:n]` (PPR) · `^n` (k-core) · `!id` (neighbors) · `>id[:d]` (out BFS) · `<id[:d]` (in BFS) · `a~b[~c]` (shortest path / Steiner bridge) · `#n` (PageRank hubs) · `@K[:n]` (kind filter).
-**Kinds:** `F` file · `C` class/struct · `f` fn · `t` type/enum · `m` md · `v` val.
-**Edges:** `>` call · `i` import · `e` extend · `d` define · `x` export.
+**Kinds:** `F` file · `C` class/struct · `f` fn · `t` type/enum · `m` md · `v` val · **Edges:** `>` call · `i` import · `e` extend · `d` define · `x` export.
 
-### Optional Stage-2 Reranker Pipe
-The Rust core stays strictly zero-dependency. External rerankers can be piped cleanly:
+*Optional zero-dep-preserving Stage-2 reranker pipe:*
 ```bash
 zincos loc "<goal>" -n 30 --json | python3 scripts/rerank_pipe.py [--cmd "..."] [--top 10]
 ```
 
 ---
 
-## Methodology, Safety & Limitations
+## 7. Safety, Limitations & Reproducibility
 
-- **Official vs Fast A/B Evaluation:** All headline metrics above come from exact `base_commit` checkouts (`bench_out/audit_report.md`). [`bench_out/eval_full_ram.py`](bench_out/eval_full_ram.py) uses cached `HEAD` `ZBND1` indexes purely for rapid A/B hypothesis screening (~2.1 s across 2,294 cases); `103/2294` (`4.49%`) SWE-bench gold files no longer exist at `HEAD`, so `HEAD` scores must never be reported as official numbers.
-- **Unsafe Code Disclosure:** This branch does **not** claim `0 unsafe`. Isolated `unsafe` blocks exist in:
-  1. `src/serve.rs::MappedBuf` — Unix read-only `mmap`/`munmap` (`write_bundle` writes to a temp file and performs atomic `fs::rename()` to prevent `SIGBUS` on live mappings).
-  2. `src/tools.rs` — runtime-dispatched AVX2 helpers (`find_ci_ascii_avx2`, `count_newlines_avx2`).
-  3. `src/main.rs` — single localized call.
-- **Hardware Note:** `RUSTFLAGS="-C target-cpu=native"` was benchmarked on Zen 2 and found **5.9% slower** (`5.48s` vs `5.17s`) due to loop unrolling on short branchy loops; default release flags are recommended.
-- **Non-Goals:** No neural embeddings, no LLM calls, and no GPU requirements in the core binary.
+- **Official vs Fast A/B Evaluation:** All headline metrics come from exact `base_commit` checkouts. [`bench_out/eval_full_ram.py`](bench_out/eval_full_ram.py) evaluates cached `HEAD` `ZBND1` indexes (~2.1 s for 2,294 cases) strictly for rapid relative A/B screening; `103/2294` (`4.49%`) gold files differ at `HEAD`, so `HEAD` scores must never be reported as official numbers.
+- **Explicit `unsafe` Disclosure:** This branch does **not** claim `0 unsafe`. Isolated blocks exist in:
+  1. [`src/serve.rs`](src/serve.rs) (`MappedBuf`) — Unix read-only `mmap`/`munmap`; `write_bundle` writes to a temp file and commits via atomic `fs::rename()` to prevent `SIGBUS` on live mappings.
+  2. [`src/tools.rs`](src/tools.rs) — runtime-dispatched AVX2 helpers (`find_ci_ascii_avx2`, `count_newlines_avx2`).
+  3. [`src/main.rs`](src/main.rs) — single localized call.
+- **Reproducing Figures & Audits:**
+  - Sealed audit report: [`bench_out/audit_report.md`](bench_out/audit_report.md)
+  - Official `v240` predictions: [`bench_out/v240_final_full2294.jsonl`](bench_out/v240_final_full2294.jsonl)
+  - Hypotheses ledger (accepted & rejected): [`docs/hypotheses_150.md`](docs/hypotheses_150.md)
+  - Regenerate all SVG figures: `python3 scripts/gen_readme_figures.py`
 
-## Reproducibility & Research Log
+---
 
-- Sealed audit & McNemar tables: [`bench_out/audit_report.md`](bench_out/audit_report.md)
-- Hypotheses ledger (accepted & rejected): [`docs/hypotheses_150.md`](docs/hypotheses_150.md)
-- Official `v240` predictions: [`bench_out/v240_final_full2294.jsonl`](bench_out/v240_final_full2294.jsonl)
-- Fast RAM evaluator: [`bench_out/eval_full_ram.py`](bench_out/eval_full_ram.py)
-
-## References & Theoretical Foundations
-
-Zincos synthesizes deterministic techniques from Information Retrieval, Software Engineering, and recent Code Localization literature (full acceptance/rejection ledger in [`docs/hypotheses_150.md`](docs/hypotheses_150.md)):
+## 8. References & Theoretical Foundations
 
 ### Classic IR & Mining Software Repositories
-- **BM25F:** Robertson, Zaragoza, & Taylor (CIKM 2004) — *Simple BM25 Extension to Multiple Weighted Fields*. Basis for `ZINV3` 3-field scoring (`body`, `sym`, `path` with independent length normalization `b_f`).
-- **BLUiR:** Saha, Lease, Khurshid, & Perry (ASE 2013) — *Improving Bug Localization Using Structured Information Retrieval*. Basis for AST/declaration-weighted indexing (`2×` on definitions/signatures and error literals).
-- **Co-Change Graph:** Zimmermann, Weißgerber, Diehl, & Zeller (ICSE 2004) — *Mining Version Histories to Guide Software Changes*. Basis for git co-change coupling in `idx.hist` (excluding large formatting commits).
+- **BM25F:** Robertson, Zaragoza, & Taylor (CIKM 2004) — *Simple BM25 Extension to Multiple Weighted Fields*.
+- **BLUiR:** Saha, Lease, Khurshid, & Perry (ASE 2013) — *Improving Bug Localization Using Structured Information Retrieval*.
+- **Co-Change Graph:** Zimmermann, Weißgerber, Diehl, & Zeller (ICSE 2004) — *Mining Version Histories to Guide Software Changes*.
 
 ### Code Localization, Graph Propagation & Repository Memory
-- **Agentless:** Xia et al. (2024) — *Agentless: Demystifying LLM-based Software Engineering Agents*. Basis for hierarchical localization (`file → ranked symbol → line`).
-- **BRaIn:** (ICPC 2025) — Basis for issue sectioning (`weighted_query_tokens`: title, code/error blocks, boilerplate downweighting).
-- **SASR / LLMLoc:** (2025) — Basis for issue-template stopword filtering (`H025`) and multi-language stack-trace extractors (Go `goroutine` / Rust `panicked at`).
-- **IQLoc:** (arXiv, Oct 2025 / Mar 2026) — Basis for IDF-based query reduction probe (`H167`, top-10 IDF terms on long issues).
-- **BoatSE / Reformulate-Retrieve-Localize:** (arXiv, Dec 2025) — Basis for code-entity-only probe (`H168`, identifiers, backticks, flags, errors separated from prose).
-- **SweRank:** (ICLR 2026) — Basis for exception-literal weighting (`H008`) and local symbol-level BM25 ranking (`H088`).
-- **Repo Memory:** Wang et al. (ICLR 2026) — Basis for semantic commit-message tokens, exponential recency decay `exp(-idx/250)`, and bug-fix churn multiplier (`H165`, `H166`).
-- **LARGER:** (arXiv, May 2026) — Basis for confidence-gated CSR graph expansion (`H162`) and `test ↔ prod` link transfer (`H163`).
-- **Adaptive $q$-log IDF & Sparse n-grams:** (2025–2026) — Basis for $q$-log RSJ-IDF deformation (`q=0.85`, `H161`) and Luxical-style character 4-gram Jaccard basename fallback (`H171`).
-- **RepoFuse & Aider RepoMap:** Analogy retrieval (`sim`) and Personalized PageRank (Forward Push PPR) over flat CSR code graphs (`Z2C`, `H053`).
+- **Agentless:** Xia et al. (2024) — *Agentless: Demystifying LLM-based Software Engineering Agents*.
+- **BRaIn:** (ICPC 2025) — Issue sectioning & structured query weighting.
+- **SASR / LLMLoc:** (2025) — Issue-template stopword filtering and Go/Rust stack-trace extraction.
+- **IQLoc:** (arXiv, Oct 2025 / Mar 2026) — IDF-based query reduction probe.
+- **BoatSE / Reformulate-Retrieve-Localize:** (arXiv, Dec 2025) — Code-entity-only retrieval probe.
+- **SweRank:** (ICLR 2026) — Exception-literal weighting and local symbol BM25 ranking.
+- **Repo Memory:** Wang et al. (ICLR 2026) — Semantic commit-message tokens, recency decay, and bug-fix churn.
+- **LARGER:** (arXiv, May 2026) — Confidence-gated CSR graph expansion and `test ↔ prod` transfer.
+- **Adaptive $q$-log IDF & Sparse n-grams:** (2025–2026) — $q$-log RSJ-IDF deformation and Luxical-style 4-gram Jaccard fallback.
+- **RepoFuse & Aider RepoMap:** Analogy retrieval and Forward Push PPR over code graphs.
 
 ### Context Packing & Benchmarks
-- **Lost in the Middle:** Liu et al. (TACL 2024) — Basis for U-shape context packing in `ctx` (`H122`).
-- **ACON / Sawtooth Context:** (ICML 2026) — Basis for session-aware `--seen` deduplication in `ctx`/`loc` (`H128`).
-- **SWE-Explore:** (2026) — Basis for line-budget evaluation (`Recall@LineBudget`) in `bench_out/error_taxonomy.py` (`H158`).
-- **SWE-bench:** Jimenez et al. (ICLR 2024) — Primary evaluation suite (`Full n=2294`, `Verified n=500`, `Lite n=300`).
-- **DeepSWE:** Datacurve AI (`datacurve-ai/deep-swe`) — Out-of-distribution multi-language benchmark (`DeepSWE-113`).
+- **Lost in the Middle:** Liu et al. (TACL 2024) — U-shape context packing (`ctx`).
+- **ACON / Sawtooth Context:** (ICML 2026) — Session-aware `--seen` deduplication.
+- **SWE-Explore:** (2026) — `Recall@LineBudget` evaluation (`bench_out/error_taxonomy.py`).
+- **SWE-bench:** Jimenez et al. (ICLR 2024) — `Full n=2294`, `Verified n=500`, `Lite n=300`.
+- **DeepSWE:** Datacurve AI (`datacurve-ai/deep-swe`) — `DeepSWE-113` multi-language benchmark.
 
-> *Evaluated and explicitly rejected in our benchmarks (not enabled in `v240`):* BM25+ (`Lv & Zhai, CIKM 2011`, `H006`), RM3/PRF (`Lavrenko & Croft, 2001`, `H020/H021`), CoSIL 2-phase PPR (`ASE/arXiv Oct 2025`, `H164`), and ListNet gradient re-weighting over `ZINV3`.
+---
 
-## Citation
+## 9. Citation
 
 ```bibtex
 @software{zincos2026,
@@ -200,7 +282,7 @@ Zincos synthesizes deterministic techniques from Information Retrieval, Software
   title   = {Zincos: Deterministic Zero-LLM Codebase Graph Indexer and Localization Engine},
   year    = {2026},
   version = {1.4.0},
-  url     = {https://github.com/Rodriguesmath/Zincos}
+  url     = {https://github.com/Rodriguesmath/zincos}
 }
 ```
 

@@ -595,6 +595,7 @@ fn mcp_tools_list_json() -> &'static str {
         r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
+        r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}}}},"#,
         r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
         r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
         r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false}},"required":["pattern"]}},"#,
@@ -759,6 +760,77 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                     };
                     tools::cmd_sig_opts(Path::new(p), compact)
                 }
+                "zincos_extract" => {
+                    let mut targets: Vec<&str> = Vec::new();
+                    if let Some(v) = args.get("spec") {
+                        match v {
+                            crate::json::Value::Null => {}
+                            crate::json::Value::Str(s) if !s.is_empty() => targets.push(s.as_str()),
+                            _ => return Some(mcp_error(&id, -32602, "invalid param 'spec': expected non-empty string")),
+                        }
+                    }
+                    if let Some(v) = args.get("specs") {
+                        match v {
+                            crate::json::Value::Null => {}
+                            crate::json::Value::Arr(arr) => {
+                                for item in arr {
+                                    match item {
+                                        crate::json::Value::Str(s) if !s.is_empty() => targets.push(s.as_str()),
+                                        _ => return Some(mcp_error(&id, -32602, "invalid param 'specs': expected array of non-empty strings")),
+                                    }
+                                }
+                            }
+                            _ => return Some(mcp_error(&id, -32602, "invalid param 'specs': expected array of strings")),
+                        }
+                    }
+                    if targets.is_empty() {
+                        return Some(mcp_error(&id, -32602, "missing required param 'spec' or 'specs'"));
+                    }
+                    let lean = match opt_bool(args, "lean", true) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let slice_var = match args.get("slice") {
+                        None | Some(crate::json::Value::Null) => None,
+                        Some(crate::json::Value::Str(s)) if !s.is_empty() => Some(s.as_str()),
+                        Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'slice': expected non-empty string")),
+                    };
+                    let hint = match args.get("hint") {
+                        None | Some(crate::json::Value::Null) => None,
+                        Some(crate::json::Value::Str(s)) if !s.is_empty() => Some(s.as_str()),
+                        Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'hint': expected non-empty string")),
+                    };
+                    let mut combined = String::new();
+                    let mut err_out: Option<String> = None;
+                    for (k, spec) in targets.iter().enumerate() {
+                        let resolved_spec = if let Some((file_s, sel)) = spec.rsplit_once(':') {
+                            let p = Path::new(file_s);
+                            if !p.is_file() && repo_root.join(file_s).is_file() {
+                                format!("{}:{sel}", repo_root.join(file_s).display())
+                            } else {
+                                (*spec).to_string()
+                            }
+                        } else {
+                            (*spec).to_string()
+                        };
+                        match tools::cmd_extract(&resolved_spec, &target_idx, lean, slice_var, hint) {
+                            Ok(chunk) => {
+                                if k > 0 && !combined.is_empty() {
+                                    combined.push('\n');
+                                }
+                                combined.push_str(&chunk);
+                            }
+                            Err(e) => {
+                                err_out = Some(format!("{spec}: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                    match err_out {
+                        Some(e) => Err(e),
+                        None => Ok(combined),
+                    }
+                }
                 "zincos_anchor" => {
                     let target = match req_str(args, "target") {
                         Ok(s) => s,
@@ -877,7 +949,7 @@ mod tests {
         assert!(init.contains("\"protocolVersion\":\"2024-11-05\"") && init.contains("\"id\":1"));
         assert!(mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let list = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"#).unwrap();
-        assert!(list.contains("zincos_loc") && list.contains("zincos_sig") && list.contains("\"id\":\"abc\""));
+        assert!(list.contains("zincos_loc") && list.contains("zincos_sig") && list.contains("zincos_extract") && list.contains("\"id\":\"abc\""));
         let ping = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).unwrap();
         assert!(ping.contains("\"result\":{}"));
         let unkn = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#).unwrap();
@@ -909,6 +981,35 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"arguments":{"query":"{\"name\":\"fake\"} \u00e9","n":5},"name":"zincos_loc"}}"#,
         ).unwrap();
         assert!(nested.contains("\"isError\":true") && nested.contains("zincos b ."), "got: {nested}");
+
+        // zincos_extract: missing spec (-32602) and valid file:symbol + file:a-b extraction
+        let ex_missing = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"zincos_extract","arguments":{}}}"#,
+        ).unwrap();
+        assert!(ex_missing.contains("-32602"), "got: {ex_missing}");
+        let ex_tmp = std::env::temp_dir().join(format!("zincos_mcp_ex_{}.py", std::process::id()));
+        fs::write(&ex_tmp, "def alpha():\n    return 1\n\ndef beta(x):\n    y = x + 2\n    return y\n").unwrap();
+        let ex_sym = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"{}:beta","lean":true}}}}}}"#,
+                ex_tmp.display()
+            ),
+        ).unwrap();
+        assert!(ex_sym.contains("\"isError\":false") && ex_sym.contains("def beta") && !ex_sym.contains("def alpha"), "got: {ex_sym}");
+        let ex_batch = mcp_handle_line(
+            &mut ram,
+            fake_idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"specs":["{0}:alpha","{0}:beta"],"lean":true}}}}}}"#,
+                ex_tmp.display()
+            ),
+        ).unwrap();
+        assert!(ex_batch.contains("\"isError\":false") && ex_batch.contains("def alpha") && ex_batch.contains("def beta"), "got: {ex_batch}");
+        let _ = fs::remove_file(&ex_tmp);
     }
 
     #[test]

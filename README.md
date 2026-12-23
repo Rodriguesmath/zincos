@@ -7,7 +7,7 @@
 [![Version](https://img.shields.io/badge/version-1.5.1-2563eb.svg)](Cargo.toml)
 [![Dependencies](https://img.shields.io/badge/crates-0_external-0d9488.svg)](Cargo.toml)
 [![SWE-bench Full](https://img.shields.io/badge/SWE--bench_Full-59.50%25_%401_%7C_91.33%25_%4010-d97706.svg)](bench_out/audit_report.md)
-[![DeepSWE-113](https://img.shields.io/badge/DeepSWE--113-66.4%25_%401_%7C_92.9%25_%4010-4f46e5.svg)](bench_out/audit_report.md)
+[![DeepSWE-113](https://img.shields.io/badge/DeepSWE--113-61.9%25_%401_%7C_94.7%25_%4010-4f46e5.svg)](bench_out/deepswe113/results_v151_zinv3.jsonl)
 [![Token Budget](https://img.shields.io/badge/Any%405k_tok-81.2%25_vs_2.5%25_(rg)-0d9488.svg)](bench_out/token_eval_vs_rg.jsonl)
 [![CI](https://github.com/Rodriguesmath/zincos/actions/workflows/ci.yml/badge.svg)](https://github.com/Rodriguesmath/zincos/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748b.svg)](LICENSE)
@@ -181,13 +181,15 @@ All values in this section come from exact `base_commit` checkouts. Full 2×2 co
   <img src="docs/figures/fig2_repo_breakdown.svg" alt="Figure 2: Per-repository SWE-bench Full v240 breakdown" width="100%"/>
 </p>
 
-On **DeepSWE-113** (`datacurve-ai/deep-swe`: 113 tasks, 92 unseen repos, 35 TS / 34 Go / 34 Py / 5 Rust / 5 JS, 106/113 feature requests without tracebacks):
+On **DeepSWE-113** (`datacurve-ai/deep-swe`: 113 tasks, 92 unseen repos, 35 TS / 34 Go / 34 Py / 5 Rust / 5 JS, 106/113 feature requests without tracebacks), freshly cloned at each task's exact `base_commit_hash` and indexed with `ZINV3 + ZBND1` ([`bench_out/deepswe113/results_v151_zinv3.jsonl`](bench_out/deepswe113/results_v151_zinv3.jsonl)):
 
-| Version | Any@1 | Any@5 | Any@10 | Rec@10 |
-| :--- | ---: | ---: | ---: | ---: |
-| `6d8e74a` (600-char / 24-token query) | 49.6% | 79.6% | 83.2% | 39.1% |
-| `dqp2+cascade` (full-text + probe consensus) | 61.1% | 88.5% | 92.9% | 43.3% |
-| **`v230` (cached `ZINV2`)** | **66.4%** | **91.2%** | **92.9%** | **46.4%** |
+| Version | Any@1 | Any@5 | Any@10 | Rec@10 | MRR@10 | `avg_q` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `6d8e74a` (600-char / 24-token query) | 49.6% | 79.6% | 83.2% | 39.1% | 0.6260 | 1.47 ms |
+| `dqp2+cascade` (full-text + probe consensus) | 61.1% | 88.5% | 92.9% | 43.3% | 0.7302 | 2.18 ms |
+| **`v1.5.1` (fresh `ZINV3 + ZBND1`)** | **61.9%** | **89.4%** | **94.7%** | **46.3%** | **0.7308** | **2.85 ms** |
+
+*Paired exact McNemar (`v1.5.1` vs `dqp2+cascade`):* Any@1 `+8/-7` ($p=1.00$), Any@5 `+3/-2` ($p=1.00$), Any@10 **`+2/-0`** ($p=0.50$). Per-language `Any@10`: **TS `100.0%`** (`@1 71.4%`), **JS `100.0%`** (`@1 100.0%`), **Rust `100.0%`** (up from `80.0%`), **Python `97.1%`** (`@5 97.1%`, `Rec@10 53.7%`), **Go `85.3%`** (up from `82.4%`, `@1 44.1%`).
 
 *Token budget illustration (20 stratified DeepSWE tasks, seed=42):* raw gold files = `498,914` tokens vs `zincos loc + sig` = **`16,334`** tokens (**30.5× / ~31× compression**).
 
@@ -263,7 +265,7 @@ Reproducible via `uv run --with tiktoken python3 scripts/bench_vs_rg.py --per-re
 
 - **Internal Validity:** Fast screening (`eval_full_ram.py`) and the `n=282` `ripgrep` comparison use cached `HEAD` indexes where all gold files exist (`103/2294` SWE-bench gold files are absent at `HEAD`). Official localization claims rely exclusively on exact `base_commit` evaluations (Section 4.1).
 - **Construct Validity:** The `rg` baseline executes a single automated OR query rather than an interactive multi-turn LLM agent refining queries; conversely, `zincos` is also evaluated in a single shot. Token cost `$/1k tasks` assumes an illustrative `$3.00 / 1M` input-token rate.
-- **External Validity:** Primary benchmarks skew toward Python (`SWE-bench`, 12 repos); `DeepSWE-113` mitigates this across 92 repos in 5 languages, but `v240` (`ZINV3`) has not yet been re-run on freshly cloned `DeepSWE-113` repositories (reported `DeepSWE` numbers use cached `ZINV2`).
+- **External Validity:** Primary benchmarks skew toward Python (`SWE-bench`, 12 repos). Fresh `DeepSWE-113` evaluation (`v1.5.1`, `ZINV3`) verifies generalization across 92 unseen repos in 5 languages (`94.7% Any@10`, `46.3% Rec@10`), though Go (`@1 44.1%`, `@10 85.3%`) lags Python/TS/JS. Notice that `Any@1` on `DeepSWE-113` is lower under fresh `ZINV3` (`61.9%`) than an earlier cached `ZINV2` run (`66.4%`), reflecting the trade-off of dropping the coordination factor (`coord`) for SWE-bench Full gains while still improving `DeepSWE` `Any@10` (`+1.8pp`) and `Rec@10` (`+3.0pp`).
 - **Safety Disclosure (`unsafe` Rust):** This branch does **not** claim `0 unsafe`. Isolated `unsafe` blocks exist in [`src/serve.rs`](src/serve.rs) (`MappedBuf` Unix RO `mmap`/`munmap`; `write_bundle` uses atomic `tmp + fs::rename()`), [`src/tools.rs`](src/tools.rs) (runtime-dispatched AVX2 helpers `find_ci_ascii_avx2` and `count_newlines_avx2`), and [`src/main.rs`](src/main.rs) (single localized call).
 
 ---

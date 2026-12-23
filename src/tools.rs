@@ -1271,7 +1271,7 @@ pub fn cmd_loc_ram(
         }
         // Stage-2 score-aware fusion
         {
-            const ALPHA: f32 = 0.65;
+            const ALPHA: f32 = 0.30;
             let mut inv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
             let mut inv_top1 = 0.0f32;
             let mut inv_top2 = 0.0f32;
@@ -1422,7 +1422,7 @@ pub fn cmd_loc_ram(
                     }
                 }
                 for (path, score) in fused.iter_mut() {
-                    if probe_paths.iter().any(|p| p == *path) { *score += 0.12; }
+                    if probe_paths.iter().any(|p| p == *path) { *score += 0.15; }
                 }
             }
             if let Some(title) = goal.lines().map(str::trim).find(|l| l.len() >= 12) {
@@ -1704,7 +1704,7 @@ fn cmd_loc_inner(
             // Stage-2 score-aware fusion (clamped z-norm, alpha=0.65): preserves sharp .inv/.ninv/PPR
             // confidence peaks that pure rank-based RRF compresses, with zero extra I/O.
             {
-                const ALPHA: f32 = 0.65;
+                const ALPHA: f32 = 0.30;
                 let mut inv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
                 let mut inv_top1 = 0.0f32;
                 let mut inv_top2 = 0.0f32;
@@ -1911,7 +1911,7 @@ fn cmd_loc_inner(
             // (24 word tokens) in .inv/.ninv get a small boost — restores the
             // sharp top-1 of curated short queries on top of full-text recall.
             {
-                const PROBE_W: f32 = 0.12;
+                const PROBE_W: f32 = 0.15;
                 const PROBE_TOP: usize = 5;
                 let probe = head_probe(goal);
                 if !probe.is_empty() {

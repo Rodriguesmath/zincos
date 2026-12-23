@@ -162,6 +162,36 @@ zincos loc "<goal>" -n 30 --json | python3 scripts/rerank_pipe.py [--cmd "..."] 
 - Official `v240` predictions: [`bench_out/v240_final_full2294.jsonl`](bench_out/v240_final_full2294.jsonl)
 - Fast RAM evaluator: [`bench_out/eval_full_ram.py`](bench_out/eval_full_ram.py)
 
+## References & Theoretical Foundations
+
+Zincos synthesizes deterministic techniques from Information Retrieval, Software Engineering, and recent Code Localization literature (full acceptance/rejection ledger in [`docs/hypotheses_150.md`](docs/hypotheses_150.md)):
+
+### Classic IR & Mining Software Repositories
+- **BM25F:** Robertson, Zaragoza, & Taylor (CIKM 2004) — *Simple BM25 Extension to Multiple Weighted Fields*. Basis for `ZINV3` 3-field scoring (`body`, `sym`, `path` with independent length normalization `b_f`).
+- **BLUiR:** Saha, Lease, Khurshid, & Perry (ASE 2013) — *Improving Bug Localization Using Structured Information Retrieval*. Basis for AST/declaration-weighted indexing (`2×` on definitions/signatures and error literals).
+- **Co-Change Graph:** Zimmermann, Weißgerber, Diehl, & Zeller (ICSE 2004) — *Mining Version Histories to Guide Software Changes*. Basis for git co-change coupling in `idx.hist` (excluding large formatting commits).
+
+### Code Localization, Graph Propagation & Repository Memory
+- **Agentless:** Xia et al. (2024) — *Agentless: Demystifying LLM-based Software Engineering Agents*. Basis for hierarchical localization (`file → ranked symbol → line`).
+- **BRaIn:** (ICPC 2025) — Basis for issue sectioning (`weighted_query_tokens`: title, code/error blocks, boilerplate downweighting).
+- **SASR / LLMLoc:** (2025) — Basis for issue-template stopword filtering (`H025`) and multi-language stack-trace extractors (Go `goroutine` / Rust `panicked at`).
+- **IQLoc:** (arXiv, Oct 2025 / Mar 2026) — Basis for IDF-based query reduction probe (`H167`, top-10 IDF terms on long issues).
+- **BoatSE / Reformulate-Retrieve-Localize:** (arXiv, Dec 2025) — Basis for code-entity-only probe (`H168`, identifiers, backticks, flags, errors separated from prose).
+- **SweRank:** (ICLR 2026) — Basis for exception-literal weighting (`H008`) and local symbol-level BM25 ranking (`H088`).
+- **Repo Memory:** Wang et al. (ICLR 2026) — Basis for semantic commit-message tokens, exponential recency decay `exp(-idx/250)`, and bug-fix churn multiplier (`H165`, `H166`).
+- **LARGER:** (arXiv, May 2026) — Basis for confidence-gated CSR graph expansion (`H162`) and `test ↔ prod` link transfer (`H163`).
+- **Adaptive $q$-log IDF & Sparse n-grams:** (2025–2026) — Basis for $q$-log RSJ-IDF deformation (`q=0.85`, `H161`) and Luxical-style character 4-gram Jaccard basename fallback (`H171`).
+- **RepoFuse & Aider RepoMap:** Analogy retrieval (`sim`) and Personalized PageRank (Forward Push PPR) over flat CSR code graphs (`Z2C`, `H053`).
+
+### Context Packing & Benchmarks
+- **Lost in the Middle:** Liu et al. (TACL 2024) — Basis for U-shape context packing in `ctx` (`H122`).
+- **ACON / Sawtooth Context:** (ICML 2026) — Basis for session-aware `--seen` deduplication in `ctx`/`loc` (`H128`).
+- **SWE-Explore:** (2026) — Basis for line-budget evaluation (`Recall@LineBudget`) in `bench_out/error_taxonomy.py` (`H158`).
+- **SWE-bench:** Jimenez et al. (ICLR 2024) — Primary evaluation suite (`Full n=2294`, `Verified n=500`, `Lite n=300`).
+- **DeepSWE:** Datacurve AI (`datacurve-ai/deep-swe`) — Out-of-distribution multi-language benchmark (`DeepSWE-113`).
+
+> *Evaluated and explicitly rejected in our benchmarks (not enabled in `v240`):* BM25+ (`Lv & Zhai, CIKM 2011`, `H006`), RM3/PRF (`Lavrenko & Croft, 2001`, `H020/H021`), CoSIL 2-phase PPR (`ASE/arXiv Oct 2025`, `H164`), and ListNet gradient re-weighting over `ZINV3`.
+
 ## Citation
 
 ```bibtex

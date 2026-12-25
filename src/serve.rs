@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::graph::FxHashMap;
 use crate::planner::{ConfidenceLevel, assess_uncertainty, normalized_cache_key};
-use crate::session::{DeltaStatus, IndexState, SessionState, file_mtime_ns};
+use crate::session::{CompositionalCache, ContextLedger, DeltaStatus, IndexState, SessionState, file_mtime_ns};
 use crate::tools::{self, LocOpts};
 
 const BND_MAGIC: &[u8; 6] = b"ZBND1\0";
@@ -668,7 +668,8 @@ fn mcp_tools_list_json() -> &'static str {
         r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."}},"required":["pattern"]}},"#,
         r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5}},"required":["action"]}},"#,
         r#"{"name":"zincos_counterfactual","description":"Simulate reverse-dependency blast radius (callers, tests, co-change peers, blind spots) for a file or symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string","description":"File path or symbol name to simulate."},"depth":{"type":"integer","default":2,"minimum":1,"maximum":4},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["target"]}},"#,
-        r#"{"name":"zincos_temporal","description":"Build temporal structural profile (co-change peers, commit message tokens, recent git commits) for a repository file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative file path."},"limit":{"type":"integer","default":10,"minimum":1,"maximum":20},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["path"]}}"#,
+        r#"{"name":"zincos_temporal","description":"Build temporal structural profile (co-change peers, commit message tokens, recent git commits) for a repository file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative file path."},"limit":{"type":"integer","default":10,"minimum":1,"maximum":20},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["path"]}},"#,
+        r#"{"name":"zincos_session","description":"Inspect or reset runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset"],"default":"status","description":"Session operation: status (default) or reset."},"repo":{"type":"string","description":"Optional repo root path (on status: reports repo generation; on reset: invalidates only that repo's ledger and comp_cache)."}}}}"#,
         r#"]}"#
     )
 }
@@ -2122,6 +2123,69 @@ fn mcp_handle_line(
                     )
                     .format_profile())
                 }
+                "zincos_session" => {
+                    let action = match opt_str(args, "action") {
+                        Ok(None) => "status",
+                        Ok(Some(s)) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let explicit_repo = match opt_str(args, "repo") {
+                        Ok(Some("")) => {
+                            return Some(mcp_error(
+                                &id,
+                                -32602,
+                                "invalid param 'repo': expected non-empty string",
+                            ));
+                        }
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    match action {
+                        "status" => {
+                            let active_gen = if explicit_repo.is_some() {
+                                session.repo_generation(&repo_key)
+                            } else {
+                                session.generation
+                            };
+                            let ledger = session.ledger.summary();
+                            let (cc_entries, cc_bytes, cc_hits) = session.comp_cache.stats();
+                            Ok(format!(
+                                "SESSION runtime_version={} protocol_version=2024-11-05 generation={} ledger(entries={} bytes_delivered={} bytes_saved={} queries={}) comp_cache(entries={} bytes={} hits={}) low_conf_streak={}\n",
+                                env!("CARGO_PKG_VERSION"),
+                                active_gen,
+                                ledger.entries,
+                                ledger.bytes_delivered,
+                                ledger.bytes_saved,
+                                ledger.queries_count,
+                                cc_entries,
+                                cc_bytes,
+                                cc_hits,
+                                session.low_conf_streak,
+                            ))
+                        }
+                        "reset" => {
+                            if explicit_repo.is_some() {
+                                session.ledger.invalidate_repo(&repo_key);
+                                session.comp_cache.invalidate_repo(&repo_key);
+                                Ok(format!("SESSION reset repo={repo_key}\n"))
+                            } else {
+                                session.ledger = ContextLedger::default();
+                                session.comp_cache = CompositionalCache::default();
+                                session.low_conf_streak = 0;
+                                Ok("SESSION reset all\n".to_string())
+                            }
+                        }
+                        other => {
+                            return Some(mcp_error(
+                                &id,
+                                -32602,
+                                &format!(
+                                    "invalid param 'action': expected 'status' or 'reset', got '{other}'"
+                                ),
+                            ));
+                        }
+                    }
+                }
                 other => Err(format!("unknown tool: {other}")),
             };
             Some(match res {
@@ -2674,10 +2738,10 @@ mod tests {
         let mut ram = None;
         let mut session = SessionState::new("comp-plan-test");
 
-        // tools/list validates as strict JSON and exposes plan, prefetch, memory, counterfactual, temporal.
+        // tools/list validates as strict JSON and exposes plan, prefetch, memory, counterfactual, temporal, session.
         let parsed_tools = crate::json::parse(mcp_tools_list_json()).unwrap();
         let tools_arr = parsed_tools.get("tools").unwrap();
-        assert!(matches!(tools_arr, crate::json::Value::Arr(a) if a.len() == 12));
+        assert!(matches!(tools_arr, crate::json::Value::Arr(a) if a.len() == 13));
 
         // Turn 1: zincos_brief with plan=true -> cache miss, populates CompositionalCache + appends [plan=...] and [conf=...].
         let br_1 = mcp_handle_line(
@@ -3228,5 +3292,196 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_session_status_and_reset_work() {
+        let base = std::env::temp_dir().join(format!("zincos_mcp_session_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo_a = base.join("repo_a");
+        let repo_b = base.join("repo_b");
+        fs::create_dir_all(repo_a.join(".git/zincos")).unwrap();
+        fs::create_dir_all(repo_a.join("src")).unwrap();
+        fs::create_dir_all(repo_b.join(".git/zincos")).unwrap();
+        fs::create_dir_all(repo_b.join("src")).unwrap();
+
+        fs::write(
+            repo_a.join("src/alpha.rs"),
+            "pub fn alpha_session_fn(x: usize) -> usize { x + 1 }\n",
+        )
+        .unwrap();
+        fs::write(
+            repo_b.join("src/beta.rs"),
+            "pub fn beta_session_fn(x: usize) -> usize { x + 2 }\n",
+        )
+        .unwrap();
+
+        let idx_a = repo_a.join(".git/zincos/idx");
+        let idx_b = repo_b.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx_a).unwrap();
+        rebuild_mcp_idx(&idx_b).unwrap();
+
+        let key_a = repo_key_str(&repo_a);
+        let key_b = repo_key_str(&repo_b);
+
+        let mut ram = None;
+        let mut session = SessionState::new("session-control-test");
+
+        // tools/list includes zincos_session with action and repo params.
+        let list = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        )
+        .unwrap();
+        assert!(list.contains("zincos_session"), "got: {list}");
+
+        // Invalid action -> -32602
+        let bad_action = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"bogus"}}}"#,
+        )
+        .unwrap();
+        assert!(bad_action.contains("-32602"), "got: {bad_action}");
+
+        // Populate ledger (delta=true) and comp_cache (brief) for both repos.
+        let br_a = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_session_fn","repo":"{}","delta":true}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(br_a.contains("\"isError\":false"), "got: {br_a}");
+
+        let br_b = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_b,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"beta_session_fn","repo":"{}","delta":true}}}}}}"#,
+                repo_b.display()
+            ),
+        )
+        .unwrap();
+        assert!(br_b.contains("\"isError\":false"), "got: {br_b}");
+
+        // Trigger a low_conf_streak > 0 using a 0hit plan query.
+        let miss = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"nonexistent_session_sym_xyz","repo":"{}","plan":true}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(miss.contains("\"isError\":false"), "got: {miss}");
+        assert_eq!(session.low_conf_streak, 1);
+
+        // Default status (no action) reports version, protocol, generation, ledger, comp_cache, streak.
+        let status_default = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"zincos_session","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert!(status_default.contains("\"isError\":false"), "got: {status_default}");
+        assert!(
+            status_default.contains(&format!("runtime_version={}", env!("CARGO_PKG_VERSION")))
+                && status_default.contains("protocol_version=2024-11-05")
+                && status_default.contains(&format!("generation={}", session.generation))
+                && status_default.contains("queries=3")
+                && status_default.contains("comp_cache(entries=2")
+                && status_default.contains("low_conf_streak=1"),
+            "unexpected status output: {status_default}"
+        );
+
+        // Per-repo status reports that repo's generation.
+        let status_repo_a = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"status","repo":"{}"}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            status_repo_a.contains(&format!("generation={}", session.repo_generation(&key_a))),
+            "got: {status_repo_a}"
+        );
+
+        // Repo-scoped reset invalidates only repo_a in ledger and comp_cache; keeps repo_b and streak.
+        let reset_a = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"reset","repo":"{}"}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(reset_a.contains("\"isError\":false") && reset_a.contains("SESSION reset repo="), "got: {reset_a}");
+        assert!(!session.ledger.has_path(&key_a, "src/alpha.rs"));
+        assert!(session.ledger.has_path(&key_b, "src/beta.rs"));
+        let gen_a = session.repo_generation(&key_a);
+        let gen_b = session.repo_generation(&key_b);
+        assert!(
+            session
+                .comp_cache
+                .get_if_fresh(&key_a, "brief", "3:1500:alpha_session_fn", gen_a, &repo_a)
+                .is_none()
+        );
+        assert!(
+            session
+                .comp_cache
+                .get_if_fresh(&key_b, "brief", "3:1500:beta_session_fn", gen_b, &repo_b)
+                .is_some()
+        );
+        assert_eq!(session.low_conf_streak, 1);
+
+        // Full reset (no repo) clears ledger, comp_cache, and low_conf_streak.
+        let reset_all = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"reset"}}}"#,
+        )
+        .unwrap();
+        assert!(reset_all.contains("\"isError\":false") && reset_all.contains("SESSION reset all"), "got: {reset_all}");
+        let ledger_after = session.ledger.summary();
+        assert_eq!(ledger_after.entries, 0);
+        assert_eq!(ledger_after.bytes_delivered, 0);
+        assert_eq!(ledger_after.bytes_saved, 0);
+        assert_eq!(ledger_after.queries_count, 0);
+        assert_eq!(session.comp_cache.stats(), (0, 0, 0));
+        assert_eq!(session.low_conf_streak, 0);
+
+        let status_after = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx_a,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            status_after.contains("ledger(entries=0 bytes_delivered=0 bytes_saved=0 queries=0)")
+                && status_after.contains("comp_cache(entries=0 bytes=0 hits=0)")
+                && status_after.contains("low_conf_streak=0"),
+            "got: {status_after}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

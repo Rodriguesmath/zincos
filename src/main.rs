@@ -718,6 +718,52 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "cf" => {
+            let Some(target) = parse_positional_arg(&args[1..], &["-d", "-i"]) else {
+                eprintln!("ERR: usage: zincos cf <target> [-d depth] [-i idx]");
+                return ExitCode::from(2);
+            };
+            let depth = find_flag(&args[1..], "-d")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(2)
+                .clamp(1, 4);
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            let bytes = match fs::read(&idx) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(fg) = graph::OwnedFastLoc::from_bytes(&bytes) else {
+                eprintln!("E:invalid index: {}", idx.display());
+                return ExitCode::FAILURE;
+            };
+            let hist = read_hist(&idx);
+            let report = predict::simulate_counterfactual(&fg, hist.as_deref(), target, depth);
+            println!("{}", report.format_report());
+            ExitCode::SUCCESS
+        }
+        "temporal" => {
+            let Some(target_path) = parse_positional_arg(&args[1..], &["-n", "-i"]) else {
+                eprintln!("ERR: usage: zincos temporal <path> [-n limit] [-i idx]");
+                return ExitCode::from(2);
+            };
+            let limit = find_flag(&args[1..], "-n")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10)
+                .clamp(1, 20);
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            let repo_root = infer_repo_root(&idx);
+            let hist = read_hist(&idx);
+            let profile = predict::temporal_profile(&repo_root, hist.as_deref(), target_path, limit);
+            println!("{}", profile.format_profile());
+            ExitCode::SUCCESS
+        }
         "gain" => {
             print!("{}", tools::show_gain());
             ExitCode::SUCCESS
@@ -854,6 +900,49 @@ fn parse_extract_args(
 
 fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].as_str())
+}
+
+fn parse_positional_arg<'a>(rest: &'a [String], value_flags: &[&str]) -> Option<&'a str> {
+    let mut i = 0;
+    while i < rest.len() {
+        let a = rest[i].as_str();
+        if value_flags.contains(&a) {
+            i += 2;
+        } else if a.starts_with('-') && a.len() > 1 {
+            i += 1;
+        } else {
+            return Some(a);
+        }
+    }
+    None
+}
+
+fn infer_repo_root(idx_path: &Path) -> PathBuf {
+    let non_empty = |p: &Path| {
+        p.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+    };
+    if let Some(p1) = idx_path.parent() {
+        if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
+            if let Some(p2) = p1.parent() {
+                if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
+                    return non_empty(p2);
+                }
+            }
+        }
+        if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
+            return non_empty(p1);
+        }
+    }
+    PathBuf::from(".")
+}
+
+fn read_hist(idx: &Path) -> Option<String> {
+    fs::read_to_string(format!("{}.hist", idx.display()))
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 fn json_esc(s: &str) -> String {
@@ -1003,6 +1092,8 @@ fn print_help() {
          zincos mem [add e f | clear | q] [-f file]             episodic error->fix memory\n\
          zincos f [--json] <pat> [dir]                          find files by path (a|b)\n\
          zincos g <pat> [dir|file] | d [args] | impact [--topo] grep / diff / change-impact\n\
+         zincos cf <target> [-d depth] [-i idx]                 counterfactual blast radius + blind spots\n\
+         zincos temporal <path> [-n limit] [-i idx]             co-change + hist tokens + recent commits\n\
          zincos init claude|gemini [--print]                    agent instruction snippet\n\
          zincos serve [-i idx] --stdio|--sock p|--batch f       RAM-resident JSONL server\n\
          zincos mcp [-i idx]                                    MCP JSON-RPC 2.0 server (stdio)\n\
@@ -1321,5 +1412,27 @@ mod tests {
         let snip = super::cmd_init("claude", true).unwrap();
         assert!(snip.contains("<!-- zincos -->") && snip.contains("zincos loc"));
         assert!(super::cmd_init("unknown", true).is_err());
+    }
+
+    #[test]
+    fn cf_and_temporal_cli_helpers_work() {
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::parse_positional_arg(&v(&[]), &["-d", "-i"]), None);
+        assert_eq!(super::parse_positional_arg(&v(&["-d", "3"]), &["-d", "-i"]), None);
+        assert_eq!(super::parse_positional_arg(&v(&["-i"]), &["-d", "-i"]), None);
+        assert_eq!(
+            super::parse_positional_arg(&v(&["src/a.rs", "-d", "3", "-i", "x.idx"]), &["-d", "-i"]),
+            Some("src/a.rs")
+        );
+        assert_eq!(
+            super::parse_positional_arg(&v(&["-n", "5", "src/b.rs"]), &["-n", "-i"]),
+            Some("src/b.rs")
+        );
+
+        assert_eq!(super::infer_repo_root(Path::new(".git/zincos/idx")), Path::new("."));
+        assert_eq!(super::infer_repo_root(Path::new("/repo/.git/zincos/idx")), Path::new("/repo"));
+        assert_eq!(super::infer_repo_root(Path::new(".zincos/idx")), Path::new("."));
+        assert_eq!(super::infer_repo_root(Path::new("/repo/.zincos/idx")), Path::new("/repo"));
+        assert_eq!(super::infer_repo_root(Path::new("/tmp/custom.idx")), Path::new("."));
     }
 }

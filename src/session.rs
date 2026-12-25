@@ -169,6 +169,11 @@ impl ContextLedger {
         DeltaStatus::New
     }
 
+    /// Removes all recorded evidence entries belonging to `repo`.
+    pub fn invalidate_repo(&mut self, repo: &str) {
+        self.records.retain(|k, _| k.0 != repo);
+    }
+
     /// Increments the session query counter.
     pub fn record_query(&mut self) {
         self.queries_count = self.queries_count.saturating_add(1);

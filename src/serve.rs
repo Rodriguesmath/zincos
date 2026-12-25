@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::graph::FxHashMap;
-use crate::planner::{assess_uncertainty, normalized_cache_key, plan_retrieval};
+use crate::planner::{ConfidenceLevel, assess_uncertainty, normalized_cache_key};
 use crate::session::{DeltaStatus, IndexState, SessionState, file_mtime_ns};
 use crate::tools::{self, LocOpts};
 
@@ -363,6 +363,21 @@ impl RamIndex {
         Ok(res)
     }
 
+    pub(crate) fn fast_loc(&self) -> Option<&crate::graph::OwnedFastLoc> {
+        self.ram_fg.as_ref()
+    }
+
+    pub(crate) fn hist_str(&self) -> Option<&str> {
+        if let Some((ref mb, sp)) = self.bundle {
+            let h = std::str::from_utf8(&mb.as_slice()[sp.hist.0..sp.hist.1]).unwrap_or("");
+            if h.is_empty() { None } else { Some(h) }
+        } else if self.hist_fallback.is_empty() {
+            None
+        } else {
+            Some(self.hist_fallback.as_str())
+        }
+    }
+
     pub fn stats_json(&self) -> String {
         let mode = if self.bundle.is_some() { "zbnd1_mmap" } else { "ram_sidecars" };
         let bytes = match &self.bundle {
@@ -642,8 +657,8 @@ fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
 fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
-        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false}},"required":["query"]}},"#,
-        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
         r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"delta":{"type":"boolean","default":false}}}},"#,
@@ -651,7 +666,9 @@ fn mcp_tools_list_json() -> &'static str {
         r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
         r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."}},"required":["pattern"]}},"#,
         r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."}},"required":["pattern"]}},"#,
-        r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5}},"required":["action"]}}"#,
+        r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5}},"required":["action"]}},"#,
+        r#"{"name":"zincos_counterfactual","description":"Simulate reverse-dependency blast radius (callers, tests, co-change peers, blind spots) for a file or symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string","description":"File path or symbol name to simulate."},"depth":{"type":"integer","default":2,"minimum":1,"maximum":4},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["target"]}},"#,
+        r#"{"name":"zincos_temporal","description":"Build temporal structural profile (co-change peers, commit message tokens, recent git commits) for a repository file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative file path."},"limit":{"type":"integer","default":10,"minimum":1,"maximum":20},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["path"]}}"#,
         r#"]}"#
     )
 }
@@ -700,26 +717,31 @@ fn opt_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<Option<&'a str
     }
 }
 
-fn push_unique_mtime(
-    seen: &mut Vec<String>,
-    mtimes: &mut Vec<(String, Option<u128>)>,
-    repo_root: &Path,
-    path: &str,
-) {
-    let p = path.trim();
-    if p.is_empty() || seen.iter().any(|s| s == p) {
-        return;
-    }
-    let owned = p.to_owned();
-    let mtime = file_mtime_ns(&resolve_repo_path(repo_root, p));
-    seen.push(owned.clone());
-    mtimes.push((owned, mtime));
-}
-
-fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String, Option<u128>)> {
+fn collect_output_paths(tool: &str, out: &str) -> Vec<String> {
     let mut seen = Vec::new();
-    let mut mtimes = Vec::new();
+    let mut push_unique = |path: &str| {
+        let p = path.trim();
+        if !p.is_empty() && !seen.iter().any(|s| s == p) {
+            seen.push(p.to_owned());
+        }
+    };
     match tool {
+        "loc" => {
+            for line in out.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && trimmed != "0hit"
+                    && !trimmed.starts_with("zconf=")
+                    && !trimmed.starts_with("-- ")
+                {
+                    let path = trimmed
+                        .split_once(" -> ")
+                        .map(|(f, _)| f)
+                        .unwrap_or(trimmed);
+                    push_unique(path);
+                }
+            }
+        }
         "brief" => {
             let mut in_loc = false;
             for line in out.lines() {
@@ -730,12 +752,12 @@ fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String
                 {
                     in_loc = false;
                     let file_s = inner.rsplit_once(':').map(|(f, _)| f).unwrap_or(inner);
-                    push_unique_mtime(&mut seen, &mut mtimes, repo_root, file_s);
+                    push_unique(file_s);
                 } else if let Some(file_s) =
                     line.strip_prefix("SIG (").and_then(|s| s.strip_suffix("):"))
                 {
                     in_loc = false;
-                    push_unique_mtime(&mut seen, &mut mtimes, repo_root, file_s);
+                    push_unique(file_s);
                 } else if in_loc {
                     let trimmed = line.trim();
                     if !trimmed.is_empty()
@@ -747,7 +769,7 @@ fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String
                             .split_once(" -> ")
                             .map(|(f, _)| f)
                             .unwrap_or(trimmed);
-                        push_unique_mtime(&mut seen, &mut mtimes, repo_root, path);
+                        push_unique(path);
                     }
                 }
             }
@@ -757,7 +779,7 @@ fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String
             for line in out.lines() {
                 if let Some(path) = line.strip_prefix("@ ") {
                     in_deps = false;
-                    push_unique_mtime(&mut seen, &mut mtimes, repo_root, path);
+                    push_unique(path);
                 } else if line == "DEPS:" {
                     in_deps = true;
                 } else if line.starts_with("TGT:") || line.starts_with("AGG:") {
@@ -765,26 +787,154 @@ fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String
                 } else if in_deps {
                     if let Some((_, rest)) = line.trim().split_once('@') {
                         let path = rest.split_once('#').map(|(p, _)| p).unwrap_or(rest);
-                        push_unique_mtime(&mut seen, &mut mtimes, repo_root, path);
+                        push_unique(path);
                     }
                 }
             }
         }
         _ => {}
     }
-    mtimes
+    seen
+}
+
+fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String, Option<u128>)> {
+    collect_output_paths(tool, out)
+        .into_iter()
+        .map(|p| {
+            let mtime = file_mtime_ns(&resolve_repo_path(repo_root, &p));
+            (p, mtime)
+        })
+        .collect()
+}
+
+fn ensure_ram_loaded(
+    ram: &mut Option<RamIndex>,
+    session: &mut SessionState,
+    target_idx: &Path,
+    repo_key: &str,
+) -> Result<bool, String> {
+    if let Some(ref mut r) = ram {
+        if r.idx_path == target_idx {
+            if let Err(e) = r.check_reload() {
+                *ram = None;
+                session.set_index_failed(format!("reload: {e}"));
+                return Err(format!("Index reload failed: {e}"));
+            }
+            sync_session_from_ram(session, r);
+            return Ok(true);
+        }
+    }
+    if !target_idx.exists() {
+        return Ok(false);
+    }
+    let initial_gen = session.repo_generation(repo_key).max(1);
+    match RamIndex::load_with_generation(target_idx, initial_gen) {
+        Ok(r) => {
+            sync_session_from_ram(session, &r);
+            *ram = Some(r);
+            Ok(true)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_prefetch(
+    ram: &mut Option<RamIndex>,
+    session: &mut SessionState,
+    target_idx: &Path,
+    repo_root: &Path,
+    repo_key: &str,
+    tool: &str,
+    raw_out: &str,
+    out: &mut String,
+) -> Option<String> {
+    let seeds = collect_output_paths(tool, raw_out);
+    let cands = if !seeds.is_empty() {
+        let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
+        if ensure_ram_loaded(ram, session, target_idx, repo_key).unwrap_or(false) {
+            if let Some(fg) = ram
+                .as_ref()
+                .filter(|r| r.idx_path == target_idx)
+                .and_then(|r| r.fast_loc())
+            {
+                let hist = ram.as_ref().and_then(|r| r.hist_str());
+                crate::predict::prefetch_candidates(
+                    fg,
+                    hist,
+                    &seed_refs,
+                    &|p| session.ledger.has_path(repo_key, p),
+                    3,
+                )
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let current_gen = session.repo_generation(repo_key);
+    for cand in cands.iter().take(2) {
+        if session
+            .comp_cache
+            .get_if_fresh(repo_key, "sig", &cand.path, current_gen, repo_root)
+            .is_none()
+        {
+            let abs = resolve_repo_path(repo_root, &cand.path);
+            if let Ok(sig) = tools::cmd_sig_opts(&abs, true) {
+                let mtime = file_mtime_ns(&abs);
+                session.comp_cache.insert(
+                    repo_key,
+                    "sig",
+                    cand.path.clone(),
+                    sig,
+                    current_gen,
+                    vec![(cand.path.clone(), mtime)],
+                );
+            }
+        }
+    }
+
+    let top_path = cands.first().map(|c| c.path.clone());
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if cands.is_empty() {
+        out.push_str("[prefetch: none]\n");
+    } else {
+        let items: Vec<String> = cands
+            .iter()
+            .map(|c| format!("{} ({:.2}, {})", c.path, c.score, c.reason))
+            .collect();
+        out.push_str(&format!("[prefetch: {}]\n", items.join(", ")));
+    }
+    top_path
 }
 
 fn append_plan_diagnostics(
+    session: &mut SessionState,
     out: &mut String,
     raw_out: &str,
     query: &str,
-    ledger_entries: usize,
+    top_prefetch: Option<&str>,
 ) {
-    let prior_low_conf = raw_out.contains("0hit") || raw_out.contains("-- low conf");
-    let plan_info = plan_retrieval(query, ledger_entries, prior_low_conf);
+    let ledger_entries = session.ledger.summary().entries;
+    let plan_info = crate::predict::adapt_plan(
+        query,
+        ledger_entries,
+        session.low_conf_streak,
+        top_prefetch,
+    );
     let zconf_line = raw_out.lines().find(|l| l.trim_start().starts_with("zconf="));
     let report = assess_uncertainty(raw_out, zconf_line);
+    let is_low = matches!(
+        report.level,
+        ConfidenceLevel::Low | ConfidenceLevel::Empty
+    );
+    session.record_confidence(is_low);
     let _diag_fields = (
         plan_info.normalized_key.len(),
         plan_info.reason.len(),
@@ -1268,6 +1418,10 @@ fn mcp_handle_line(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let prefetch = match opt_bool(args, "prefetch", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     let mtime_before = file_mtime_ns(&target_idx);
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
@@ -1330,22 +1484,40 @@ fn mcp_handle_line(
                         out
                     };
                     session.ledger.record_query();
-                    raw_res.map(|raw_out| {
-                        let mut out = if delta {
-                            apply_delta_brief(session, &repo_root, &repo_key, &raw_out)
-                        } else {
-                            raw_out.clone()
-                        };
-                        if plan {
-                            append_plan_diagnostics(
-                                &mut out,
-                                &raw_out,
-                                q,
-                                session.ledger.summary().entries,
-                            );
+                    match raw_res {
+                        Ok(raw_out) => {
+                            let mut out = if delta {
+                                apply_delta_brief(session, &repo_root, &repo_key, &raw_out)
+                            } else {
+                                raw_out.clone()
+                            };
+                            let top_prefetch = if prefetch {
+                                apply_prefetch(
+                                    ram,
+                                    session,
+                                    &target_idx,
+                                    &repo_root,
+                                    &repo_key,
+                                    "brief",
+                                    &raw_out,
+                                    &mut out,
+                                )
+                            } else {
+                                None
+                            };
+                            if plan {
+                                append_plan_diagnostics(
+                                    session,
+                                    &mut out,
+                                    &raw_out,
+                                    q,
+                                    top_prefetch.as_deref(),
+                                );
+                            }
+                            Ok(out)
                         }
-                        out
-                    })
+                        Err(e) => Err(e),
+                    }
                 }
                 "zincos_loc" => {
                     let q = match req_str(args, "query") {
@@ -1365,6 +1537,10 @@ fn mcp_handle_line(
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
                     let plan = match opt_bool(args, "plan", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let prefetch = match opt_bool(args, "prefetch", false) {
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
@@ -1420,22 +1596,40 @@ fn mcp_handle_line(
                         sync_session_from_ram(session, active_ram);
                     }
                     session.ledger.record_query();
-                    loc_res.map(|raw_out| {
-                        let mut out = if delta {
-                            apply_delta_loc(session, &repo_root, &repo_key, &raw_out)
-                        } else {
-                            raw_out.clone()
-                        };
-                        if plan {
-                            append_plan_diagnostics(
-                                &mut out,
-                                &raw_out,
-                                q,
-                                session.ledger.summary().entries,
-                            );
+                    match loc_res {
+                        Ok(raw_out) => {
+                            let mut out = if delta {
+                                apply_delta_loc(session, &repo_root, &repo_key, &raw_out)
+                            } else {
+                                raw_out.clone()
+                            };
+                            let top_prefetch = if prefetch {
+                                apply_prefetch(
+                                    ram,
+                                    session,
+                                    &target_idx,
+                                    &repo_root,
+                                    &repo_key,
+                                    "loc",
+                                    &raw_out,
+                                    &mut out,
+                                )
+                            } else {
+                                None
+                            };
+                            if plan {
+                                append_plan_diagnostics(
+                                    session,
+                                    &mut out,
+                                    &raw_out,
+                                    q,
+                                    top_prefetch.as_deref(),
+                                );
+                            }
+                            Ok(out)
                         }
-                        out
-                    })
+                        Err(e) => Err(e),
+                    }
                 }
                 "zincos_ctx" => {
                     let task = match req_str(args, "task") {
@@ -1521,10 +1715,11 @@ fn mcp_handle_line(
                         };
                         if plan {
                             append_plan_diagnostics(
+                                session,
                                 &mut out,
                                 &raw_out,
                                 task,
-                                session.ledger.summary().entries,
+                                None,
                             );
                         }
                         out
@@ -1845,6 +2040,87 @@ fn mcp_handle_line(
                             ));
                         }
                     }
+                }
+                "zincos_counterfactual" => {
+                    let target = match req_str(args, "target") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let depth = match opt_usize(args, "depth", 2) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    if let Err(e) = ensure_mcp_idx(&target_idx) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
+                    if let Err(e) = ensure_ram_loaded(ram, session, &target_idx, &repo_key) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
+                    session.ledger.record_query();
+                    if let Some(fg) = ram
+                        .as_ref()
+                        .filter(|r| r.idx_path == target_idx)
+                        .and_then(|r| r.fast_loc())
+                    {
+                        let hist = ram.as_ref().and_then(|r| r.hist_str());
+                        Ok(crate::predict::simulate_counterfactual(fg, hist, target, depth)
+                            .format_report())
+                    } else {
+                        match fs::read(&target_idx) {
+                            Ok(bytes) => match crate::graph::OwnedFastLoc::from_bytes(&bytes) {
+                                Some(fg) => {
+                                    let hist = fs::read_to_string(format!("{}.hist", target_idx.display()))
+                                        .ok()
+                                        .filter(|s| !s.is_empty());
+                                    Ok(crate::predict::simulate_counterfactual(
+                                        &fg,
+                                        hist.as_deref(),
+                                        target,
+                                        depth,
+                                    )
+                                    .format_report())
+                                }
+                                None => Err(format!(
+                                    "Counterfactual requires Z2C index at {}",
+                                    target_idx.display()
+                                )),
+                            },
+                            Err(e) => Err(format!(
+                                "Index not ready at {} ({e}). Run `zincos b .` first.",
+                                target_idx.display()
+                            )),
+                        }
+                    }
+                }
+                "zincos_temporal" => {
+                    let path = match req_str(args, "path") {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let limit = match opt_usize(args, "limit", 10) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    if let Err(e) = ensure_ram_loaded(ram, session, &target_idx, &repo_key) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
+                    let hist_owned = ram
+                        .as_ref()
+                        .filter(|r| r.idx_path == target_idx)
+                        .and_then(|r| r.hist_str().map(str::to_owned))
+                        .or_else(|| {
+                            fs::read_to_string(format!("{}.hist", target_idx.display()))
+                                .ok()
+                                .filter(|s| !s.is_empty())
+                        });
+                    session.ledger.record_query();
+                    Ok(crate::predict::temporal_profile(
+                        &repo_root,
+                        hist_owned.as_deref(),
+                        path,
+                        limit,
+                    )
+                    .format_profile())
                 }
                 other => Err(format!("unknown tool: {other}")),
             };
@@ -2382,16 +2658,26 @@ mod tests {
             "pub fn query_rows(sql: &str) -> usize { sql.len() }\n",
         )
         .unwrap();
+        fs::write(
+            tmp.join("src/session_util.rs"),
+            "pub fn check_session() -> bool { true }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/token_util.rs"),
+            "pub fn format_token() -> &'static str { \"\" }\n",
+        )
+        .unwrap();
         let idx = tmp.join(".git/zincos/idx");
         rebuild_mcp_idx(&idx).unwrap();
 
         let mut ram = None;
         let mut session = SessionState::new("comp-plan-test");
 
-        // tools/list validates as strict JSON and exposes plan + zincos_memory.
+        // tools/list validates as strict JSON and exposes plan, prefetch, memory, counterfactual, temporal.
         let parsed_tools = crate::json::parse(mcp_tools_list_json()).unwrap();
         let tools_arr = parsed_tools.get("tools").unwrap();
-        assert!(matches!(tools_arr, crate::json::Value::Arr(a) if a.len() == 10));
+        assert!(matches!(tools_arr, crate::json::Value::Arr(a) if a.len() == 12));
 
         // Turn 1: zincos_brief with plan=true -> cache miss, populates CompositionalCache + appends [plan=...] and [conf=...].
         let br_1 = mcp_handle_line(
@@ -2625,5 +2911,322 @@ mod tests {
         assert!(recall_b_after.contains("beta_secret_oauth_fix"), "repo_b should remain intact: {recall_b_after}");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_prefetch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/core.rs"),
+            "pub fn core_dispatch(x: usize) -> usize { crate::callee::callee_helper(x) }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/caller.rs"),
+            "pub fn api_entry(v: usize) -> usize { crate::core::core_dispatch(v) }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/callee.rs"),
+            "pub fn callee_helper(x: usize) -> usize { x + 1 }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/peer.rs"),
+            "pub fn peer_cochange_fn() -> bool { true }\n",
+        )
+        .unwrap();
+
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+        // Add .hist co-change peer and repack ZBND1 bundle so RamIndex serves it via mmap.
+        fs::write(
+            format!("{}.hist", idx.display()),
+            "CO\tsrc/core.rs\tsrc/peer.rs\t2.500\n",
+        )
+        .unwrap();
+        write_bundle(&idx).unwrap();
+
+        let repo_key = repo_key_str(&tmp);
+
+        // 1. zincos_loc with prefetch: true
+        let mut ram = None;
+        let mut session = SessionState::new("prefetch-loc-test");
+        let loc_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"core_dispatch","repo":"{}","n":1,"prefetch":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(loc_resp.contains("\"isError\":false"), "got: {loc_resp}");
+        assert!(loc_resp.contains("[prefetch: "), "missing [prefetch: ...]: {loc_resp}");
+        assert!(loc_resp.contains("src/peer.rs"), "expected hist cochange peer: {loc_resp}");
+        let cur_gen = session.repo_generation(&repo_key);
+        let warmed_sig = session
+            .comp_cache
+            .get_if_fresh(&repo_key, "sig", "src/peer.rs", cur_gen, &tmp);
+        assert!(
+            warmed_sig.as_deref().is_some_and(|s| s.contains("peer_cochange_fn")),
+            "expected pre-warmed sig in comp_cache, got: {:?}",
+            warmed_sig
+        );
+
+        // 2. zincos_brief with prefetch: true starting with ram=None
+        let mut ram_b = None;
+        let mut session_b = SessionState::new("prefetch-brief-test");
+        let brief_resp = mcp_handle_line(
+            &mut ram_b,
+            &mut session_b,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"core_dispatch","repo":"{}","n":1,"budget":1500,"prefetch":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(brief_resp.contains("\"isError\":false"), "got: {brief_resp}");
+        assert!(brief_resp.contains("[prefetch: "), "missing [prefetch: ...]: {brief_resp}");
+        assert!(brief_resp.contains("src/peer.rs"), "expected cochange peer in brief prefetch: {brief_resp}");
+        assert!(ram_b.is_some(), "expected RamIndex loaded for brief prefetch");
+        let cur_gen_b = session_b.repo_generation(&repo_key);
+        let warmed_brief_sig = session_b
+            .comp_cache
+            .get_if_fresh(&repo_key, "sig", "src/peer.rs", cur_gen_b, &tmp);
+        assert!(
+            warmed_brief_sig.as_deref().is_some_and(|s| s.contains("peer_cochange_fn")),
+            "expected brief prefetch to warm sig in comp_cache, got: {:?}",
+            warmed_brief_sig
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_counterfactual_and_temporal_via_handle_line() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_cf_temp_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::create_dir_all(tmp.join("tests")).unwrap();
+        fs::write(
+            tmp.join("src/core.rs"),
+            "pub fn cf_target_fn(x: usize) -> usize { x + 1 }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/api.rs"),
+            "pub fn handle_req(x: usize) -> usize { crate::core::cf_target_fn(x) }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("tests/core_test.rs"),
+            "pub fn test_cf() { let _ = crate::core::cf_target_fn(1); }\n",
+        )
+        .unwrap();
+
+        let git_ok = std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(&tmp)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(git_ok, "git init required for temporal test");
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.email", "test@example.com"])
+            .current_dir(&tmp)
+            .output();
+        let _ = std::process::Command::new("git")
+            .args(["config", "user.name", "Test User"])
+            .current_dir(&tmp)
+            .output();
+        let _ = std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(&tmp)
+            .output();
+        let _ = std::process::Command::new("git")
+            .args(["commit", "-m", "feat: add cf_target_fn core module"])
+            .current_dir(&tmp)
+            .output();
+
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+        fs::write(
+            format!("{}.hist", idx.display()),
+            "CO\tsrc/core.rs\tsrc/api.rs\t1.500\nMSG\tsrc/core.rs\tcore target\n",
+        )
+        .unwrap();
+        write_bundle(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("cf-temp-test");
+
+        // tools/list advertises both tools and prefetch parameter.
+        let list = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        )
+        .unwrap();
+        assert!(
+            list.contains("zincos_counterfactual")
+                && list.contains("zincos_temporal")
+                && list.contains("\"prefetch\""),
+            "got: {list}"
+        );
+
+        // Missing required params -> -32602
+        let cf_missing = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_counterfactual","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert!(cf_missing.contains("-32602"), "got: {cf_missing}");
+
+        let temp_missing = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zincos_temporal","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert!(temp_missing.contains("-32602"), "got: {temp_missing}");
+
+        // Valid zincos_counterfactual call
+        let cf_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_counterfactual","arguments":{{"target":"cf_target_fn","depth":2,"repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(cf_resp.contains("\"isError\":false"), "got: {cf_resp}");
+        assert!(cf_resp.contains("CF_TARGET: cf_target_fn"), "got: {cf_resp}");
+        assert!(cf_resp.contains("src/api.rs"), "expected direct caller: {cf_resp}");
+        assert!(cf_resp.contains("tests/core_test.rs"), "expected test caller: {cf_resp}");
+        assert!(cf_resp.contains("RISK:"), "got: {cf_resp}");
+
+        // Valid zincos_temporal call
+        let temp_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_temporal","arguments":{{"path":"src/core.rs","limit":5,"repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(temp_resp.contains("\"isError\":false"), "got: {temp_resp}");
+        assert!(temp_resp.contains("TEMPORAL: src/core.rs"), "got: {temp_resp}");
+        assert!(temp_resp.contains("src/api.rs:1.50"), "expected cochange peer: {temp_resp}");
+        assert!(temp_resp.contains("HIST_TOKENS (2): core target"), "got: {temp_resp}");
+        assert!(temp_resp.contains("RECENT_COMMITS (1):"), "expected git log commit: {temp_resp}");
+        assert!(temp_resp.contains("feat: add cf_target_fn core module"), "got: {temp_resp}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_streak_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/auth.rs"),
+            "pub fn verify_session_token(tok: &str) -> bool { !tok.is_empty() }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/session_util.rs"),
+            "pub fn check_session() -> bool { true }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/token_util.rs"),
+            "pub fn format_token() -> &'static str { \"\" }\n",
+        )
+        .unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("adaptive-streak-test");
+        assert_eq!(session.low_conf_streak, 0);
+
+        // Turn 1: 0hit query -> streak increments to 1
+        let t1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"nonexistent_alpha_symbol_xyz","repo":"{}","plan":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(t1.contains("\"isError\":false") && t1.contains("[conf=EMPTY"), "got: {t1}");
+        assert_eq!(session.low_conf_streak, 1);
+
+        // Turn 2: second 0hit query -> streak increments to 2 and plan reflects FallbackGrep
+        let t2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"nonexistent_beta_symbol_xyz","repo":"{}","plan":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(t2.contains("[plan=FallbackGrep next=zincos_grep delta=false]"), "got: {t2}");
+        assert_eq!(session.low_conf_streak, 2);
+
+        // Turn 3: exact-symbol query while low_conf_streak == 2 -> shifted to FallbackGrep, then resets streak to 0 on High conf!
+        let t3 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","plan":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            t3.contains("[plan=FallbackGrep next=zincos_grep delta=false]"),
+            "expected adaptive FallbackGrep on streak>=2, got: {t3}"
+        );
+        assert!(t3.contains("[conf=HIGH"), "expected High conf on valid symbol: {t3}");
+        assert_eq!(session.low_conf_streak, 0);
+
+        // Turn 4: streak is now 0 -> exact-symbol query returns to ExactSymbol
+        let t4 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","plan":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            t4.contains("[plan=ExactSymbol next=zincos_loc delta=false]"),
+            "expected ExactSymbol after streak reset, got: {t4}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

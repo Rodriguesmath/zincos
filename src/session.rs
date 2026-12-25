@@ -174,6 +174,14 @@ impl ContextLedger {
         self.queries_count = self.queries_count.saturating_add(1);
     }
 
+    /// Returns `true` if any recorded [`EvidenceRecord`] matches `(repo, path)`.
+    #[allow(dead_code)]
+    pub fn has_path(&self, repo: &str, path: &str) -> bool {
+        self.records
+            .values()
+            .any(|rec| rec.repo == repo && rec.path == path)
+    }
+
     /// Returns a snapshot of ledger counts and byte savings.
     #[allow(dead_code)]
     pub fn summary(&self) -> LedgerSummary {
@@ -667,6 +675,8 @@ pub struct SessionState {
     pub comp_cache: CompositionalCache,
     #[allow(dead_code)]
     pub memory: TaskMemoryStore,
+    #[allow(dead_code)]
+    pub low_conf_streak: u32,
 }
 
 impl SessionState {
@@ -680,6 +690,17 @@ impl SessionState {
             repo_gens: FxHashMap::default(),
             comp_cache: CompositionalCache::default(),
             memory: TaskMemoryStore::default(),
+            low_conf_streak: 0,
+        }
+    }
+
+    /// Updates the consecutive low-confidence streak, saturating on increment or resetting on `false`.
+    #[allow(dead_code)]
+    pub fn record_confidence(&mut self, is_low_conf: bool) {
+        if is_low_conf {
+            self.low_conf_streak = self.low_conf_streak.saturating_add(1);
+        } else {
+            self.low_conf_streak = 0;
         }
     }
 
@@ -1207,5 +1228,36 @@ mod tests {
         assert_eq!(session.comp_cache.stats(), (0, 0, 0));
         let mut s = session;
         assert!(s.memory.recall("repo_x", "anything", 3, None).is_empty());
+    }
+
+    #[test]
+    fn session_record_confidence_and_ledger_has_path() {
+        let mut session = SessionState::new("sess-3");
+        assert_eq!(session.low_conf_streak, 0);
+
+        session.record_confidence(true);
+        assert_eq!(session.low_conf_streak, 1);
+        session.record_confidence(true);
+        assert_eq!(session.low_conf_streak, 2);
+        session.record_confidence(false);
+        assert_eq!(session.low_conf_streak, 0);
+
+        session.low_conf_streak = u32::MAX;
+        session.record_confidence(true);
+        assert_eq!(session.low_conf_streak, u32::MAX);
+
+        assert!(!session.ledger.has_path("repo-a", "src/lib.rs"));
+        session.ledger.check_and_record(
+            "repo-a",
+            "src/lib.rs",
+            Some("helper"),
+            Some((1, 20)),
+            Some(42),
+            1,
+            128,
+        );
+        assert!(session.ledger.has_path("repo-a", "src/lib.rs"));
+        assert!(!session.ledger.has_path("repo-b", "src/lib.rs"));
+        assert!(!session.ledger.has_path("repo-a", "src/main.rs"));
     }
 }

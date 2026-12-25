@@ -4,6 +4,7 @@ mod grep;
 mod intel;
 mod json;
 mod planner;
+mod predict;
 mod scan;
 mod serve;
 mod session;

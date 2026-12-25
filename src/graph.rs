@@ -318,7 +318,7 @@ impl Graph {
         out.extend_from_slice(&out_ops);
         for &v in &in_off { out.extend_from_slice(&v.to_le_bytes()); }
         for &v in &in_dst { out.extend_from_slice(&v.to_le_bytes()); }
-        fs::write(path, out)?;
+        atomic_write(path, &out)?;
 
         // Write compact node-level inverted index (`{idx}.ninv`) in ZINV2 format
         // so `cmd_loc` resolves BM25 seeds in O(log T) (~0.2ms) instead of scanning 40k nodes.
@@ -422,7 +422,7 @@ impl Graph {
         for &off in &term_offs { out.extend_from_slice(&off.to_le_bytes()); }
         out.extend_from_slice(&terms_buf);
         out.extend_from_slice(&post_buf);
-        fs::write(inv_path, out)
+        atomic_write(inv_path, &out)
     }
 
     /// O(log T) BM25 lookup over `{idx}.ninv` returning dense seed weights for `FastLocGraph`.
@@ -1679,4 +1679,86 @@ mod tests {
         assert_eq!(fg.paths.len(), 2);
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn graph_save_atomic_no_tmp_leftover_and_cleans_on_error() {
+        let tmp = std::env::temp_dir().join(format!("zincos_graph_atomic_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/a.rs"), "pub fn alpha() {}\n").unwrap();
+        let g = crate::scan::scan_dir_with_inv(&tmp, None);
+        let idx = tmp.join("out/idx");
+        g.save(&idx).unwrap();
+
+        let entries: Vec<String> = fs::read_dir(tmp.join("out"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(entries.iter().any(|n| n == "idx"));
+        assert!(!entries.iter().any(|n| n.contains(".tmp.")), "leftover tmp files: {entries:?}");
+        let loaded = Graph::load(&idx).unwrap();
+        assert_eq!(loaded.nodes.len(), g.nodes.len());
+
+        // Error path: destination is an existing directory, so rename fails and tmp must be cleaned up.
+        let bad_idx = tmp.join("dir_target");
+        fs::create_dir_all(&bad_idx).unwrap();
+        assert!(g.save(&bad_idx).is_err());
+        let root_entries: Vec<String> = fs::read_dir(&tmp)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!root_entries.iter().any(|n| n.contains(".tmp.")), "leftover tmp on err: {root_entries:?}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let (tmp, mut file) = {
+        let mut attempt = 0u64;
+        loop {
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = if seq == 0 {
+                std::path::PathBuf::from(format!("{}.tmp.{pid}.{nanos}", path.display()))
+            } else {
+                std::path::PathBuf::from(format!("{}.tmp.{pid}.{nanos}.{seq}", path.display()))
+            };
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => break (candidate, f),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 64 => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    };
+
+    if let Err(e) = file.write_all(data).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }

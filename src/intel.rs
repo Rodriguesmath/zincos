@@ -249,7 +249,7 @@ pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<Stri
     ranked.truncate(6);
     let ordered = u_shape_order(ranked);
 
-    let budget_bytes = budget_tokens.max(120) * 4;
+    let budget_bytes = budget_tokens.clamp(120, 1_000_000).saturating_mul(4);
     let label: String = task.chars().take(48).collect();
     let mut out = format!("CTX:{label} [U-shape,{budget_tokens}t]\n");
     let mut dep_seen = HashSet::new();

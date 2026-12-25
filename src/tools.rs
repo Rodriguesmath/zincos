@@ -526,7 +526,7 @@ fn extract_range(
     let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
     let lang = detect_lang_pub(p);
     let s = start.max(1);
-    let e = end.max(s).min(s + MAX_EXTRACT_LINES - 1);
+    let e = end.max(s).min(s.saturating_add(MAX_EXTRACT_LINES - 1));
     let block: Vec<(usize, &str)> = raw
         .lines()
         .enumerate()
@@ -1514,9 +1514,102 @@ pub fn cmd_loc_ram(
     if coarse {
         for p in top_paths { out.push_str(p); out.push('\n'); }
     } else {
-        for p in top_paths { out.push_str(p); out.push('\n'); }
+        append_fine_loc(
+            &mut out,
+            goal,
+            &top_paths,
+            top_score,
+            conf,
+            0.96,
+            &fg.paths,
+            &fg.kinds,
+            &fg.path_ids,
+            &fg.lines,
+            &fg.names,
+        );
     }
     Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
+    out: &mut String,
+    goal: &str,
+    top_paths: &[&str],
+    top_score: f32,
+    conf: bool,
+    cascade_thresh: f32,
+    paths: &[P],
+    kinds: &[u8],
+    path_ids: &[u32],
+    lines: &[u32],
+    names: &[N],
+) {
+    // H087+H088: rank symbols within each top-K file against query tokens
+    // instead of blindly showing the first 5 lines in file order.
+    let q_toks: HashSet<String> = split_ident_tokens(goal).into_iter().filter(|t| t.len() >= 2).collect();
+    let sym_score = |name: &str, kind: char| -> u32 {
+        if q_toks.is_empty() {
+            return 0;
+        }
+        let mut sc = 0u32;
+        let low = name.to_ascii_lowercase();
+        if q_toks.contains(&low) {
+            sc += 8;
+        }
+        for tok in split_ident_tokens(name) {
+            if q_toks.contains(&tok) {
+                sc += 4;
+            } else if tok.len() >= 3 && q_toks.iter().any(|qt| qt.len() >= 3 && (tok.contains(qt.as_str()) || qt.contains(tok.as_str()))) {
+                sc += 1;
+            }
+        }
+        if sc > 0 && kind == 'C' {
+            sc += 1;
+        }
+        sc
+    };
+    let mut top1_term_hits = 0usize;
+    let n_nodes = kinds.len();
+    for (rank_idx, p) in top_paths.iter().enumerate() {
+        let mut syms: Vec<(u32, u32, char, &str)> = Vec::new();
+        for i in 0..n_nodes {
+            if kinds[i] != b'F' && kinds[i] != b'm' && paths[path_ids[i] as usize].as_ref() == *p {
+                if let Ok(ns) = std::str::from_utf8(names[i].as_ref()) {
+                    let k = kinds[i] as char;
+                    let sc = sym_score(ns, k);
+                    if rank_idx == 0 && sc > 0 {
+                        top1_term_hits += 1;
+                    }
+                    syms.push((sc, lines[i], k, ns));
+                }
+            }
+        }
+        if rank_idx == 0 {
+            let plow = p.to_ascii_lowercase();
+            if q_toks.iter().any(|qt| qt.len() >= 3 && plow.contains(qt.as_str())) {
+                top1_term_hits += 1;
+            }
+        }
+        // Pick top-5 by relevance score (ties broken by line order), then print in line order.
+        syms.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        syms.truncate(5);
+        syms.sort_unstable_by_key(|x| x.1);
+        if syms.is_empty() {
+            out.push_str(&format!("{p}\n"));
+        } else {
+            let list: Vec<String> = syms.iter().map(|(_, ln, k, n)| format!("{k}:{n}@{ln}")).collect();
+            out.push_str(&format!("{p} -> {}\n", list.join(", ")));
+        }
+    }
+    // H108: emit low-conf warning when top-1 has 0 query-token overlap OR score < CASCADE_THRESH.
+    if !conf {
+        if !q_toks.is_empty() && top1_term_hits == 0 {
+            out.push_str("-- low conf (0 term match); try zincos g\n");
+        } else if top_score < cascade_thresh {
+            out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
+        }
+    }
 }
 
 /// Zero-IO entry point used by `RamIndex` (`zincos serve`) with all buffers resident in RAM.
@@ -2151,70 +2244,19 @@ fn cmd_loc_inner(
                 out.push('\n');
             }
         } else {
-            // H087+H088: rank symbols within each top-K file against query tokens
-            // instead of blindly showing the first 5 lines in file order.
-            let q_toks: HashSet<String> = split_ident_tokens(goal).into_iter().filter(|t| t.len() >= 2).collect();
-            let sym_score = |name: &str, kind: char| -> u32 {
-                if q_toks.is_empty() {
-                    return 0;
-                }
-                let mut sc = 0u32;
-                let low = name.to_ascii_lowercase();
-                if q_toks.contains(&low) {
-                    sc += 8;
-                }
-                for tok in split_ident_tokens(name) {
-                    if q_toks.contains(&tok) {
-                        sc += 4;
-                    } else if tok.len() >= 3 && q_toks.iter().any(|qt| qt.len() >= 3 && (tok.contains(qt.as_str()) || qt.contains(tok.as_str()))) {
-                        sc += 1;
-                    }
-                }
-                if sc > 0 && kind == 'C' {
-                    sc += 1;
-                }
-                sc
-            };
-            let mut top1_term_hits = 0usize;
-            for (rank_idx, p) in top_paths.iter().enumerate() {
-                let mut syms: Vec<(u32, u32, char, &str)> = Vec::new();
-                for i in 0..fg.n_nodes() {
-                    if fg.kinds[i] != b'F' && fg.kinds[i] != b'm' && fg.paths[fg.path_ids[i] as usize] == *p {
-                        if let Ok(ns) = std::str::from_utf8(fg.names[i]) {
-                            let k = fg.kinds[i] as char;
-                            let sc = sym_score(ns, k);
-                            if rank_idx == 0 && sc > 0 {
-                                top1_term_hits += 1;
-                            }
-                            syms.push((sc, fg.lines[i], k, ns));
-                        }
-                    }
-                }
-                if rank_idx == 0 {
-                    let plow = p.to_ascii_lowercase();
-                    if q_toks.iter().any(|qt| qt.len() >= 3 && plow.contains(qt.as_str())) {
-                        top1_term_hits += 1;
-                    }
-                }
-                // Pick top-5 by relevance score (ties broken by line order), then print in line order.
-                syms.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-                syms.truncate(5);
-                syms.sort_unstable_by_key(|x| x.1);
-                if syms.is_empty() {
-                    out.push_str(&format!("{p}\n"));
-                } else {
-                    let list: Vec<String> = syms.iter().map(|(_, ln, k, n)| format!("{k}:{n}@{ln}")).collect();
-                    out.push_str(&format!("{p} -> {}\n", list.join(", ")));
-                }
-            }
-            // H108: emit low-conf warning when top-1 has 0 query-token overlap OR score < CASCADE_THRESH.
-            if !opts.conf {
-                if !q_toks.is_empty() && top1_term_hits == 0 {
-                    out.push_str("-- low conf (0 term match); try zincos g\n");
-                } else if top_score < cascade_thresh {
-                    out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
-                }
-            }
+            append_fine_loc(
+                &mut out,
+                goal,
+                &top_paths,
+                top_score,
+                opts.conf,
+                cascade_thresh,
+                &fg.paths,
+                &fg.kinds,
+                &fg.path_ids,
+                &fg.lines,
+                &fg.names,
+            );
         }
         return Ok(out);
     }
@@ -2474,7 +2516,9 @@ fn rebuild_idx_if_git(idx_path: &Path, repo_root: &Path) -> bool {
     }
     let hist = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
     crate::intel::build_hist_index(repo_root, &hist);
-    let _ = crate::serve::write_bundle(idx_path);
+    if crate::serve::write_bundle(idx_path).is_err() {
+        let _ = fs::remove_file(crate::serve::bundle_path_for(idx_path));
+    }
     true
 }
 
@@ -2488,7 +2532,7 @@ pub fn cmd_brief(
     limit: usize,
     budget_tokens: usize,
 ) -> Result<String, String> {
-    let max_bytes = budget_tokens.max(200) * 4;
+    let max_bytes = budget_tokens.clamp(200, 1_000_000).saturating_mul(4);
     let mut loc_out = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default())?;
     if (loc_out.trim() == "0hit" || loc_out.contains("-- low conf"))
         && rebuild_idx_if_git(idx_path, repo_root)
@@ -2671,6 +2715,36 @@ mod tests {
         ).unwrap();
         let out = cmd_brief("brand_new_cache_sym", &idx, &tmp, 3, 600).unwrap();
         assert!(out.contains("src/fresh.rs") && out.contains("brand_new_cache_sym"), "got: {out}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cmd_loc_ram_coarse_vs_fine_format() {
+        let tmp = std::env::temp_dir().join(format!("zincos_loc_ram_fmt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/auth.rs"),
+            "pub fn check_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
+        ).unwrap();
+        let idx = tmp.join("idx");
+        let inv_path = std::path::PathBuf::from(format!("{}.inv", idx.display()));
+        crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path)).save(&idx).unwrap();
+
+        let raw_idx = fs::read(&idx).unwrap();
+        let raw_inv = fs::read(&inv_path).unwrap();
+        let raw_ninv = fs::read(format!("{}.ninv", idx.display())).ok();
+        let fg = crate::graph::OwnedFastLoc::from_bytes(&raw_idx).unwrap();
+        let inv = crate::intel::FlatInv3::from_zinv3_bytes(&raw_inv).unwrap();
+        let mut sc = RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
+
+        let coarse_out = cmd_loc_ram("check_token", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, true, false).unwrap();
+        assert!(coarse_out.contains("src/auth.rs"), "got: {coarse_out}");
+        assert!(!coarse_out.contains("->"), "coarse should omit symbols: {coarse_out}");
+
+        let fine_out = cmd_loc_ram("check_token", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, false, false).unwrap();
+        assert!(fine_out.contains("src/auth.rs -> ") && fine_out.contains("check_token@1"), "got: {fine_out}");
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

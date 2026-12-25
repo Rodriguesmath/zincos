@@ -4,9 +4,10 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::graph::FxHashMap;
+use crate::session::{DeltaStatus, IndexState, SessionState, file_mtime_ns};
 use crate::tools::{self, LocOpts};
 
 const BND_MAGIC: &[u8; 6] = b"ZBND1\0";
@@ -52,9 +53,30 @@ pub fn write_bundle(idx_path: &Path) -> io::Result<PathBuf> {
 
     let out_path = bundle_path_for(idx_path);
     // Atomic write-to-temp + rename on same filesystem so live `mmap` readers keep the old inode (no SIGBUS/UB).
-    let tmp_path = PathBuf::from(format!("{}.tmp.{}", out_path.display(), std::process::id()));
-    fs::write(&tmp_path, out)?;
-    fs::rename(&tmp_path, &out_path)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = PathBuf::from(format!(
+        "{}.tmp.{}.{}",
+        out_path.display(),
+        std::process::id(),
+        nanos
+    ));
+    let mut tmp_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    if let Err(e) = tmp_file.write_all(&out).and_then(|()| tmp_file.flush()) {
+        drop(tmp_file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    drop(tmp_file);
+    if let Err(e) = fs::rename(&tmp_path, &out_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     Ok(out_path)
 }
 
@@ -185,12 +207,17 @@ pub struct RamIndex {
     hist_fallback: String,
     cache: FxHashMap<String, String>,
     pub reloads: u64,
+    pub generation: u64,
     pub cache_hits: u64,
     pub queries: u64,
 }
 
 impl RamIndex {
     pub fn load(idx_path: &Path) -> Result<Self, String> {
+        Self::load_with_generation(idx_path, 1)
+    }
+
+    pub fn load_with_generation(idx_path: &Path, gen: u64) -> Result<Self, String> {
         let mut s = Self {
             idx_path: idx_path.to_path_buf(),
             bnd_path: bundle_path_for(idx_path),
@@ -205,10 +232,12 @@ impl RamIndex {
             hist_fallback: String::new(),
             cache: FxHashMap::default(),
             reloads: 0,
+            generation: 0,
             cache_hits: 0,
             queries: 0,
         };
         s.reload()?;
+        s.generation = gen;
         Ok(s)
     }
 
@@ -230,7 +259,6 @@ impl RamIndex {
     }
 
     fn reload(&mut self) -> Result<(), String> {
-        self.cache.clear();
         if self.bnd_path.is_file() {
             let mb = MappedBuf::open_ro(&self.bnd_path).map_err(|e| format!("mmap:{e}"))?;
             if let Some(spans) = parse_bundle_spans(mb.as_slice()) {
@@ -249,30 +277,36 @@ impl RamIndex {
                 self.inv_fallback.clear();
                 self.ninv_fallback.clear();
                 self.hist_fallback.clear();
+                self.cache.clear();
                 self.reloads += 1;
+                self.generation += 1;
                 return Ok(());
             }
         }
-        self.bundle = None;
-        self.idx_fallback = fs::read(&self.idx_path).map_err(|e| format!("load:{e}"))?;
-        self.inv_fallback = fs::read(format!("{}.inv", self.idx_path.display())).unwrap_or_default();
-        let fg = crate::graph::OwnedFastLoc::from_bytes(&self.idx_fallback);
-        let inv = crate::intel::FlatInv3::from_zinv3_bytes(&self.inv_fallback);
+        let idx_fallback = fs::read(&self.idx_path).map_err(|e| format!("load:{e}"))?;
+        let inv_fallback = fs::read(format!("{}.inv", self.idx_path.display())).unwrap_or_default();
+        let fg = crate::graph::OwnedFastLoc::from_bytes(&idx_fallback);
+        let inv = crate::intel::FlatInv3::from_zinv3_bytes(&inv_fallback);
         self.ram_scratch = match (&fg, &inv) {
             (Some(g), Some(i)) => Some(tools::RamScratch::new(g.n_nodes(), g.paths.len(), i.n_files)),
             _ => None,
         };
+        self.bundle = None;
+        self.idx_fallback = idx_fallback;
+        self.inv_fallback = inv_fallback;
         self.ram_fg = fg;
         self.ram_inv = inv;
         self.ninv_fallback = fs::read(format!("{}.ninv", self.idx_path.display())).unwrap_or_default();
         self.hist_fallback = fs::read_to_string(format!("{}.hist", self.idx_path.display())).unwrap_or_default();
         self.mtime = fs::metadata(&self.idx_path).and_then(|m| m.modified()).ok();
+        self.cache.clear();
         self.reloads += 1;
+        self.generation += 1;
         Ok(())
     }
 
     pub fn loc(&mut self, goal: &str, limit: usize, coarse: bool, conf: bool) -> Result<String, String> {
-        let _ = self.check_reload();
+        self.check_reload()?;
         self.queries += 1;
         let cache_key = format!("{limit}:{coarse}:{conf}:{goal}");
         if let Some(hit) = self.cache.get(&cache_key) {
@@ -335,8 +369,8 @@ impl RamIndex {
             None => self.idx_fallback.len() + self.inv_fallback.len() + self.ninv_fallback.len() + self.hist_fallback.len(),
         };
         format!(
-            "{{\"ok\":true,\"mode\":\"{mode}\",\"bytes\":{bytes},\"queries\":{},\"cache_hits\":{},\"reloads\":{}}}",
-            self.queries, self.cache_hits, self.reloads
+            "{{\"ok\":true,\"mode\":\"{mode}\",\"bytes\":{bytes},\"queries\":{},\"cache_hits\":{},\"reloads\":{},\"generation\":{}}}",
+            self.queries, self.cache_hits, self.reloads, self.generation
         )
     }
 }
@@ -432,7 +466,7 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
         )
     };
     let n_threads = threads.clamp(1, 16);
-    let chunk_size = if queries.is_empty() { 1 } else { (queries.len() + n_threads - 1) / n_threads };
+    let chunk_size = if queries.is_empty() { 1 } else { queries.len().div_ceil(n_threads) };
     let results: Vec<Vec<String>> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for chunk in queries.chunks(chunk_size) {
@@ -551,15 +585,24 @@ fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> (PathBuf, P
 
 fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
     // Expect `<root>/.git/zincos/idx` or `<root>/.zincos/idx`
+    let non_empty_parent = |p: &Path| {
+        p.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            }
+        })
+    };
     let p1 = idx_path.parent()?;
     if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
         let p2 = p1.parent()?;
         if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
-            return p2.parent().map(Path::to_path_buf);
+            return non_empty_parent(p2);
         }
     }
     if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
-        return p1.parent().map(Path::to_path_buf);
+        return non_empty_parent(p1);
     }
     None
 }
@@ -588,18 +631,21 @@ fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
     g.save(idx_path).map_err(|e| format!("save idx:{e}"))?;
     let hist = PathBuf::from(format!("{}.hist", idx_path.display()));
     crate::intel::build_hist_index(&root, &hist);
-    let _ = write_bundle(idx_path);
+    if let Err(e) = write_bundle(idx_path) {
+        let _ = fs::remove_file(bundle_path_for(idx_path));
+        return Err(format!("write bundle: {e}"));
+    }
     Ok(())
 }
 
 fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
-        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500}},"required":["query"]}},"#,
-        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false}},"required":["query"]}},"#,
-        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000}},"required":["task"]}},"#,
+        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"delta":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
-        r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}}}},"#,
+        r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"delta":{"type":"boolean","default":false}}}},"#,
         r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
         r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
         r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."}},"required":["pattern"]}},"#,
@@ -644,7 +690,409 @@ fn opt_bool(args: &crate::json::Value, key: &str, default: bool) -> Result<bool,
     }
 }
 
-fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> Option<String> {
+#[derive(Default)]
+struct DeltaStats {
+    new: usize,
+    cached: usize,
+    stale: usize,
+    saved: usize,
+}
+
+impl DeltaStats {
+    fn record(&mut self, status: DeltaStatus, bytes: usize) -> bool {
+        match status {
+            DeltaStatus::New => {
+                self.new += 1;
+                true
+            }
+            DeltaStatus::StaleIndexGen | DeltaStatus::StaleFileMtime => {
+                self.stale += 1;
+                true
+            }
+            DeltaStatus::Cached => {
+                self.cached += 1;
+                self.saved = self.saved.saturating_add(bytes);
+                false
+            }
+        }
+    }
+
+    fn footer(&self, gen: u64) -> String {
+        format!(
+            "[delta: {} new, {} cached, {} stale | gen={gen} | saved={}B]",
+            self.new, self.cached, self.stale, self.saved
+        )
+    }
+}
+
+fn repo_key_str(repo_root: &Path) -> String {
+    if repo_root.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        repo_root.to_string_lossy().into_owned()
+    }
+}
+
+fn resolve_repo_path(repo_root: &Path, path: &str) -> PathBuf {
+    let p = Path::new(path);
+    if p.is_absolute() || (p.is_file() && repo_root.as_os_str().is_empty()) {
+        p.to_path_buf()
+    } else {
+        let joined = repo_root.join(p);
+        if joined.exists() || !p.exists() {
+            joined
+        } else {
+            p.to_path_buf()
+        }
+    }
+}
+
+fn sync_session_from_ram(session: &mut SessionState, ram: &RamIndex) {
+    let repo_root = infer_repo_root(&ram.idx_path).unwrap_or_else(|| PathBuf::from("."));
+    let repo_key = repo_key_str(&repo_root);
+    let next_gen = session.repo_generation(&repo_key).max(ram.generation);
+    session.set_repo_generation(&repo_key, next_gen);
+    session.generation = next_gen;
+    session.set_index_ready(&ram.idx_path);
+}
+
+fn snapshot_idx_bytes(idx_path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    let idx_b = fs::read(idx_path).ok()?;
+    let inv_b = fs::read(format!("{}.inv", idx_path.display())).unwrap_or_default();
+    Some((idx_b, inv_b))
+}
+
+fn sync_session_after_cmd(
+    ram: &mut Option<RamIndex>,
+    session: &mut SessionState,
+    idx_path: &Path,
+    mtime_before: Option<u128>,
+    bytes_before: Option<(Vec<u8>, Vec<u8>)>,
+) -> Result<(), String> {
+    if let Some(ref mut r) = ram {
+        if r.idx_path == idx_path {
+            if let (Some(prev), Some(curr)) = (&bytes_before, snapshot_idx_bytes(idx_path)) {
+                if *prev == curr {
+                    r.mtime = r.current_mtime();
+                    sync_session_from_ram(session, r);
+                    return Ok(());
+                }
+            }
+            if let Err(e) = r.check_reload() {
+                *ram = None;
+                session.set_index_failed(format!("reload: {e}"));
+                return Err(format!("Index reload failed: {e}"));
+            }
+            sync_session_from_ram(session, r);
+            return Ok(());
+        }
+    }
+    if !idx_path.exists() {
+        return Ok(());
+    }
+    let mtime_after = file_mtime_ns(idx_path);
+    let same_ready = matches!(
+        &session.index_state,
+        IndexState::Ready { idx_path: prev, .. } if prev == idx_path
+    );
+    let content_changed = match (&bytes_before, snapshot_idx_bytes(idx_path)) {
+        (Some(prev), Some(curr)) => *prev != curr,
+        _ => mtime_after != mtime_before,
+    };
+    let repo_root = infer_repo_root(idx_path).unwrap_or_else(|| PathBuf::from("."));
+    let repo_key = repo_key_str(&repo_root);
+    let cur_gen = session.repo_generation(&repo_key);
+    if !same_ready || content_changed || cur_gen == 0 {
+        let next_gen = cur_gen + 1;
+        session.set_repo_generation(&repo_key, next_gen);
+        session.generation = next_gen;
+    } else {
+        session.generation = cur_gen;
+    }
+    session.set_index_ready(idx_path);
+    Ok(())
+}
+
+fn check_delta_entry(
+    session: &mut SessionState,
+    stats: &mut DeltaStats,
+    repo_root: &Path,
+    path: &str,
+    symbol: Option<&str>,
+    line_range: Option<(usize, usize)>,
+    bytes: usize,
+) -> bool {
+    let abs = resolve_repo_path(repo_root, path);
+    let mtime = file_mtime_ns(&abs);
+    let repo_key = repo_key_str(repo_root);
+    let gen = session.repo_generation(&repo_key);
+    let status = session
+        .ledger
+        .check_and_record(&repo_key, path, symbol, line_range, mtime, gen, bytes);
+    stats.record(status, bytes)
+}
+
+fn filter_loc_lines<'a>(
+    session: &mut SessionState,
+    stats: &mut DeltaStats,
+    repo_root: &Path,
+    symbol_tag: Option<&str>,
+    lines: impl Iterator<Item = &'a str>,
+    kept: &mut Vec<&'a str>,
+) {
+    let mut low_conf_lines: Vec<&'a str> = Vec::new();
+    let mut file_kept = 0usize;
+    let cached_before = stats.cached;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "0hit" || trimmed.starts_with("zconf=") {
+            kept.push(line);
+            continue;
+        }
+        if trimmed.starts_with("-- ") {
+            low_conf_lines.push(line);
+            continue;
+        }
+        let path = trimmed
+            .split_once(" -> ")
+            .map(|(p, _)| p.trim())
+            .unwrap_or(trimmed);
+        let bytes = line.len() + 1;
+        if check_delta_entry(session, stats, repo_root, path, symbol_tag, None, bytes) {
+            kept.push(line);
+            file_kept += 1;
+        }
+    }
+    if file_kept > 0 || stats.cached == cached_before {
+        kept.extend(low_conf_lines);
+    }
+}
+
+fn apply_delta_loc(
+    session: &mut SessionState,
+    repo_root: &Path,
+    _repo_key: &str,
+    out: &str,
+) -> String {
+    let mut stats = DeltaStats::default();
+    let mut kept = Vec::new();
+    filter_loc_lines(session, &mut stats, repo_root, None, out.lines(), &mut kept);
+    let mut res = if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", kept.join("\n"))
+    };
+    res.push_str(&stats.footer(session.generation));
+    res.push('\n');
+    res
+}
+
+fn apply_delta_ctx(
+    session: &mut SessionState,
+    repo_root: &Path,
+    _repo_key: &str,
+    out: &str,
+) -> String {
+    let mut stats = DeltaStats::default();
+    let mut res = String::new();
+    let lines: Vec<&str> = out.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(path) = line.strip_prefix("@ ") {
+            let path = path.trim();
+            let start = i;
+            i += 1;
+            while i < lines.len() && lines[i].starts_with("  ") {
+                i += 1;
+            }
+            let block = lines[start..i].join("\n");
+            let bytes = block.len() + 1;
+            if check_delta_entry(
+                session,
+                &mut stats,
+                repo_root,
+                path,
+                Some("__ctx__"),
+                None,
+                bytes,
+            ) {
+                res.push_str(&block);
+                res.push('\n');
+            }
+        } else {
+            res.push_str(line);
+            res.push('\n');
+            i += 1;
+        }
+    }
+    res.push_str(&stats.footer(session.generation));
+    res.push('\n');
+    res
+}
+
+fn apply_delta_brief(
+    session: &mut SessionState,
+    repo_root: &Path,
+    _repo_key: &str,
+    out: &str,
+) -> String {
+    let mut stats = DeltaStats::default();
+    let mut res = String::new();
+    let lines: Vec<&str> = out.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if line == "LOC:" {
+            i += 1;
+            let start = i;
+            while i < lines.len()
+                && !lines[i].starts_with("SLICE (")
+                && !lines[i].starts_with("SIG (")
+            {
+                i += 1;
+            }
+            let mut kept = Vec::new();
+            filter_loc_lines(
+                session,
+                &mut stats,
+                repo_root,
+                Some("__brief_loc__"),
+                lines[start..i].iter().copied(),
+                &mut kept,
+            );
+            if !kept.is_empty() {
+                res.push_str("LOC:\n");
+                res.push_str(&kept.join("\n"));
+                res.push('\n');
+            }
+        } else if let Some(inner) = line.strip_prefix("SLICE (").and_then(|s| s.strip_suffix("):")) {
+            let (file_s, range) = match inner.rsplit_once(':') {
+                Some((f, ln_s)) => (f.trim(), ln_s.trim().parse::<usize>().ok().map(|ln| (ln, ln))),
+                None => (inner.trim(), None),
+            };
+            let start = i;
+            i += 1;
+            while i < lines.len() && !lines[i].starts_with("SIG (") {
+                i += 1;
+            }
+            let mut end = i;
+            while end > start + 1 && lines[end - 1].is_empty() {
+                end -= 1;
+            }
+            let section = lines[start..end].join("\n");
+            let bytes = section.len() + 1;
+            if check_delta_entry(
+                session,
+                &mut stats,
+                repo_root,
+                file_s,
+                Some("__brief_slice__"),
+                range,
+                bytes,
+            ) {
+                if !res.is_empty() {
+                    res.push('\n');
+                }
+                res.push_str(&section);
+                res.push('\n');
+            }
+        } else if let Some(file_s) = line.strip_prefix("SIG (").and_then(|s| s.strip_suffix("):")) {
+            let start = i;
+            i = lines.len();
+            let mut end = i;
+            while end > start + 1 && lines[end - 1].is_empty() {
+                end -= 1;
+            }
+            let section = lines[start..end].join("\n");
+            let bytes = section.len() + 1;
+            if check_delta_entry(
+                session,
+                &mut stats,
+                repo_root,
+                file_s.trim(),
+                Some("__brief_sig__"),
+                None,
+                bytes,
+            ) {
+                if !res.is_empty() {
+                    res.push('\n');
+                }
+                res.push_str(&section);
+                res.push('\n');
+            }
+        } else {
+            res.push_str(line);
+            res.push('\n');
+            i += 1;
+        }
+    }
+    res.push_str(&stats.footer(session.generation));
+    res.push('\n');
+    res
+}
+
+struct ParsedExtractSelector<'a> {
+    file: &'a str,
+    sym: Option<&'a str>,
+    range: Option<(usize, usize)>,
+    est_bytes: usize,
+}
+
+fn parse_extract_selector<'a>(
+    spec: &'a str,
+    repo_root: &Path,
+) -> (String, Option<ParsedExtractSelector<'a>>) {
+    let Some((file_s, sel)) = spec.rsplit_once(':') else {
+        return (spec.to_string(), None);
+    };
+    let p = Path::new(file_s);
+    let abs = if p.is_file() {
+        p.to_path_buf()
+    } else if repo_root.join(file_s).is_file() {
+        repo_root.join(file_s)
+    } else {
+        return (spec.to_string(), None);
+    };
+    let resolved_spec = if !p.is_file() {
+        format!("{}:{sel}", abs.display())
+    } else {
+        spec.to_string()
+    };
+    let file_est = fs::metadata(&abs)
+        .map(|m| (m.len() as usize).clamp(64, 2048))
+        .unwrap_or(128);
+    let (sym, range, est) = if let Some((a_s, b_s)) = sel.split_once('-') {
+        if let (Ok(a), Ok(b)) = (a_s.parse::<usize>(), b_s.parse::<usize>()) {
+            (None, Some((a, b)), (b.saturating_sub(a).saturating_add(1)).saturating_mul(48).max(64))
+        } else {
+            (Some(sel), None, file_est)
+        }
+    } else if let Ok(ln) = sel.parse::<usize>() {
+        (None, Some((ln, ln)), 96)
+    } else {
+        (Some(sel), None, file_est)
+    };
+    (
+        resolved_spec,
+        Some(ParsedExtractSelector {
+            file: file_s,
+            sym,
+            range,
+            est_bytes: est,
+        }),
+    )
+}
+
+fn mcp_handle_line(
+    ram: &mut Option<RamIndex>,
+    session: &mut SessionState,
+    idx_path: &Path,
+    line: &str,
+) -> Option<String> {
     let t = line.trim();
     if t.is_empty() {
         return None;
@@ -656,12 +1104,9 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
     if val.as_obj().is_none() {
         return Some(mcp_error("null", -32600, "Invalid Request: expected JSON object"));
     }
-    let id = match val.get("id") {
-        None => return None, // JSON-RPC notification -> no response
-        Some(v) => match v.to_json_id() {
-            Some(s) => s,
-            None => return Some(mcp_error("null", -32600, "Invalid Request: bad id type")),
-        },
+    let v = val.get("id")?; // JSON-RPC notification -> no response
+    let Some(id) = v.to_json_id() else {
+        return Some(mcp_error("null", -32600, "Invalid Request: bad id type"));
     };
     let Some(method) = val.get("method").and_then(crate::json::Value::as_str) else {
         return Some(mcp_error(&id, -32600, "Invalid Request: missing method string"));
@@ -688,6 +1133,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                 Some(_) => return Some(mcp_error(&id, -32602, "Invalid params: arguments must be an object")),
             };
             let (target_idx, repo_root) = resolve_mcp_idx(idx_path, args);
+            let repo_key = repo_key_str(&repo_root);
             let res: Result<String, String> = match tool {
                 "zincos_brief" => {
                     let q = match req_str(args, "query") {
@@ -702,10 +1148,42 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let delta = match opt_bool(args, "delta", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let mtime_before = file_mtime_ns(&target_idx);
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
-                    tools::cmd_brief(q, &target_idx, &repo_root, n, budget)
+                    if let Some(ref mut r) = ram {
+                        if r.idx_path == target_idx {
+                            if let Err(e) = r.check_reload() {
+                                *ram = None;
+                                session.set_index_failed(format!("reload: {e}"));
+                                return Some(mcp_tool_result(
+                                    &id,
+                                    &format!("Index reload failed: {e}"),
+                                    true,
+                                ));
+                            }
+                        }
+                    }
+                    let bytes_before = snapshot_idx_bytes(&target_idx);
+                    let out = tools::cmd_brief(q, &target_idx, &repo_root, n, budget);
+                    if let Err(e) = sync_session_after_cmd(ram, session, &target_idx, mtime_before, bytes_before) {
+                        if out.is_ok() {
+                            return Some(mcp_tool_result(&id, &e, true));
+                        }
+                    }
+                    session.ledger.record_query();
+                    out.map(|s| {
+                        if delta {
+                            apply_delta_brief(session, &repo_root, &repo_key, &s)
+                        } else {
+                            s
+                        }
+                    })
                 }
                 "zincos_loc" => {
                     let q = match req_str(args, "query") {
@@ -720,14 +1198,23 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let delta = match opt_bool(args, "delta", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
                     let need_load = ram.as_ref().map(|r| r.idx_path != target_idx).unwrap_or(true);
                     if need_load {
-                        match RamIndex::load(&target_idx) {
-                            Ok(r) => *ram = Some(r),
+                        let initial_gen = session.repo_generation(&repo_key).max(1);
+                        match RamIndex::load_with_generation(&target_idx, initial_gen) {
+                            Ok(r) => {
+                                sync_session_from_ram(session, &r);
+                                *ram = Some(r);
+                            }
                             Err(e) => {
+                                session.set_index_failed(format!("load: {e}"));
                                 return Some(mcp_tool_result(
                                     &id,
                                     &format!("Index not ready at {} ({e}). Run `zincos b .` first.", target_idx.display()),
@@ -738,13 +1225,23 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                     }
                     let r = ram.as_mut().unwrap();
                     let first = r.loc(q, n, coarse, false);
-                    match first {
+                    let loc_res = match first {
                         Ok(ref out) if out.trim() == "0hit" || out.contains("-- low conf") => {
+                            let old_idx = fs::read(&target_idx).unwrap_or_default();
+                            let old_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
+                            let next_gen = r.generation.max(session.repo_generation(&repo_key)) + 1;
                             if rebuild_mcp_idx(&target_idx).is_ok() {
-                                if let Ok(fresh) = RamIndex::load(&target_idx) {
-                                    *ram = Some(fresh);
-                                    ram.as_mut().unwrap().loc(q, n, coarse, false)
+                                let new_idx = fs::read(&target_idx).unwrap_or_default();
+                                let new_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
+                                if new_idx != old_idx || new_inv != old_inv {
+                                    if let Ok(fresh) = RamIndex::load_with_generation(&target_idx, next_gen) {
+                                        *ram = Some(fresh);
+                                        ram.as_mut().unwrap().loc(q, n, coarse, false)
+                                    } else {
+                                        first
+                                    }
                                 } else {
+                                    r.mtime = r.current_mtime();
                                     first
                                 }
                             } else {
@@ -752,7 +1249,18 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                             }
                         }
                         other => other,
+                    };
+                    if let Some(ref active_ram) = ram {
+                        sync_session_from_ram(session, active_ram);
                     }
+                    session.ledger.record_query();
+                    loc_res.map(|s| {
+                        if delta {
+                            apply_delta_loc(session, &repo_root, &repo_key, &s)
+                        } else {
+                            s
+                        }
+                    })
                 }
                 "zincos_ctx" => {
                     let task = match req_str(args, "task") {
@@ -763,10 +1271,28 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let delta = match opt_bool(args, "delta", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let mtime_before = file_mtime_ns(&target_idx);
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
-                    crate::intel::cmd_ctx(task, &target_idx, budget)
+                    let out = crate::intel::cmd_ctx(task, &target_idx, budget);
+                    if let Err(e) = sync_session_after_cmd(ram, session, &target_idx, mtime_before, None) {
+                        if out.is_ok() {
+                            return Some(mcp_tool_result(&id, &e, true));
+                        }
+                    }
+                    session.ledger.record_query();
+                    out.map(|s| {
+                        if delta {
+                            apply_delta_ctx(session, &repo_root, &repo_key, &s)
+                        } else {
+                            s
+                        }
+                    })
                 }
                 "zincos_sig" => {
                     let p = match req_str(args, "path") {
@@ -777,6 +1303,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    session.ledger.record_query();
                     tools::cmd_sig_opts(Path::new(p), compact)
                 }
                 "zincos_extract" => {
@@ -809,6 +1336,10 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let delta = match opt_bool(args, "delta", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     let slice_var = match args.get("slice") {
                         None | Some(crate::json::Value::Null) => None,
                         Some(crate::json::Value::Str(s)) if !s.is_empty() => Some(s.as_str()),
@@ -819,20 +1350,48 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Some(crate::json::Value::Str(s)) if !s.is_empty() => Some(s.as_str()),
                         Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'hint': expected non-empty string")),
                     };
+                    let mtime_before = file_mtime_ns(&target_idx);
+                    if let Err(e) = sync_session_after_cmd(ram, session, &target_idx, mtime_before, None) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
+                    session.ledger.record_query();
+
                     let mut combined = String::new();
                     let mut ok_count = 0usize;
                     let mut errors: Vec<String> = Vec::new();
+                    let mut stats = DeltaStats::default();
                     for spec in &targets {
-                        let resolved_spec = if let Some((file_s, sel)) = spec.rsplit_once(':') {
-                            let p = Path::new(file_s);
-                            if !p.is_file() && repo_root.join(file_s).is_file() {
-                                format!("{}:{sel}", repo_root.join(file_s).display())
+                        let (resolved_spec, parsed_sel) = parse_extract_selector(spec, &repo_root);
+                        if delta {
+                            if let Some(sel) = parsed_sel {
+                                let sym_key: Option<String> = match (sel.sym, slice_var, hint) {
+                                    (Some(s), None, None) => Some(s.to_string()),
+                                    (Some(s), sv, h) => Some(format!(
+                                        "{s}|{}|{}",
+                                        sv.unwrap_or(""),
+                                        h.unwrap_or("")
+                                    )),
+                                    (None, Some(sv), h) => {
+                                        Some(format!("|s={sv}|h={}", h.unwrap_or("")))
+                                    }
+                                    (None, None, Some(h)) => Some(format!("|h={h}")),
+                                    (None, None, None) => None,
+                                };
+                                if !check_delta_entry(
+                                    session,
+                                    &mut stats,
+                                    &repo_root,
+                                    sel.file,
+                                    sym_key.as_deref(),
+                                    sel.range,
+                                    sel.est_bytes,
+                                ) {
+                                    continue;
+                                }
                             } else {
-                                (*spec).to_string()
+                                stats.new += 1;
                             }
-                        } else {
-                            (*spec).to_string()
-                        };
+                        }
                         match tools::cmd_extract(&resolved_spec, &target_idx, lean, slice_var, hint) {
                             Ok(chunk) => {
                                 if !combined.is_empty() && !chunk.is_empty() {
@@ -846,14 +1405,21 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                             }
                         }
                     }
-                    if ok_count == 0 {
+                    if ok_count == 0 && !(delta && stats.cached > 0 && errors.is_empty()) {
                         Err(errors.join("\n"))
                     } else {
                         if !errors.is_empty() {
-                            if !combined.ends_with('\n') {
+                            if !combined.is_empty() && !combined.ends_with('\n') {
                                 combined.push('\n');
                             }
                             combined.push_str(&errors.join("\n"));
+                            combined.push('\n');
+                        }
+                        if delta {
+                            if !combined.is_empty() && !combined.ends_with('\n') {
+                                combined.push('\n');
+                            }
+                            combined.push_str(&stats.footer(session.generation));
                             combined.push('\n');
                         }
                         Ok(combined)
@@ -864,6 +1430,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(s) => s,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    session.ledger.record_query();
                     crate::intel::cmd_anchor(target)
                 }
                 "zincos_impact" => {
@@ -871,6 +1438,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    session.ledger.record_query();
                     tools::cmd_impact(&target_idx, &[], topo)
                 }
                 "zincos_grep" => {
@@ -891,6 +1459,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    session.ledger.record_query();
                     let opts = tools::GrepOpts { code_only, all_hits, ..tools::GrepOpts::default() };
                     tools::cmd_grep_opts(pat, Path::new(root), &opts).map(|g| g.out)
                 }
@@ -904,6 +1473,7 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
                         Some(crate::json::Value::Str(s)) if !s.is_empty() => s.as_str(),
                         Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'path': expected string")),
                     };
+                    session.ledger.record_query();
                     tools::cmd_find(pat, Path::new(root)).map(|g| g.out)
                 }
                 other => Err(format!("unknown tool: {other}")),
@@ -921,12 +1491,16 @@ fn mcp_handle_line(ram: &mut Option<RamIndex>, idx_path: &Path, line: &str) -> O
 pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
     // Load eagerly when available so first `zincos_loc` is sub-millisecond, but don't fail startup if unindexed.
     let mut ram = RamIndex::load(idx_path).ok();
+    let mut session = SessionState::new(format!("mcp-{}", std::process::id()));
+    if let Some(ref r) = ram {
+        sync_session_from_ram(&mut session, r);
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| format!("stdin:{e}"))?;
-        if let Some(resp) = mcp_handle_line(&mut ram, idx_path, &line) {
+        if let Some(resp) = mcp_handle_line(&mut ram, &mut session, idx_path, &line) {
             let _ = writeln!(out, "{resp}");
             let _ = out.flush();
         }
@@ -972,29 +1546,32 @@ mod tests {
     #[test]
     fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
         let mut ram = None;
+        let mut session = SessionState::new("mcp-test");
         let fake_idx = Path::new("/tmp/zincos_nonexistent_mcp_idx");
         let init = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
         ).unwrap();
         assert!(init.contains("\"protocolVersion\":\"2024-11-05\"") && init.contains("\"id\":1"));
-        assert!(mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
-        let list = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"#).unwrap();
-        assert!(list.contains("zincos_loc") && list.contains("zincos_sig") && list.contains("zincos_extract") && list.contains("\"id\":\"abc\""));
-        let ping = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).unwrap();
+        assert!(mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+        let list = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"#).unwrap();
+        assert!(list.contains("zincos_loc") && list.contains("zincos_sig") && list.contains("zincos_extract") && list.contains("\"delta\"") && list.contains("\"id\":\"abc\""));
+        let ping = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).unwrap();
         assert!(ping.contains("\"result\":{}"));
-        let unkn = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#).unwrap();
+        let unkn = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#).unwrap();
         assert!(unkn.contains("-32601"));
         // Parse error (-32700)
-        let perr = mcp_handle_line(&mut ram, fake_idx, r#"{"jsonrpc":"2.0", broken"#).unwrap();
+        let perr = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0", broken"#).unwrap();
         assert!(perr.contains("-32700"), "got: {perr}");
         // Invalid request (-32600)
-        let ireq = mcp_handle_line(&mut ram, fake_idx, r#"[1, 2, 3]"#).unwrap();
+        let ireq = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"[1, 2, 3]"#).unwrap();
         assert!(ireq.contains("-32600"), "got: {ireq}");
         // Missing required param (-32602)
         let mparam = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_loc","arguments":{}}}"#,
         ).unwrap();
@@ -1002,6 +1579,7 @@ mod tests {
         // Wrong param type (-32602)
         let btype = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"zincos_loc","arguments":{"query":"foo","n":"ten"}}}"#,
         ).unwrap();
@@ -1009,6 +1587,7 @@ mod tests {
         // Colliding key names inside nested arguments + \uXXXX escape
         let nested = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"arguments":{"query":"{\"name\":\"fake\"} \u00e9","n":5},"name":"zincos_loc"}}"#,
         ).unwrap();
@@ -1017,6 +1596,7 @@ mod tests {
         // zincos_extract: missing spec (-32602) and valid file:symbol + file:a-b extraction
         let ex_missing = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"zincos_extract","arguments":{}}}"#,
         ).unwrap();
@@ -1025,6 +1605,7 @@ mod tests {
         fs::write(&ex_tmp, "def alpha():\n    return 1\n\ndef beta(x):\n    y = x + 2\n    return y\n").unwrap();
         let ex_sym = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             &format!(
                 r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"{}:beta","lean":true}}}}}}"#,
@@ -1034,6 +1615,7 @@ mod tests {
         assert!(ex_sym.contains("\"isError\":false") && ex_sym.contains("def beta") && !ex_sym.contains("def alpha"), "got: {ex_sym}");
         let ex_batch = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             &format!(
                 r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"specs":["{0}:alpha","{0}:beta"],"lean":true}}}}}}"#,
@@ -1044,6 +1626,7 @@ mod tests {
         // Partial success in batch specs: valid symbol still returned alongside error line
         let ex_partial = mcp_handle_line(
             &mut ram,
+            &mut session,
             fake_idx,
             &format!(
                 r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"specs":["{0}:missing_sym","{0}:beta"],"lean":true}}}}}}"#,
@@ -1060,11 +1643,13 @@ mod tests {
         fs::create_dir_all(stale_tmp.join("src")).unwrap();
         fs::write(stale_tmp.join("src/old.rs"), "pub fn old_marker() {}\n").unwrap();
         let stale_idx = stale_tmp.join(".git/zincos/idx");
-        let _ = rebuild_mcp_idx(&stale_idx).unwrap();
+        rebuild_mcp_idx(&stale_idx).unwrap();
         let mut live_ram = Some(RamIndex::load(&stale_idx).unwrap());
+        let mut stale_session = SessionState::new("stale-test");
         fs::write(stale_tmp.join("src/new.rs"), "pub fn brand_new_mcp_symbol() -> u32 { 7 }\n").unwrap();
         let loc_fresh = mcp_handle_line(
             &mut live_ram,
+            &mut stale_session,
             &stale_idx,
             &format!(
                 r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"brand_new_mcp_symbol","repo":"{}"}}}}}}"#,
@@ -1096,5 +1681,317 @@ mod tests {
         assert_eq!(live_mb.as_slice().len(), old_len);
         assert!(live_mb.as_slice().starts_with(BND_MAGIC));
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ram_index_generation_increments_on_reload_and_rebuild() {
+        let tmp = std::env::temp_dir().join(format!("zincos_ram_gen_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/a.rs"), "pub fn first_token() -> u32 { 1 }\n").unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = RamIndex::load(&idx).unwrap();
+        assert_eq!(ram.generation, 1);
+        assert_eq!(ram.reloads, 1);
+
+        // Touch bundle with new content after a short delay so mtime changes.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(tmp.join("src/b.rs"), "pub fn second_token() -> u32 { 2 }\n").unwrap();
+        rebuild_mcp_idx(&idx).unwrap();
+        assert!(ram.check_reload().unwrap());
+        assert_eq!(ram.generation, 2);
+        assert_eq!(ram.reloads, 2);
+
+        // MCP auto-rebuild preserves monotonic generation (old_gen + 1 = 3).
+        let mut opt_ram = Some(ram);
+        let mut session = SessionState::new("gen-test");
+        fs::write(tmp.join("src/c.rs"), "pub fn brand_new_gen_sym() -> u32 { 3 }\n").unwrap();
+        let resp = mcp_handle_line(
+            &mut opt_ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"brand_new_gen_sym","repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        ).unwrap();
+        assert!(resp.contains("\"isError\":false") && resp.contains("src/c.rs"), "got: {resp}");
+        assert_eq!(opt_ram.as_ref().unwrap().generation, 3);
+        assert_eq!(session.generation, 3);
+
+        // Missing index on check_reload propagates Err instead of discarding silently.
+        let _ = fs::remove_file(bundle_path_for(&idx));
+        let _ = fs::remove_file(&idx);
+        assert!(opt_ram.as_mut().unwrap().loc("first_token", 5, true, false).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_delta_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        let auth_file = tmp.join("src/auth.rs");
+        fs::write(
+            &auth_file,
+            "pub fn verify_session_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
+        )
+        .unwrap();
+        fs::write(tmp.join("src/db.rs"), "pub fn query_rows(sql: &str) -> usize { sql.len() }\n").unwrap();
+        fs::write(tmp.join("src/router.rs"), "pub fn dispatch_route(path: &str) -> bool { !path.is_empty() }\n").unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("delta-multiturn");
+
+        // Turn 0: delta=false preserves raw output without [delta: ...] and updates queries_count.
+        let loc_raw = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(loc_raw.contains("src/auth.rs") && !loc_raw.contains("[delta:"), "got: {loc_raw}");
+        assert_eq!(session.ledger.summary().queries_count, 1);
+
+        // Turn 1: zincos_loc delta=true -> new > 0, cached = 0
+        let loc_t1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(loc_t1.contains("src/auth.rs") && loc_t1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"), "got: {loc_t1}");
+
+        // Turn 2: zincos_loc delta=true -> new = 0, cached > 0, file line omitted
+        let loc_t2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(!loc_t2.contains("src/auth.rs") && loc_t2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 | saved="), "got: {loc_t2}");
+        assert!(loc_t2.len() < loc_t1.len());
+
+        // Turn 1: zincos_extract delta=true -> new > 0, cached = 0
+        let ex_t1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/auth.rs:verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(ex_t1.contains("verify_session_token") && ex_t1.contains("!tok.is_empty()") && ex_t1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"), "got: {ex_t1}");
+
+        // Turn 2: zincos_extract delta=true -> new = 0, cached > 0, body omitted
+        let ex_t2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/auth.rs:verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(!ex_t2.contains("!tok.is_empty()") && ex_t2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 | saved="), "got: {ex_t2}");
+        assert!(ex_t2.len() < ex_t1.len());
+
+        // Modify file on disk -> invalidates both zincos_loc and zincos_extract (stale > 0) and delivers new content
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            &auth_file,
+            "pub fn verify_session_token(tok: &str) -> bool {\n    tok.len() > 4\n}\n",
+        )
+        .unwrap();
+
+        let loc_t3 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(loc_t3.contains("src/auth.rs") && loc_t3.contains("[delta: 0 new, 0 cached, 1 stale | gen="), "got: {loc_t3}");
+
+        let ex_t3 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/auth.rs:verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(ex_t3.contains("tok.len() > 4") && ex_t3.contains("[delta: 0 new, 0 cached, 1 stale | gen="), "got: {ex_t3}");
+
+        // Brief and ctx delta multi-turn check
+        let br_t1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(br_t1.contains("LOC:") && br_t1.contains("cached, 0 stale | gen="), "got: {br_t1}");
+        let br_t2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(!br_t2.contains("LOC:") && br_t2.contains("[delta: 0 new,") && br_t2.len() < br_t1.len(), "got: {br_t2}");
+
+        let ctx_t1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(ctx_t1.contains("@ src/auth.rs") && ctx_t1.contains("[delta: 3 new, 0 cached, 0 stale"), "got: {ctx_t1}");
+        let ctx_t2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"verify_session_token","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(!ctx_t2.contains("@ src/auth.rs") && ctx_t2.contains("[delta: 0 new, 3 cached, 0 stale"), "got: {ctx_t2}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_delta_loc_rebuild_bumps_generation_and_invalidates_cached() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_delta_gen_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/a.rs"), "pub fn stable_alpha_fn() -> u32 { 1 }\n").unwrap();
+        fs::write(tmp.join("src/db.rs"), "pub fn db_connect_pool() -> u32 { 2 }\n").unwrap();
+        fs::write(tmp.join("src/net.rs"), "pub fn net_listen_tcp() -> u32 { 3 }\n").unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = Some(RamIndex::load(&idx).unwrap());
+        let mut session = SessionState::new("delta-gen");
+        sync_session_from_ram(&mut session, ram.as_ref().unwrap());
+        assert_eq!(session.generation, 1);
+
+        // Turn 1: cache src/a.rs at gen=1
+        let r1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"stable_alpha_fn","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(r1.contains("src/a.rs") && r1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"), "got: {r1}");
+
+        // Turn 2: cached at gen=1
+        let r2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"stable_alpha_fn","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(!r2.contains("src/a.rs") && r2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 |"), "got: {r2}");
+
+        // Add new file to repo and trigger auto-rebuild via 0hit query -> generation bumps to 2
+        fs::write(tmp.join("src/b.rs"), "pub fn brand_new_delta_rebuild_sym() -> u32 { 2 }\n").unwrap();
+        let r3 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"brand_new_delta_rebuild_sym","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(r3.contains("src/b.rs") && r3.contains("gen=2"), "got: {r3}");
+        assert_eq!(session.generation, 2);
+        assert_eq!(ram.as_ref().unwrap().generation, 2);
+
+        // Re-query stable_alpha_fn -> previously Cached src/a.rs (gen=1) is now StaleIndexGen (stale > 0) at gen=2!
+        let r4 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"stable_alpha_fn","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(r4.contains("src/a.rs") && r4.contains("[delta: 0 new, 0 cached, 1 stale | gen=2 | saved=0B]"), "got: {r4}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn infer_repo_root_handles_relative_paths() {
+        assert_eq!(
+            infer_repo_root(Path::new(".git/zincos/idx")).as_deref(),
+            Some(Path::new("."))
+        );
+        assert_eq!(
+            infer_repo_root(Path::new(".zincos/idx")).as_deref(),
+            Some(Path::new("."))
+        );
+        assert_eq!(
+            infer_repo_root(Path::new("/repo/.git/zincos/idx")).as_deref(),
+            Some(Path::new("/repo"))
+        );
+        assert_eq!(
+            infer_repo_root(Path::new("/repo/.zincos/idx")).as_deref(),
+            Some(Path::new("/repo"))
+        );
     }
 }

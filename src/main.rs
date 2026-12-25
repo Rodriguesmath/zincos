@@ -3,6 +3,7 @@ mod graph;
 mod grep;
 mod intel;
 mod json;
+mod planner;
 mod scan;
 mod serve;
 mod session;

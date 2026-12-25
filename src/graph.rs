@@ -806,16 +806,27 @@ impl Graph {
     }
 
     pub fn is_noise_path(p: &str) -> bool {
+        Self::is_noise_path_inner(p, true)
+    }
+
+    pub fn is_non_test_noise(p: &str) -> bool {
+        Self::is_noise_path_inner(p, false)
+    }
+
+    fn is_noise_path_inner(p: &str, include_tests: bool) -> bool {
         // Zero-alloc ASCII case-insensitive check
         let mut parts = p.split('/').peekable();
         while let Some(seg) = parts.next() {
             let is_last = parts.peek().is_none();
             if !is_last {
-                if seg.eq_ignore_ascii_case("tests")
-                    || seg.eq_ignore_ascii_case("testing")
-                    || seg.eq_ignore_ascii_case("test")
-                    || seg.eq_ignore_ascii_case("testutils")
-                    || seg.eq_ignore_ascii_case("mocks")
+                if (include_tests
+                    && (seg.eq_ignore_ascii_case("tests")
+                        || seg.eq_ignore_ascii_case("testing")
+                        || seg.eq_ignore_ascii_case("test")
+                        || seg.eq_ignore_ascii_case("testutils")
+                        || seg.eq_ignore_ascii_case("mocks")
+                        || seg.eq_ignore_ascii_case("testdata")
+                        || seg.eq_ignore_ascii_case("fixtures")))
                     || seg.eq_ignore_ascii_case("extern")
                     || seg.eq_ignore_ascii_case("vendor")
                     || seg.eq_ignore_ascii_case("_vendor")
@@ -829,7 +840,6 @@ impl Graph {
                     || seg.eq_ignore_ascii_case("benchmarks")
                     || seg.eq_ignore_ascii_case("benchmark")
                     || seg.eq_ignore_ascii_case("benches")
-                    || seg.eq_ignore_ascii_case("testdata")
                     || seg.eq_ignore_ascii_case("galleries")
                     || seg.eq_ignore_ascii_case("gallery")
                     || seg.eq_ignore_ascii_case("demos")
@@ -837,7 +847,6 @@ impl Graph {
                     || seg.eq_ignore_ascii_case("notebooks")
                     || seg.eq_ignore_ascii_case("tutorials")
                     || seg.eq_ignore_ascii_case("tutorial")
-                    || seg.eq_ignore_ascii_case("fixtures")
                     || seg.eq_ignore_ascii_case("release")
                 {
                     return true;
@@ -846,13 +855,14 @@ impl Graph {
                 let b = seg.as_bytes();
                 let starts = |pre: &[u8]| b.len() >= pre.len() && b[..pre.len()].eq_ignore_ascii_case(pre);
                 let ends = |suf: &[u8]| b.len() >= suf.len() && b[b.len() - suf.len()..].eq_ignore_ascii_case(suf);
-                if ends(b".md")
-                    || starts(b"test_")
-                    || starts(b"mock_")
-                    || ends(b"_test.go")
-                    || ends(b"_test.rs")
-                    || ends(b"_test.js")
-                    || ends(b"_test.ts")
+                if (include_tests
+                    && (starts(b"test_")
+                        || starts(b"mock_")
+                        || ends(b"_test.go")
+                        || ends(b"_test.rs")
+                        || ends(b"_test.js")
+                        || ends(b"_test.ts")))
+                    || ends(b".md")
                     || ends(b".min.js")
                     || ends(b".bundle.js")
                     || (ends(b".js") && (starts(b"jquery") || starts(b"bootstrap")))
@@ -866,8 +876,7 @@ impl Graph {
                     let low = seg.to_ascii_lowercase();
                     if low.contains("changelog")
                         || low.contains(".stories.")
-                        || low.contains(".test.")
-                        || low.contains(".spec.")
+                        || (include_tests && (low.contains(".test.") || low.contains(".spec.")))
                     {
                         return true;
                     }
@@ -1656,6 +1665,17 @@ mod tests {
         ] {
             assert!(!Graph::is_noise_path(p), "unexpected noise: {p}");
         }
+    }
+
+    #[test]
+    fn non_test_noise_allows_tests_but_blocks_vendor() {
+        assert!(!Graph::is_non_test_noise("app/tests/kodi_browse.rs"));
+        assert!(Graph::is_non_test_noise("vendor/foo.rs"));
+        assert!(!Graph::is_non_test_noise("src/test_auth.py"));
+        assert!(!Graph::is_non_test_noise("pkg/server/handler_test.go"));
+        assert!(!Graph::is_non_test_noise("src/app.spec.ts"));
+        assert!(Graph::is_non_test_noise("docs/guide.md"));
+        assert!(Graph::is_noise_path("app/tests/kodi_browse.rs"));
     }
 
     #[test]

@@ -1139,6 +1139,30 @@ impl RamScratch {
     }
 }
 
+fn has_test_intent(goal: &str) -> bool {
+    let low = goal.to_ascii_lowercase();
+    if low.contains("_test") || low.contains("test_") {
+        return true;
+    }
+    low.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+        matches!(
+            tok,
+            "test"
+                | "tests"
+                | "spec"
+                | "specs"
+                | "fixture"
+                | "fixtures"
+                | "conftest"
+                | "mock"
+                | "mocks"
+                | "assert"
+                | "pytest"
+                | "unittest"
+        )
+    })
+}
+
 /// Zero-copy, zero-varint, touched-set `loc` hot path for RAM-resident `zincos serve`.
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_loc_ram(
@@ -1152,6 +1176,32 @@ pub fn cmd_loc_ram(
     coarse: bool,
     conf: bool,
 ) -> Result<String, String> {
+    let allow_tests = has_test_intent(goal);
+    let is_eff_noise_path = |p: &str| {
+        if allow_tests {
+            Graph::is_non_test_noise(p)
+        } else {
+            Graph::is_noise_path(p)
+        }
+    };
+    let is_eff_noise_pid = |pid: usize| {
+        if allow_tests {
+            fg.paths.get(pid).is_some_and(|p| Graph::is_non_test_noise(p))
+        } else {
+            fg.path_noise[pid]
+        }
+    };
+    let is_eff_noise_node = |i: usize| {
+        if allow_tests {
+            fg.kinds[i] == b'm'
+                || fg
+                    .paths
+                    .get(fg.path_ids[i] as usize)
+                    .is_some_and(|p| Graph::is_non_test_noise(p))
+        } else {
+            fg.is_noise(i)
+        }
+    };
     let body_ranked = inv.query_bm25f(goal, 60, &mut sc.bm_scores, &mut sc.bm_touched);
     let n_nodes = fg.n_nodes();
     let seeds = ninv_data
@@ -1180,7 +1230,7 @@ pub fn cmd_loc_ram(
     sc.p_b3[..np].fill(0.0);
     let ranks = &sc.ppr.pi;
     for i in 0..n_nodes {
-        if fg.is_noise(i) { continue; }
+        if is_eff_noise_node(i) { continue; }
         let pid = fg.path_ids[i] as usize;
         let b = seeds[i];
         if b > 0.0 {
@@ -1203,7 +1253,7 @@ pub fn cmd_loc_ram(
     let mut max_b = 1e-6f32;
     let mut max_p = 1e-6f32;
     for pid in 0..np {
-        if fg.path_noise[pid] { sc.p_bm25[pid] = 0.0; continue; }
+        if is_eff_noise_pid(pid) { sc.p_bm25[pid] = 0.0; continue; }
         let agg = sc.p_b1[pid] + 0.25 * sc.p_b2[pid] + 0.12 * sc.p_b3[pid];
         sc.p_bm25[pid] = agg;
         if agg > max_b { max_b = agg; }
@@ -1211,7 +1261,7 @@ pub fn cmd_loc_ram(
     }
     let mut graph_ranked: Vec<(&str, f32)> = Vec::with_capacity(np);
     for pid in 0..np {
-        if fg.path_noise[pid] { continue; }
+        if is_eff_noise_pid(pid) { continue; }
         let b = sc.p_bm25[pid];
         let p = sc.p_ppr[pid];
         let score = if b > 0.0 { 0.85 * (b / max_b) + 0.15 * (p / max_p) } else { 0.08 * (p / max_p) };
@@ -1233,12 +1283,12 @@ pub fn cmd_loc_ram(
             }
         }
         for (i, (path, _)) in body_ranked.iter().enumerate() {
-            if !Graph::is_noise_path(path) {
+            if !is_eff_noise_path(path) {
                 *fused.entry(path.as_str()).or_insert(0.0) += w_body / (RRF_K + (i as f32) + 1.0);
             }
         }
         // H163 test -> prod
-        {
+        if !allow_tests {
             let mut prod_votes: Vec<String> = Vec::new();
             for (path, _) in body_ranked.iter().take(20) {
                 if !Graph::is_noise_path(path) { continue; }
@@ -1271,7 +1321,7 @@ pub fn cmd_loc_ram(
             let mut inv_top1 = 0.0f32;
             let mut inv_top2 = 0.0f32;
             for (path, s) in &body_ranked {
-                if *s > 0.0 && !Graph::is_noise_path(path) {
+                if *s > 0.0 && !is_eff_noise_path(path) {
                     inv_raw.insert(path.as_str(), *s);
                     if *s > inv_top1 { inv_top2 = inv_top1; inv_top1 = *s; } else if *s > inv_top2 { inv_top2 = *s; }
                 }
@@ -1279,7 +1329,7 @@ pub fn cmd_loc_ram(
             let mut ninv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
             let mut ppr_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
             for pid in 0..np {
-                if fg.path_noise[pid] { continue; }
+                if is_eff_noise_pid(pid) { continue; }
                 let p = fg.paths[pid].as_str();
                 if fused.contains_key(p) {
                     if sc.p_bm25[pid] > 0.0 { ninv_raw.insert(p, sc.p_bm25[pid]); }
@@ -1319,7 +1369,7 @@ pub fn cmd_loc_ram(
         if !tb_frames.is_empty() {
             for p_s in &fg.paths {
                 let p_str = p_s.as_str();
-                if Graph::is_noise_path(p_str) { continue; }
+                if is_eff_noise_path(p_str) { continue; }
                 let low = p_str.to_lowercase();
                 for (fp, w) in &tb_frames {
                     if fp.ends_with(low.as_str()) || low.ends_with(fp.as_str()) {
@@ -1373,7 +1423,7 @@ pub fn cmd_loc_ram(
                 if !pairs.is_empty() {
                     let mut active = vec![false; np];
                     for (pid, p_s) in fg.paths.iter().enumerate() {
-                        if !fg.path_noise[pid] && fused.contains_key(p_s.as_str()) { active[pid] = true; }
+                        if !is_eff_noise_pid(pid) && fused.contains_key(p_s.as_str()) { active[pid] = true; }
                     }
                     let pair_bytes: Vec<&[u8]> = pairs.iter().map(|s| s.as_bytes()).collect();
                     let mut matched = vec![false; np];
@@ -1404,15 +1454,15 @@ pub fn cmd_loc_ram(
             if !probe.is_empty() {
                 let mut probe_paths: Vec<String> = Vec::with_capacity(10);
                 for (p, _) in inv.query_bm25f(&probe, 5, &mut sc.bm_scores, &mut sc.bm_touched) {
-                    if !Graph::is_noise_path(&p) && !probe_paths.contains(&p) { probe_paths.push(p); }
+                    if !is_eff_noise_path(&p) && !probe_paths.contains(&p) { probe_paths.push(p); }
                 }
                 let seeds_p = ninv_data.and_then(|buf| Graph::query_node_inv_bytes(buf, &probe, n_nodes)).unwrap_or_default();
                 if seeds_p.iter().any(|&x| x > 0.0) {
-                    let mut idxs: Vec<usize> = (0..n_nodes).filter(|&i| seeds_p[i] > 0.0 && !fg.is_noise(i)).collect();
+                    let mut idxs: Vec<usize> = (0..n_nodes).filter(|&i| seeds_p[i] > 0.0 && !is_eff_noise_node(i)).collect();
                     idxs.sort_unstable_by(|&a, &b| seeds_p[b].partial_cmp(&seeds_p[a]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cmp(&b)));
                     for ni in idxs {
                         let p = &fg.paths[fg.path_ids[ni] as usize];
-                        if !Graph::is_noise_path(p) && !probe_paths.contains(p) { probe_paths.push(p.clone()); }
+                        if !is_eff_noise_path(p) && !probe_paths.contains(p) { probe_paths.push(p.clone()); }
                         if probe_paths.len() >= 10 { break; }
                     }
                 }
@@ -1424,7 +1474,7 @@ pub fn cmd_loc_ram(
                 let t_slice: String = title.chars().take(200).collect();
                 if t_slice.len() + 20 < goal.len() {
                     for (tp, _) in inv.query_bm25f(&t_slice, 5, &mut sc.bm_scores, &mut sc.bm_touched) {
-                        if !Graph::is_noise_path(&tp) { if let Some(s) = fused.get_mut(tp.as_str()) { *s += 0.06; } }
+                        if !is_eff_noise_path(&tp) { if let Some(s) = fused.get_mut(tp.as_str()) { *s += 0.06; } }
                     }
                 }
             }
@@ -1438,7 +1488,7 @@ pub fn cmd_loc_ram(
             }
             if ent.len() >= 2 {
                 for (ep, _) in inv.query_bm25f(&ent.join(" "), 5, &mut sc.bm_scores, &mut sc.bm_touched) {
-                    if !Graph::is_noise_path(&ep) { if let Some(s) = fused.get_mut(ep.as_str()) { *s += 0.08; } }
+                    if !is_eff_noise_path(&ep) { if let Some(s) = fused.get_mut(ep.as_str()) { *s += 0.08; } }
                 }
             }
             if q_words >= 40 {
@@ -1446,7 +1496,7 @@ pub fn cmd_loc_ram(
                 let top_idf = inv.query_top_idf_map(&q_map, 10);
                 if top_idf.len() >= 3 {
                     for (ip, _) in inv.query_bm25f(&top_idf.join(" "), 5, &mut sc.bm_scores, &mut sc.bm_touched) {
-                        if !Graph::is_noise_path(&ip) { if let Some(s) = fused.get_mut(ip.as_str()) { *s += 0.04; } }
+                        if !is_eff_noise_path(&ip) { if let Some(s) = fused.get_mut(ip.as_str()) { *s += 0.04; } }
                     }
                 }
             }
@@ -1639,6 +1689,14 @@ fn cmd_loc_inner(
     coarse: bool,
     opts: &LocOpts,
 ) -> Result<String, String> {
+    let allow_tests = has_test_intent(goal);
+    let is_eff_noise_path = |p: &str| {
+        if allow_tests {
+            Graph::is_non_test_noise(p)
+        } else {
+            Graph::is_noise_path(p)
+        }
+    };
     let body_ranked = match inv_data {
         Some(buf) => crate::intel::query_inv_bm25_bytes(buf, goal, 60),
         None => Vec::new(),
@@ -1654,6 +1712,24 @@ fn cmd_loc_inner(
     }
     // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
     if let Some(fg) = Graph::load_fast_loc(raw_idx) {
+        let is_eff_noise_pid = |pid: usize| {
+            if allow_tests {
+                fg.paths.get(pid).is_some_and(|p| Graph::is_non_test_noise(p))
+            } else {
+                fg.path_noise[pid]
+            }
+        };
+        let is_eff_noise_node = |i: usize| {
+            if allow_tests {
+                fg.kinds[i] == b'm'
+                    || fg
+                        .paths
+                        .get(fg.path_ids[i] as usize)
+                        .is_some_and(|p| Graph::is_non_test_noise(p))
+            } else {
+                fg.is_noise(i)
+            }
+        };
         if let Some(nb) = ninv_data {
             if nb.len() >= 6 && !nb.starts_with(b"NINV1\0") {
                 eprintln!("W:stale ninv schema at {}.ninv (run `zincos b` to rebuild)", idx_path.display());
@@ -1678,7 +1754,7 @@ fn cmd_loc_inner(
         let mut p_b2 = vec![0.0f32; np];
         let mut p_b3 = vec![0.0f32; np];
         for i in 0..fg.n_nodes() {
-            if fg.is_noise(i) {
+            if is_eff_noise_node(i) {
                 continue;
             }
             let pid = fg.path_ids[i] as usize;
@@ -1704,7 +1780,7 @@ fn cmd_loc_inner(
         let mut max_p = 1e-6f32;
         let mut p_bm25 = vec![0.0f32; np];
         for pid in 0..np {
-            if fg.path_noise[pid] {
+            if is_eff_noise_pid(pid) {
                 continue;
             }
             let agg = p_b1[pid] + 0.25 * p_b2[pid] + 0.12 * p_b3[pid];
@@ -1714,7 +1790,7 @@ fn cmd_loc_inner(
         }
         let mut graph_ranked: Vec<(&str, f32)> = Vec::with_capacity(np);
         for pid in 0..np {
-            if fg.path_noise[pid] {
+            if is_eff_noise_pid(pid) {
                 continue;
             }
             let b = p_bm25[pid];
@@ -1749,13 +1825,13 @@ fn cmd_loc_inner(
                 }
             }
             for (i, (path, _)) in body_ranked.iter().enumerate() {
-                if !Graph::is_noise_path(path) {
+                if !is_eff_noise_path(path) {
                     *fused.entry(path.as_str()).or_insert(0.0) += w_body / (RRF_K + (i as f32) + 1.0);
                 }
             }
             // H163 (LARGER, 2026): test -> production link transfer.
             // If `.inv` matches a test file (e.g. test_foo.py / bar_test.go), softly vote its prod peer.
-            {
+            if !allow_tests {
                 let mut prod_votes: Vec<String> = Vec::new();
                 for (path, _) in body_ranked.iter().take(20) {
                     if !Graph::is_noise_path(path) {
@@ -1797,7 +1873,7 @@ fn cmd_loc_inner(
                 let mut inv_top1 = 0.0f32;
                 let mut inv_top2 = 0.0f32;
                 for (path, s) in &body_ranked {
-                    if *s > 0.0 && !Graph::is_noise_path(path) {
+                    if *s > 0.0 && !is_eff_noise_path(path) {
                         inv_raw.insert(path.as_str(), *s);
                         if *s > inv_top1 {
                             inv_top2 = inv_top1;
@@ -1810,7 +1886,7 @@ fn cmd_loc_inner(
                 let mut ninv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
                 let mut ppr_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
                 for pid in 0..np {
-                    if fg.path_noise[pid] { continue; }
+                    if is_eff_noise_pid(pid) { continue; }
                     let p = fg.paths[pid];
                     if fused.contains_key(p) {
                         if p_bm25[pid] > 0.0 { ninv_raw.insert(p, p_bm25[pid]); }
@@ -1865,7 +1941,7 @@ fn cmd_loc_inner(
             let tb_frames = extract_traceback_frames(goal);
             if !tb_frames.is_empty() {
                 for &p_str in &fg.paths {
-                    if Graph::is_noise_path(p_str) { continue; }
+                    if is_eff_noise_path(p_str) { continue; }
                     let low = p_str.to_lowercase();
                     for (fp, w) in &tb_frames {
                         if fp.ends_with(low.as_str()) || low.ends_with(fp.as_str()) {
@@ -1953,7 +2029,7 @@ fn cmd_loc_inner(
                         // Zero-alloc fast bigram check: precompute active pid mask (~60 hits) and reuse byte buffer.
                         let mut active = vec![false; np];
                         for (pid, &path) in fg.paths.iter().enumerate() {
-                            if !fg.path_noise[pid] && fused.contains_key(path) {
+                            if !is_eff_noise_pid(pid) && fused.contains_key(path) {
                                 active[pid] = true;
                             }
                         }
@@ -2009,7 +2085,7 @@ fn cmd_loc_inner(
                         None => Vec::new(),
                     };
                     for (p, _) in body_probe.iter() {
-                        if !Graph::is_noise_path(p) && !probe_paths.contains(&p.as_str()) {
+                        if !is_eff_noise_path(p) && !probe_paths.contains(&p.as_str()) {
                             probe_paths.push(p.as_str());
                         }
                     }
@@ -2018,16 +2094,16 @@ fn cmd_loc_inner(
                         .and_then(|buf| Graph::query_node_inv_bytes(buf, &probe, fg.n_nodes()))
                         .unwrap_or_else(|| bm25_fast_loc(&fg, &probe));
                     if seeds_p.iter().any(|&x| x > 0.0) {
-                        let mut idxs: Vec<usize> = (0..fg.n_nodes()).filter(|&i| seeds_p[i] > 0.0 && !fg.is_noise(i)).collect();
+                        let mut idxs: Vec<usize> = (0..fg.n_nodes()).filter(|&i| seeds_p[i] > 0.0 && !is_eff_noise_node(i)).collect();
                         idxs.sort_unstable_by(|&a, &b| {
                             seeds_p[b].partial_cmp(&seeds_p[a]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cmp(&b))
                         });
                         for &ni in idxs.iter() {
-                            if seeds_p[ni] <= 0.0 || fg.is_noise(ni) {
+                            if seeds_p[ni] <= 0.0 || is_eff_noise_node(ni) {
                                 continue;
                             }
                             let p = fg.paths[fg.path_ids[ni] as usize];
-                            if !Graph::is_noise_path(p) && !probe_paths.contains(&p) {
+                            if !is_eff_noise_path(p) && !probe_paths.contains(&p) {
                                 probe_paths.push(p);
                             }
                             if probe_paths.len() >= 2 * PROBE_TOP {
@@ -2049,7 +2125,7 @@ fn cmd_loc_inner(
                         if let Some(buf) = inv_data.as_deref() {
                             let title_hits = crate::intel::query_inv_bm25_bytes(buf, &t_slice, 5);
                             for (tp, _) in title_hits {
-                                if !Graph::is_noise_path(&tp) {
+                                if !is_eff_noise_path(&tp) {
                                     if let Some(sc) = fused.get_mut(tp.as_str()) {
                                         *sc += 0.06;
                                     }
@@ -2075,7 +2151,7 @@ fn cmd_loc_inner(
                     if ent.len() >= 2 {
                         let ent_q = ent.join(" ");
                         for (ep, _) in crate::intel::query_inv_bm25_bytes(buf, &ent_q, 5) {
-                            if !Graph::is_noise_path(&ep) {
+                            if !is_eff_noise_path(&ep) {
                                 if let Some(sc) = fused.get_mut(ep.as_str()) {
                                     *sc += 0.08;
                                 }
@@ -2089,7 +2165,7 @@ fn cmd_loc_inner(
                         if top_idf.len() >= 3 {
                             let idf_q = top_idf.join(" ");
                             for (ip, _) in crate::intel::query_inv_bm25_bytes(buf, &idf_q, 5) {
-                                if !Graph::is_noise_path(&ip) {
+                                if !is_eff_noise_path(&ip) {
                                     if let Some(sc) = fused.get_mut(ip.as_str()) {
                                         *sc += 0.04;
                                     }
@@ -2277,7 +2353,12 @@ fn cmd_loc_inner(
     let mut file_ppr: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
     let mut file_syms: BTreeMap<&str, Vec<(u32, char, &str)>> = BTreeMap::new();
     for node in &g.nodes {
-        if g.is_noise_node(node.id) {
+        let node_noise = if allow_tests {
+            node.kind == Kind::Heading || Graph::is_non_test_noise(&node.path)
+        } else {
+            g.is_noise_node(node.id)
+        };
+        if node_noise {
             continue;
         }
         let p_str = node.path.as_str();
@@ -2340,7 +2421,7 @@ fn cmd_loc_inner(
             }
         }
         for (i, (path, _)) in body_ranked.iter().enumerate() {
-            if !Graph::is_noise_path(path) {
+            if !is_eff_noise_path(path) {
                 *fused.entry(path.as_str()).or_insert(0.0) += 1.05 / (RRF_K + (i as f32) + 1.0);
             }
         }
@@ -2532,7 +2613,6 @@ pub fn cmd_brief(
     limit: usize,
     budget_tokens: usize,
 ) -> Result<String, String> {
-    let max_bytes = budget_tokens.clamp(200, 1_000_000).saturating_mul(4);
     let mut loc_out = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default())?;
     if (loc_out.trim() == "0hit" || loc_out.contains("-- low conf"))
         && rebuild_idx_if_git(idx_path, repo_root)
@@ -2541,8 +2621,18 @@ pub fn cmd_brief(
             loc_out = re_out;
         }
     }
+    cmd_brief_from_loc(goal, &loc_out, repo_root, budget_tokens)
+}
+
+pub fn cmd_brief_from_loc(
+    goal: &str,
+    loc_out: &str,
+    repo_root: &Path,
+    budget_tokens: usize,
+) -> Result<String, String> {
+    let max_bytes = budget_tokens.clamp(200, 1_000_000).saturating_mul(4);
     let mut out = String::from("LOC:\n");
-    out.push_str(&loc_out);
+    out.push_str(loc_out);
     if !loc_out.ends_with('\n') {
         out.push('\n');
     }
@@ -2744,6 +2834,90 @@ mod tests {
 
         let fine_out = cmd_loc_ram("check_token", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, false, false).unwrap();
         assert!(fine_out.contains("src/auth.rs -> ") && fine_out.contains("check_token@1"), "got: {fine_out}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn has_test_intent_detects_test_queries_only() {
+        for q in [
+            "where are the kodi browse tests",
+            "pytest fixture setup",
+            "conftest mock server",
+            "test_auth login",
+            "handler_test.go",
+            "UnitTest assert helper",
+            "app.spec.ts",
+        ] {
+            assert!(has_test_intent(q), "expected test intent: {q}");
+        }
+        for q in [
+            "verify_token",
+            "attestation logic",
+            "contest leaderboard",
+            "inspect payload",
+        ] {
+            assert!(!has_test_intent(q), "unexpected test intent: {q}");
+        }
+    }
+
+    #[test]
+    fn cmd_brief_from_loc_formats_slice_and_sig() {
+        let tmp = std::env::temp_dir().join(format!("zincos_brief_from_loc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/auth.rs"),
+            "pub fn verify_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\npub fn revoke() {}\n",
+        ).unwrap();
+        let loc_out = "src/auth.rs -> f:verify_token@1\n";
+        let out = cmd_brief_from_loc("verify_token", loc_out, &tmp, 400).unwrap();
+        assert!(out.starts_with("LOC:\nsrc/auth.rs -> f:verify_token@1\n"), "got: {out}");
+        assert!(out.contains("SLICE (src/auth.rs:1):") && out.contains("verify_token"), "got: {out}");
+        assert!(out.contains("SIG (src/auth.rs):"), "got: {out}");
+
+        let zero = cmd_brief_from_loc("verify_token", "0hit\n", &tmp, 400).unwrap();
+        assert_eq!(zero, "LOC:\n0hit\n");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_intent_allows_test_files_in_loc() {
+        let tmp = std::env::temp_dir().join(format!("zincos_test_intent_loc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("app/tests")).unwrap();
+        fs::create_dir_all(tmp.join("vendor")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/prod.rs"), "pub fn prod_helper() {}\n").unwrap();
+        fs::write(
+            tmp.join("app/tests/kodi_browse.rs"),
+            "pub fn test_kodi_browse_menu() {}\n",
+        ).unwrap();
+        fs::write(
+            tmp.join("vendor/kodi_browse.rs"),
+            "pub fn vendor_kodi_browse_menu() {}\n",
+        ).unwrap();
+        let idx = tmp.join("idx");
+        let inv_path = std::path::PathBuf::from(format!("{}.inv", idx.display()));
+        crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path)).save(&idx).unwrap();
+
+        let raw_idx = fs::read(&idx).unwrap();
+        let raw_inv = fs::read(&inv_path).unwrap();
+        let raw_ninv = fs::read(format!("{}.ninv", idx.display())).ok();
+
+        let out_no_test = cmd_loc_mem("kodi_browse_menu", &raw_idx, Some(&raw_inv), raw_ninv.as_deref(), None, 5, false, &LocOpts::default()).unwrap();
+        assert!(!out_no_test.contains("app/tests/kodi_browse.rs") && !out_no_test.contains("vendor/kodi_browse.rs"), "expected tests filtered without test intent: {out_no_test}");
+
+        let out_with_test = cmd_loc_mem("test kodi_browse_menu", &raw_idx, Some(&raw_inv), raw_ninv.as_deref(), None, 5, false, &LocOpts::default()).unwrap();
+        assert!(out_with_test.contains("app/tests/kodi_browse.rs"), "expected test file: {out_with_test}");
+        assert!(!out_with_test.contains("vendor/kodi_browse.rs"), "vendor must remain filtered: {out_with_test}");
+
+        let fg = crate::graph::OwnedFastLoc::from_bytes(&raw_idx).unwrap();
+        let inv = crate::intel::FlatInv3::from_zinv3_bytes(&raw_inv).unwrap();
+        let mut sc = RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
+        let out_ram = cmd_loc_ram("test kodi_browse_menu", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, false, false).unwrap();
+        assert!(out_ram.contains("app/tests/kodi_browse.rs"), "expected test file in ram: {out_ram}");
+        assert!(!out_ram.contains("vendor/kodi_browse.rs"), "vendor must remain filtered in ram: {out_ram}");
 
         let _ = fs::remove_dir_all(&tmp);
     }

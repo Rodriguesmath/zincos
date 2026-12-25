@@ -839,6 +839,50 @@ fn ensure_ram_loaded(
     }
 }
 
+fn ram_loc_with_rebuild(
+    ram: &mut Option<RamIndex>,
+    session: &mut SessionState,
+    target_idx: &Path,
+    repo_key: &str,
+    q: &str,
+    n: usize,
+    (coarse, conf): (bool, bool),
+) -> Result<String, String> {
+    let Some(r) = ram.as_mut() else {
+        return Err("RamIndex not loaded".to_string());
+    };
+    let first = r.loc(q, n, coarse, conf);
+    let loc_res = match first {
+        Ok(ref out) if out.trim() == "0hit" || out.contains("-- low conf") => {
+            let old_idx = fs::read(target_idx).unwrap_or_default();
+            let old_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
+            let next_gen = r.generation.max(session.repo_generation(repo_key)) + 1;
+            if rebuild_mcp_idx(target_idx).is_ok() {
+                let new_idx = fs::read(target_idx).unwrap_or_default();
+                let new_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
+                if new_idx != old_idx || new_inv != old_inv {
+                    if let Ok(fresh) = RamIndex::load_with_generation(target_idx, next_gen) {
+                        *ram = Some(fresh);
+                        ram.as_mut().unwrap().loc(q, n, coarse, conf)
+                    } else {
+                        first
+                    }
+                } else {
+                    r.mtime = r.current_mtime();
+                    first
+                }
+            } else {
+                first
+            }
+        }
+        other => other,
+    };
+    if let Some(ref active_ram) = ram {
+        sync_session_from_ram(session, active_ram);
+    }
+    loc_res
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_prefetch(
     ram: &mut Option<RamIndex>,
@@ -1460,19 +1504,36 @@ fn mcp_handle_line(
                     ) {
                         Ok(cached)
                     } else {
-                        let bytes_before = snapshot_idx_bytes(&target_idx);
-                        let out = tools::cmd_brief(q, &target_idx, &repo_root, n, budget);
-                        if let Err(e) = sync_session_after_cmd(
-                            ram,
-                            session,
-                            &target_idx,
-                            mtime_before,
-                            bytes_before,
-                        ) {
-                            if out.is_ok() {
-                                return Some(mcp_tool_result(&id, &e, true));
+                        let out = match ensure_ram_loaded(ram, session, &target_idx, &repo_key) {
+                            Ok(true) => ram_loc_with_rebuild(
+                                ram,
+                                session,
+                                &target_idx,
+                                &repo_key,
+                                q,
+                                n.max(1),
+                                (false, false),
+                            )
+                            .and_then(|loc_out| {
+                                tools::cmd_brief_from_loc(q, &loc_out, &repo_root, budget)
+                            }),
+                            _ => {
+                                let bytes_before = snapshot_idx_bytes(&target_idx);
+                                let out = tools::cmd_brief(q, &target_idx, &repo_root, n, budget);
+                                if let Err(e) = sync_session_after_cmd(
+                                    ram,
+                                    session,
+                                    &target_idx,
+                                    mtime_before,
+                                    bytes_before,
+                                ) {
+                                    if out.is_ok() {
+                                        return Some(mcp_tool_result(&id, &e, true));
+                                    }
+                                }
+                                out
                             }
-                        }
+                        };
                         if let Ok(ref raw_out) = out {
                             if !raw_out.contains("0hit")
                                 && !raw_out.contains("-- low conf (0 term match)")
@@ -1574,36 +1635,15 @@ fn mcp_handle_line(
                             }
                         }
                     }
-                    let r = ram.as_mut().unwrap();
-                    let first = r.loc(q, n, coarse, plan);
-                    let loc_res = match first {
-                        Ok(ref out) if out.trim() == "0hit" || out.contains("-- low conf") => {
-                            let old_idx = fs::read(&target_idx).unwrap_or_default();
-                            let old_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
-                            let next_gen = r.generation.max(session.repo_generation(&repo_key)) + 1;
-                            if rebuild_mcp_idx(&target_idx).is_ok() {
-                                let new_idx = fs::read(&target_idx).unwrap_or_default();
-                                let new_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
-                                if new_idx != old_idx || new_inv != old_inv {
-                                    if let Ok(fresh) = RamIndex::load_with_generation(&target_idx, next_gen) {
-                                        *ram = Some(fresh);
-                                        ram.as_mut().unwrap().loc(q, n, coarse, plan)
-                                    } else {
-                                        first
-                                    }
-                                } else {
-                                    r.mtime = r.current_mtime();
-                                    first
-                                }
-                            } else {
-                                first
-                            }
-                        }
-                        other => other,
-                    };
-                    if let Some(ref active_ram) = ram {
-                        sync_session_from_ram(session, active_ram);
-                    }
+                    let loc_res = ram_loc_with_rebuild(
+                        ram,
+                        session,
+                        &target_idx,
+                        &repo_key,
+                        q,
+                        n,
+                        (coarse, plan),
+                    );
                     session.ledger.record_query();
                     match loc_res {
                         Ok(raw_out) => {
@@ -1744,7 +1784,46 @@ fn mcp_handle_line(
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
                     session.ledger.record_query();
-                    tools::cmd_sig_opts(Path::new(p), compact)
+                    let cache_key = Path::new(p)
+                        .strip_prefix(&repo_root)
+                        .ok()
+                        .and_then(|rel| rel.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(p);
+                    let resolved = resolve_repo_path(&repo_root, p);
+                    let abs = if resolved.is_file() {
+                        resolved
+                    } else {
+                        PathBuf::from(p)
+                    };
+                    if compact {
+                        let current_gen = session.repo_generation(&repo_key);
+                        if let Some(cached) = session.comp_cache.get_if_fresh(
+                            &repo_key,
+                            "sig",
+                            cache_key,
+                            current_gen,
+                            &repo_root,
+                        ) {
+                            Ok(cached)
+                        } else {
+                            let out = tools::cmd_sig_opts(&abs, true);
+                            if let Ok(ref sig) = out {
+                                let mtime = file_mtime_ns(&abs);
+                                session.comp_cache.insert(
+                                    &repo_key,
+                                    "sig",
+                                    cache_key.to_string(),
+                                    sig.clone(),
+                                    current_gen,
+                                    vec![(cache_key.to_string(), mtime)],
+                                );
+                            }
+                            out
+                        }
+                    } else {
+                        tools::cmd_sig_opts(&abs, false)
+                    }
                 }
                 "zincos_extract" => {
                     let mut targets: Vec<&str> = Vec::new();
@@ -3491,5 +3570,168 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_sig_cache_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        let peer_file = tmp.join("src/peer.rs");
+        fs::write(
+            tmp.join("src/core.rs"),
+            "pub fn core_sig_dispatch(x: usize) -> usize { x + 1 }\n",
+        )
+        .unwrap();
+        fs::write(
+            &peer_file,
+            "pub fn peer_sig_target(a: u32) -> u32 { a + 2 }\n",
+        )
+        .unwrap();
+
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+        fs::write(
+            format!("{}.hist", idx.display()),
+            "CO\tsrc/core.rs\tsrc/peer.rs\t2.500\n",
+        )
+        .unwrap();
+        write_bundle(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("sig-cache-test");
+
+        // Pre-warm comp_cache via zincos_loc with prefetch: true
+        let loc_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"core_sig_dispatch","repo":"{}","n":1,"prefetch":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(loc_resp.contains("src/peer.rs"), "expected prefetch peer: {loc_resp}");
+        assert_eq!(session.comp_cache.stats().2, 0);
+
+        // Relative path hits the pre-warmed CompositionalCache entry
+        let sig_rel = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_sig","arguments":{"path":"src/peer.rs"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            sig_rel.contains("\"isError\":false") && sig_rel.contains("peer_sig_target"),
+            "got: {sig_rel}"
+        );
+        assert_eq!(session.comp_cache.stats().2, 1);
+
+        // Absolute path under repo_root normalizes to the same cache key and hits
+        let sig_abs = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"{}"}}}}}}"#,
+                peer_file.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            sig_abs.contains("\"isError\":false") && sig_abs.contains("peer_sig_target"),
+            "got: {sig_abs}"
+        );
+        assert_eq!(session.comp_cache.stats().2, 2);
+
+        // compact: false bypasses CompositionalCache
+        let sig_full = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zincos_sig","arguments":{"path":"src/peer.rs","compact":false}}}"#,
+        )
+        .unwrap();
+        assert!(sig_full.contains("\"isError\":false"), "got: {sig_full}");
+        assert_eq!(session.comp_cache.stats().2, 2);
+
+        // File mtime modification invalidates cached sig and serves updated signature
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            &peer_file,
+            "pub fn peer_sig_target_updated(a: u32) -> u32 { a + 3 }\n",
+        )
+        .unwrap();
+        let sig_refreshed = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_sig","arguments":{"path":"src/peer.rs"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            sig_refreshed.contains("peer_sig_target_updated"),
+            "expected refreshed sig: {sig_refreshed}"
+        );
+        assert_eq!(session.comp_cache.stats().2, 2);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_zincos_brief_executes_via_ram_index() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_brief_ram_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/auth.rs"),
+            "pub fn brief_ram_verify(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
+        )
+        .unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("brief-ram-test");
+
+        let resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"brief_ram_verify","repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(resp.contains("\"isError\":false"), "got: {resp}");
+        assert!(resp.contains("LOC:") && resp.contains("src/auth.rs") && resp.contains("brief_ram_verify"), "got: {resp}");
+        assert!(ram.as_ref().is_some_and(|r| r.queries > 0), "expected RamIndex queries > 0 after zincos_brief");
+
+        // Adding a new symbol triggers rebuild + RamIndex reload + retry in zincos_brief
+        fs::write(
+            tmp.join("src/extra.rs"),
+            "pub fn brief_ram_brand_new_sym() -> usize { 99 }\n",
+        )
+        .unwrap();
+        let resp_new = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"brief_ram_brand_new_sym","repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(resp_new.contains("src/extra.rs") && resp_new.contains("brief_ram_brand_new_sym"), "got: {resp_new}");
+        assert_eq!(ram.as_ref().unwrap().generation, 2);
+        assert!(ram.as_ref().unwrap().queries > 0);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

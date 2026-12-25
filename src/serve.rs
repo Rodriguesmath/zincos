@@ -1137,12 +1137,20 @@ fn filter_loc_lines<'a>(
 fn apply_delta_loc(
     session: &mut SessionState,
     repo_root: &Path,
-    _repo_key: &str,
+    query: &str,
     out: &str,
 ) -> String {
     let mut stats = DeltaStats::default();
     let mut kept = Vec::new();
-    filter_loc_lines(session, &mut stats, repo_root, None, out.lines(), &mut kept);
+    let loc_scope = format!("loc:{}", normalized_cache_key(query));
+    filter_loc_lines(
+        session,
+        &mut stats,
+        repo_root,
+        Some(&loc_scope),
+        out.lines(),
+        &mut kept,
+    );
     let mut res = if kept.is_empty() {
         String::new()
     } else {
@@ -1600,7 +1608,7 @@ fn mcp_handle_line(
                     match loc_res {
                         Ok(raw_out) => {
                             let mut out = if delta {
-                                apply_delta_loc(session, &repo_root, &repo_key, &raw_out)
+                                apply_delta_loc(session, &repo_root, q, &raw_out)
                             } else {
                                 raw_out.clone()
                             };

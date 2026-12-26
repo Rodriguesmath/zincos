@@ -521,7 +521,10 @@ impl Graph {
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
-        let data = fs::read(path)?;
+        Self::load_from_bytes(&fs::read(path)?)
+    }
+
+    pub fn load_from_bytes(data: &[u8]) -> io::Result<Self> {
         if data.starts_with(b"Z2C\0") {
             let bad = || io::Error::new(io::ErrorKind::InvalidData, "corrupt Z2C index");
             let u32_at = |o: usize| -> io::Result<u32> {
@@ -603,14 +606,14 @@ impl Graph {
         if data.starts_with(b"Z2B\0") {
             let mut pos = 4usize;
             let bad = || io::Error::new(io::ErrorKind::InvalidData, "corrupt Z2B index");
-            let n_nodes = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
-            let n_edges = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
-            let files = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
-            let n_paths = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+            let n_nodes = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
+            let n_edges = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
+            let files = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
+            let n_paths = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
 
             let mut paths: Vec<String> = Vec::with_capacity(n_paths);
             for _ in 0..n_paths {
-                let len = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let len = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
                 let s = std::str::from_utf8(data.get(pos..pos + len).ok_or_else(bad)?)
                     .map_err(|_| bad())?;
                 pos += len;
@@ -629,13 +632,13 @@ impl Graph {
                 let kc = *data.get(pos).ok_or_else(bad)? as char;
                 pos += 1;
                 let kind = Kind::from_char(kc).ok_or_else(bad)?;
-                let nlen = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let nlen = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
                 let name = std::str::from_utf8(data.get(pos..pos + nlen).ok_or_else(bad)?)
                     .map_err(|_| bad())?
                     .to_string();
                 pos += nlen;
-                let pid = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
-                let line = read_varint(&data, &mut pos).ok_or_else(bad)?;
+                let pid = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
+                let line = read_varint(data, &mut pos).ok_or_else(bad)?;
                 let p = paths.get(pid).cloned().unwrap_or_default();
                 g.nodes.push(Node { id: id as u32, kind, name, path: p, line });
             }
@@ -644,10 +647,10 @@ impl Graph {
             let mut out_deg = vec![0u32; n_nodes];
             let mut in_deg = vec![0u32; n_nodes];
             for _ in 0..n_edges {
-                let src = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let src = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
                 let _oc = *data.get(pos).ok_or_else(bad)?;
                 pos += 1;
-                let dst = read_varint(&data, &mut pos).ok_or_else(bad)? as usize;
+                let dst = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
                 if src < n_nodes && dst < n_nodes {
                     out_deg[src] += 1;
                     in_deg[dst] += 1;
@@ -659,11 +662,11 @@ impl Graph {
             }
             pos = edges_start;
             for _ in 0..n_edges {
-                let src = read_varint(&data, &mut pos).ok_or_else(bad)?;
+                let src = read_varint(data, &mut pos).ok_or_else(bad)?;
                 let oc = *data.get(pos).ok_or_else(bad)? as char;
                 pos += 1;
                 let op = Op::from_char(oc).ok_or_else(bad)?;
-                let dst = read_varint(&data, &mut pos).ok_or_else(bad)?;
+                let dst = read_varint(data, &mut pos).ok_or_else(bad)?;
                 if (src as usize) < n_nodes && (dst as usize) < n_nodes {
                     g.edges.push(Edge { src, op, dst });
                     g.out_adj[src as usize].push((op, dst));
@@ -674,7 +677,7 @@ impl Graph {
         }
 
         // Legacy Z2 text format fallback
-        let raw = String::from_utf8(data)
+        let raw = std::str::from_utf8(data)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf8 index"))?;
         let mut lines = raw.lines();
         let header = lines

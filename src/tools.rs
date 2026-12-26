@@ -2516,10 +2516,51 @@ fn cmd_loc_inner(
     Ok(out)
 }
 
+fn impact_repo_root(idx_path: &Path) -> Option<std::path::PathBuf> {
+    let p1 = idx_path.parent()?;
+    let p2 = if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
+        let g = p1.parent()?;
+        if g.file_name().and_then(|s| s.to_str()) == Some(".git") {
+            g
+        } else {
+            return None;
+        }
+    } else if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
+        p1
+    } else {
+        return None;
+    };
+    let root = p2.parent().map(|p| {
+        if p.as_os_str().is_empty() {
+            std::path::PathBuf::from(".")
+        } else {
+            p.to_path_buf()
+        }
+    })?;
+    root.is_dir().then_some(root)
+}
+
 /// `zincos impact [-i idx] [--topo] [git-diff-args...]` — change-impact + UNTESTED + optional topo order.
 pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<String, String> {
-    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let idx_bytes = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
+    let hist_raw = fs::read_to_string(format!("{}.hist", idx_path.display())).ok();
+    let arg_refs: Vec<&str> = git_args.iter().map(String::as_str).collect();
+    cmd_impact_from_bytes(idx_path, &idx_bytes, hist_raw.as_deref(), &arg_refs, topo)
+}
+
+/// Zero-IO variant of `cmd_impact` operating on already-loaded index and history buffers.
+pub fn cmd_impact_from_bytes(
+    idx_path: &Path,
+    idx_bytes: &[u8],
+    hist_str: Option<&str>,
+    git_args: &[&str],
+    topo: bool,
+) -> Result<String, String> {
+    let g = Graph::load_from_bytes(idx_bytes).map_err(|e| format!("load:{e}"))?;
     let mut cmd = Command::new("git");
+    if let Some(root) = impact_repo_root(idx_path) {
+        cmd.current_dir(root);
+    }
     cmd.arg("diff").arg("--name-only").args(git_args);
     let output = cmd.output().map_err(|e| format!("git:{e}"))?;
     let raw = String::from_utf8_lossy(&output.stdout);
@@ -2600,15 +2641,16 @@ pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<St
         out.push_str(&format!("UNTESTED:{}\n", list.join(" ")));
     }
     // H086: append historical co-change peers from `idx.hist` not already in `changed`/`callers`.
-    let hist_path = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
-    if hist_path.is_file() {
-        let seed_refs: Vec<&str> = changed.iter().map(String::as_str).collect();
-        let mut co_peers = crate::intel::query_hist_boost(&hist_path, "", &seed_refs);
-        co_peers.retain(|(p, _)| !changed_set.contains(p.as_str()) && !callers.contains(p));
-        co_peers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
-        if !co_peers.is_empty() {
-            let list: Vec<&str> = co_peers.iter().take(10).map(|(p, _)| p.as_str()).collect();
-            out.push_str(&format!("CO:{}\n", list.join(" ")));
+    if let Some(hraw) = hist_str {
+        if !hraw.is_empty() {
+            let seed_refs: Vec<&str> = changed.iter().map(String::as_str).collect();
+            let mut co_peers = crate::intel::query_hist_boost_str(hraw, "", &seed_refs);
+            co_peers.retain(|(p, _)| !changed_set.contains(p.as_str()) && !callers.contains(p));
+            co_peers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+            if !co_peers.is_empty() {
+                let list: Vec<&str> = co_peers.iter().take(10).map(|(p, _)| p.as_str()).collect();
+                out.push_str(&format!("CO:{}\n", list.join(" ")));
+            }
         }
     }
     if out.lines().count() == 1 {

@@ -401,6 +401,17 @@ impl RamIndex {
         self.ram_fg.as_ref()
     }
 
+    pub(crate) fn idx_bytes(&self) -> Option<&[u8]> {
+        if let Some((ref mb, sp)) = self.bundle {
+            let s = &mb.as_slice()[sp.idx.0..sp.idx.1];
+            if s.is_empty() { None } else { Some(s) }
+        } else if self.idx_fallback.is_empty() {
+            None
+        } else {
+            Some(self.idx_fallback.as_slice())
+        }
+    }
+
     pub(crate) fn hist_str(&self) -> Option<&str> {
         if let Some((ref mb, sp)) = self.bundle {
             let h = std::str::from_utf8(&mb.as_slice()[sp.hist.0..sp.hist.1]).unwrap_or("");
@@ -1886,21 +1897,11 @@ fn mcp_handle_line_store<S: RamStore>(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    let mtime_before = file_mtime_ns(&target_idx);
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
-                    if let Some(r) = ram.active(&target_idx) {
-                        if let Err(e) = r.check_reload() {
-                            ram.drop_slot(&target_idx);
-                            session.set_index_failed(format!("reload: {e}"));
-                            return Some(mcp_tool_result(
-                                &id,
-                                &format!("Index reload failed: {e}"),
-                                true,
-                            ));
-                        }
-                        sync_session_from_ram(session, r);
+                    if let Err(e) = ensure_ram_loaded(ram, session, &target_idx, &repo_key) {
+                        return Some(mcp_tool_result(&id, &e, true));
                     }
                     let norm_key = format!("{budget}:{}", normalized_cache_key(task));
                     let current_gen = session.repo_generation(&repo_key);
@@ -1913,19 +1914,35 @@ fn mcp_handle_line_store<S: RamStore>(
                     ) {
                         Ok(cached)
                     } else {
-                        let bytes_before = snapshot_idx_bytes(&target_idx);
-                        let out = crate::intel::cmd_ctx(task, &target_idx, budget);
-                        if let Err(e) = sync_session_after_cmd(
-                            ram,
-                            session,
-                            &target_idx,
-                            mtime_before,
-                            bytes_before,
-                        ) {
-                            if out.is_ok() {
-                                return Some(mcp_tool_result(&id, &e, true));
+                        let out = if let Some(res) = ram.active(&target_idx).and_then(|r| {
+                            r.idx_bytes()?;
+                            r.queries += 1;
+                            let idx_bytes = r.idx_bytes()?;
+                            Some(crate::intel::cmd_ctx_from_bytes(
+                                task,
+                                idx_bytes,
+                                r.hist_str(),
+                                budget,
+                            ))
+                        }) {
+                            res
+                        } else {
+                            let mtime_before = file_mtime_ns(&target_idx);
+                            let bytes_before = snapshot_idx_bytes(&target_idx);
+                            let out = crate::intel::cmd_ctx(task, &target_idx, budget);
+                            if let Err(e) = sync_session_after_cmd(
+                                ram,
+                                session,
+                                &target_idx,
+                                mtime_before,
+                                bytes_before,
+                            ) {
+                                if out.is_ok() {
+                                    return Some(mcp_tool_result(&id, &e, true));
+                                }
                             }
-                        }
+                            out
+                        };
                         if let Ok(ref raw_out) = out {
                             if raw_out.trim() != "0hit" {
                                 let post_gen = session.repo_generation(&repo_key);
@@ -2144,8 +2161,26 @@ fn mcp_handle_line_store<S: RamStore>(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    if let Err(e) = ensure_ram_loaded(ram, session, &target_idx, &repo_key) {
+                        return Some(mcp_tool_result(&id, &e, true));
+                    }
                     session.ledger.record_query();
-                    tools::cmd_impact(&target_idx, &[], topo)
+                    if let Some(res) = ram.active(&target_idx).and_then(|r| {
+                        r.idx_bytes()?;
+                        r.queries += 1;
+                        let idx_bytes = r.idx_bytes()?;
+                        Some(tools::cmd_impact_from_bytes(
+                            &target_idx,
+                            idx_bytes,
+                            r.hist_str(),
+                            &[],
+                            topo,
+                        ))
+                    }) {
+                        res
+                    } else {
+                        tools::cmd_impact(&target_idx, &[], topo)
+                    }
                 }
                 "zincos_grep" => {
                     let pat = match req_str(args, "pattern") {
@@ -4312,6 +4347,88 @@ mod tests {
             !loc2.contains("src/alpha.rs") && loc2.contains("[delta: 0 new, 1 cached, 0 stale"),
             "expected restored ledger to cache src/alpha.rs: {loc2}"
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_ctx_and_impact_execute_via_ram_index() {
+        use std::process::Command;
+
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_ctx_impact_ram_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::create_dir_all(tmp.join("tests")).unwrap();
+
+        let git_ok = Command::new("git").arg("init").current_dir(&tmp).status().map(|s| s.success()).unwrap_or(false);
+        assert!(git_ok, "git init failed");
+        let _ = Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&tmp).status();
+        let _ = Command::new("git").args(["config", "user.name", "Test User"]).current_dir(&tmp).status();
+
+        fs::write(
+            tmp.join("src/core_auth.rs"),
+            "pub fn ram_ctx_auth_check(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/caller.rs"),
+            "use crate::core_auth::ram_ctx_auth_check;\npub fn run_check(t: &str) -> bool { ram_ctx_auth_check(t) }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("tests/test_caller.rs"),
+            "fn test_run() { let _ = run_check(\"ok\"); }\n",
+        )
+        .unwrap();
+        let _ = Command::new("git").args(["add", "."]).current_dir(&tmp).status();
+        let committed = Command::new("git")
+            .args(["commit", "-m", "init auth"])
+            .current_dir(&tmp)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(committed, "git commit failed");
+
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        // Dirty src/core_auth.rs so `git diff --name-only` reports it for zincos_impact.
+        fs::write(
+            tmp.join("src/core_auth.rs"),
+            "pub fn ram_ctx_auth_check(tok: &str) -> bool {\n    tok.len() > 2\n}\n",
+        )
+        .unwrap();
+
+        let mut ram: Option<RamIndex> = None;
+        let mut session = SessionState::new("ctx-impact-ram");
+
+        // Remove disk idx + hist after RamIndex loads on first call? First verify cold load + query count.
+        let ctx_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"ram_ctx_auth_check","repo":"{}","budget":2000}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(ctx_resp.contains("\"isError\":false") && ctx_resp.contains("src/core_auth.rs"), "got: {ctx_resp}");
+        assert!(ram.as_ref().is_some_and(|r| r.idx_bytes().is_some() && r.queries == 1), "expected RamIndex loaded with queries=1 after zincos_ctx");
+
+        let imp_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_impact","arguments":{{"repo":"{}","topo":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(imp_resp.contains("\"isError\":false") && imp_resp.contains("CHG:1 MATCH:1"), "got: {imp_resp}");
+        assert!(imp_resp.contains("IMP[topo]:src/caller.rs"), "got: {imp_resp}");
+        assert_eq!(ram.as_ref().unwrap().queries, 2);
 
         let _ = fs::remove_dir_all(&tmp);
     }

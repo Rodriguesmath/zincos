@@ -217,8 +217,20 @@ pub fn draft_query_from_stdin() -> Result<String, String> {
 
 /// `zincos ctx "<task>" [-i idx] [-b tokens] [--from-stdin]` — SpecRover + CoCoMIC + HCP + REPOREASON.
 pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<String, String> {
-    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
-    let seeds = bm25_scores(&g, task);
+    let idx_bytes = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
+    cmd_ctx_from_bytes(task, &idx_bytes, None, budget_tokens)
+}
+
+/// Zero-IO variant of `cmd_ctx` operating on an already-loaded index buffer.
+pub fn cmd_ctx_from_bytes(
+    goal: &str,
+    idx_bytes: &[u8],
+    hist_str: Option<&str>,
+    budget_tokens: usize,
+) -> Result<String, String> {
+    let _ = hist_str;
+    let g = Graph::load_from_bytes(idx_bytes).map_err(|e| format!("load:{e}"))?;
+    let seeds = bm25_scores(&g, goal);
     if seeds.iter().all(|&x| x <= 0.0) {
         return Ok("0hit\n".to_string());
     }
@@ -250,7 +262,7 @@ pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<Stri
     let ordered = u_shape_order(ranked);
 
     let budget_bytes = budget_tokens.clamp(120, 1_000_000).saturating_mul(4);
-    let label: String = task.chars().take(48).collect();
+    let label: String = goal.chars().take(48).collect();
     let mut out = format!("CTX:{label} [U-shape,{budget_tokens}t]\n");
     let mut dep_seen = HashSet::new();
     let mut deps = Vec::new();

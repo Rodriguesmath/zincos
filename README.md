@@ -392,9 +392,9 @@ zincos init claude|gemini [--print] | eval <cases.jsonl>         # agent rules /
 
 ## Stateful Context Runtime (Opt-in)
 
-Zincos's MCP server supports opt-in stateful sessions (`zincos_session` `open`/`close`/`metrics`/`save`/`load`), a 4-repo `RamPool` (`mmap` `ZBND1`), and structured `DeltaEnvelope` v1 delivery (`sid`, `envelope`, `ack_seq`, `mode`, `scope`, `requires_resync`), while keeping stateless calls unchanged.
-In the longitudinal 9-turn benchmark on held-out repos (`ferrum-media-center`, `atena`), delta mode eliminated duplicate deliveries (`61`/`38 → 0`) and reduced payload bytes by `-26.8%` / `-38.7%` vs full envelopes with `±2.6 ms` latency and `7.3–9.1 MiB` peak RSS.
-See [`docs/CONTEXT_RUNTIME.md`](docs/CONTEXT_RUNTIME.md), [`docs/stateful-baseline.md`](docs/stateful-baseline.md), and [`docs/stateful-benchmark.md`](docs/stateful-benchmark.md).
+Zincos's MCP server supports opt-in stateful sessions (`zincos_session` `open`/`close`/`metrics`/`save`/`load`), a 4-repo `RamPool` (`mmap` `ZBND1`), and structured `DeltaEnvelope` v1 delivery (`sid`, `envelope`, `ack_seq`, `mode`, `scope`, `requires_resync`), while keeping stateless calls unchanged (`123/123` unit/integration tests passing, `0` external crates).
+In the 100-turn longitudinal evaluation on `ferrum-media-center` (3 repetitions per arm/scenario, `tokens = NOT_MEASURED`), `C_DELTA` eliminated duplicate deliveries (`0` dups) and reduced wire bytes vs `B_FULL` (`+85.85%` on `high_overlap`, `+64.21%` on `low_overlap`, `+57.90%` on `forced_resync` with 9 resyncs included, `+16.53%` on `freq_edits`), while preserving full state equivalence (`eq_final_keys = True`).
+See [`docs/CONTEXT_RUNTIME.md`](docs/CONTEXT_RUNTIME.md), [`docs/stateful-context-roadmap.md`](docs/stateful-context-roadmap.md), [`docs/stateful-baseline.md`](docs/stateful-baseline.md), [`docs/stateful-benchmark.md`](docs/stateful-benchmark.md), [`docs/stateful-certification.md`](docs/stateful-certification.md), and [`docs/stateful-final-validation.md`](docs/stateful-final-validation.md).
 
 ---
 

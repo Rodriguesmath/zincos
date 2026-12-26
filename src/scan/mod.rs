@@ -1,0 +1,441 @@
+use crate::graph::{FxHashMap, FxHashSet, Graph, Kind, Op};
+use std::fs;
+use std::path::Path;
+
+pub(super) const SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".agents",
+    "graphify-out",
+    ".zincos",
+    ".next",
+    "coverage",
+    ".cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "site-packages",
+    "dist-packages",
+    "doxygen",
+    "CMSIS",
+    "managed_components",
+    ".worktrees",
+    "worktrees",
+    "workspaces",
+];
+
+pub(super) const MAX_FILE_BYTES: u64 = 512 * 1024;
+const MAX_CALLS_PER_FILE: usize = 240;
+
+const STOPWORDS: &[&str] = &[
+    "get", "set", "new", "run", "len", "str", "int", "err", "log", "map", "key", "val", "var",
+    "let", "def", "for", "try", "add", "pop", "has", "out", "tmp", "res", "req", "ret", "idx",
+    "num", "min", "max", "all", "any", "sum", "fmt", "use", "pub", "mod", "box", "vec", "opt",
+    "arg", "cmd", "url", "dir", "pos", "end", "top", "row", "col", "img", "src", "dst", "buf",
+    "data", "item", "list", "dict", "name", "type", "code", "line", "path", "file", "test", "init",
+    "self", "this", "none", "null", "true", "false", "main", "open", "read", "next", "push", "sort",
+    "join", "find", "trim", "from", "into", "with", "then", "else", "elif", "case", "loop", "send",
+    "recv", "drop", "copy", "move", "size", "keys", "vals", "text", "info", "warn", "note", "args",
+    "props", "state", "style", "class", "value", "error", "index", "count", "start", "close", "write",
+    "print", "parse", "match", "check", "apply", "clone", "strip", "split", "range", "items",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    Py,
+    Js,
+    Rs,
+    Go,
+    C,
+    Md,
+    Sql,
+    Toml,
+    Slint,
+}
+
+pub fn is_skipped_dir(name: &str) -> bool {
+    SKIP_DIRS.contains(&name)
+}
+
+/// Minimal glob match supporting `*` (any chars) and `?` (one char), ASCII case-insensitive.
+pub fn glob_match(pat: &str, text: &str) -> bool {
+    let (p, t) = (pat.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti, mut star, mut matched) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            pi += 1;
+            matched = ti;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            matched += 1;
+            ti = matched;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// `.gitignore` matcher supporting exact names, `*`/`?` globs, and `!` negations (last match wins).
+pub fn is_gitignored(ignored: &[String], name: &str, rel: &str) -> bool {
+    let mut hit = false;
+    for ig in ignored {
+        let (neg, pat) = match ig.strip_prefix('!') {
+            Some(r) => (true, r),
+            None => (false, ig.as_str()),
+        };
+        let pat_clean = pat.strip_prefix("**/").unwrap_or(pat);
+        let matched = pat_clean == name
+            || pat_clean == rel
+            || (pat_clean.contains('*') || pat_clean.contains('?'))
+                && (glob_match(pat_clean, name) || glob_match(pat_clean, rel));
+        if matched {
+            hit = !neg;
+        }
+    }
+    hit
+}
+
+pub fn is_venv_dir(path: &Path) -> bool {
+    path.join("pyvenv.cfg").is_file()
+}
+
+pub fn detect_lang_pub(path: &Path) -> Option<Lang> {
+    detect_lang(path)
+}
+
+pub fn extract_def_pub(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
+    extract_def(line, lang)
+}
+
+
+mod comments;
+mod imports;
+mod langs;
+mod walk;
+#[cfg(test)]
+mod tests;
+
+pub use comments::{strip_comments_keep_strings, strip_comments_line};
+#[cfg(test)]
+use imports::is_binary_or_minified;
+use imports::{extract_extend, extract_imports, extract_js_spec, extract_relative_import, for_each_call};
+#[allow(unused_imports)]
+pub use langs::{extract_c_typedef_closing, extract_cpp_member_def, is_valid_c_prefix};
+use langs::{detect_lang, extract_def, is_comment};
+use walk::walk;
+
+pub struct FileData {
+    file_id: u32,
+    rel: String,
+    lang: Lang,
+    content: String,
+}
+
+fn norm_rel_join(from_rel: &str, spec: &str) -> String {
+    let mut parts: Vec<&str> = match from_rel.rsplit_once('/') {
+        Some((dir, _)) => dir.split('/').filter(|s| !s.is_empty()).collect(),
+        None => Vec::new(),
+    };
+    for seg in spec.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &FxHashMap<String, u32>) -> Option<u32> {
+    let base = norm_rel_join(from_rel, spec);
+    if let Some(&id) = by_path.get(&base) {
+        return Some(id);
+    }
+    for ext in [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py"] {
+        if let Some(&id) = by_path.get(&format!("{base}{ext}")) {
+            return Some(id);
+        }
+    }
+    for idx in ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/__init__.py"] {
+        if let Some(&id) = by_path.get(&format!("{base}{idx}")) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+pub fn load_simple_gitignore(root: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(root.join(".gitignore")) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (neg, body) = match l.strip_prefix('!') {
+                Some(r) => ("!", r),
+                None => ("", l),
+            };
+            format!("{neg}{}", body.trim_start_matches('/').trim_end_matches('/'))
+        })
+        .filter(|l| !l.is_empty() && l != "!")
+        .take(128)
+        .collect()
+}
+
+fn load_ts_aliases(root: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for cfg in ["tsconfig.json", "frontend/tsconfig.json", "jsconfig.json"] {
+        let Ok(raw) = fs::read_to_string(root.join(cfg)) else { continue };
+        let prefix = if cfg.contains('/') {
+            format!("{}/", cfg.rsplit_once('/').unwrap().0)
+        } else {
+            String::new()
+        };
+        for line in raw.lines() {
+            let t = line.trim();
+            if t.contains("/*") && t.contains(':') {
+                if let Some((k, v)) = t.split_once(':') {
+                    let key = k.trim().trim_matches('"').trim_end_matches('*').to_string();
+                    let val = v
+                        .trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches([',', ']'])
+                        .trim()
+                        .trim_matches('"')
+                        .trim_end_matches('*')
+                        .trim_start_matches("./")
+                        .to_string();
+                    if !key.is_empty() && !val.is_empty() {
+                        out.push((key, format!("{prefix}{val}")));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn scan_dir(root: &Path) -> Graph {
+    scan_dir_with_inv(root, None)
+}
+
+pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
+    let mut g = Graph::default();
+    let mut files_data: Vec<FileData> = Vec::new();
+    let mut sym_by_name: FxHashMap<String, Vec<u32>> = FxHashMap::default();
+    let mut file_by_stem: FxHashMap<String, u32> = FxHashMap::default();
+    let mut file_by_rel: FxHashMap<String, u32> = FxHashMap::default();
+    let stopwords: FxHashSet<&str> = STOPWORDS.iter().copied().collect();
+    let ignored = load_simple_gitignore(root);
+    let ts_aliases = load_ts_aliases(root);
+
+    walk(
+        root,
+        root,
+        &mut g,
+        &mut files_data,
+        &mut sym_by_name,
+        &mut file_by_stem,
+        &mut file_by_rel,
+        &ignored,
+    );
+
+    // Pass 2: imports (relative + ts aliases first!), barrel re-exports, extends/impl, calls
+    let mut seen_call_targets: FxHashSet<u32> = FxHashSet::default();
+    for fd in &files_data {
+        if fd.lang == Lang::Md {
+            continue;
+        }
+        let mut emitted = 0usize;
+        seen_call_targets.clear();
+        for line in fd.content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || is_comment(trimmed, fd.lang) {
+                continue;
+            }
+            let mut matched_rel = false;
+            if let Some(rel_spec) = extract_relative_import(trimmed, fd.lang) {
+                if let Some(tid) = resolve_rel_spec(&fd.rel, &rel_spec, &file_by_rel) {
+                    let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
+                    g.add_edge(fd.file_id, op, tid);
+                    matched_rel = true;
+                }
+            } else if fd.lang == Lang::Js && !ts_aliases.is_empty() {
+                if let Some(spec) = extract_js_spec(trimmed) {
+                    for (ak, av) in &ts_aliases {
+                        if let Some(rest) = spec.strip_prefix(ak.as_str()) {
+                            let target = format!("{av}{rest}");
+                            if let Some(tid) = resolve_rel_spec("", &target, &file_by_rel) {
+                                let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
+                                g.add_edge(fd.file_id, op, tid);
+                                matched_rel = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if !matched_rel {
+                for imp in extract_imports(trimmed, fd.lang) {
+                    if let Some(&target_file) = file_by_stem.get(&imp) {
+                        g.add_edge(fd.file_id, Op::Import, target_file);
+                        // In C/C++, `#include "Foo.hpp"` also implies dependency on `class Foo`
+                        // when header and class share the same stem (e.g. DspEngine.hpp -> DspEngine).
+                        if fd.lang == Lang::C {
+                            if let Some(ids) = sym_by_name.get(&imp) {
+                                let class_ids: Vec<u32> = ids
+                                    .iter()
+                                    .copied()
+                                    .filter(|&tid| g.nodes[tid as usize].kind == Kind::Class)
+                                    .collect();
+                                if class_ids.len() <= 2 {
+                                    for tid in class_ids {
+                                        g.add_edge(fd.file_id, Op::Import, tid);
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(ids) = sym_by_name.get(&imp) {
+                        if ids.len() == 1 {
+                            g.add_edge(fd.file_id, Op::Import, ids[0]);
+                        }
+                    }
+                }
+            }
+            // Inheritance / impl
+            if let Some(base) = extract_extend(trimmed, fd.lang) {
+                if let Some(ids) = sym_by_name.get(&base) {
+                    if ids.len() <= 2 {
+                        for &tid in ids {
+                            g.add_edge(fd.file_id, Op::Extend, tid);
+                        }
+                    }
+                }
+            }
+            // Calls: ident followed by '(' (zero-alloc)
+            if emitted < MAX_CALLS_PER_FILE {
+                for_each_call(trimmed, |ident| {
+                    if emitted >= MAX_CALLS_PER_FILE || ident.len() < 4 || stopwords.contains(ident) {
+                        return;
+                    }
+                    if let Some(ids) = sym_by_name.get(ident) {
+                        if ids.len() <= 2 {
+                            for &tid in ids {
+                                if (g.nodes[tid as usize].kind == Kind::Fn
+                                    || g.nodes[tid as usize].kind == Kind::Class)
+                                    && seen_call_targets.insert(tid)
+                                {
+                                    g.add_edge(fd.file_id, Op::Call, tid);
+                                    emitted += 1;
+                                }
+                            }
+                        }
+                    }
+                });
+                // Non-call function references (callbacks / function pointers, e.g. `= cb`, `(cb`, `, cb`)
+                // Restricted to unique cross-file Fn symbols (len >= 6) to avoid noise.
+                let b = trimmed.as_bytes();
+                let mut k = 0usize;
+                while k < b.len() && emitted < MAX_CALLS_PER_FILE {
+                    if b[k].is_ascii_alphabetic() || b[k] == b'_' {
+                        let s = k;
+                        k += 1;
+                        while k < b.len() && (b[k].is_ascii_alphanumeric() || b[k] == b'_') {
+                            k += 1;
+                        }
+                        if k - s >= 6 {
+                            let mut prev_i = s;
+                            while prev_i > 0 && (b[prev_i - 1] == b' ' || b[prev_i - 1] == b'\t') {
+                                prev_i -= 1;
+                            }
+                            let prev_ch = if prev_i > 0 { Some(b[prev_i - 1]) } else { None };
+                            let mut next_i = k;
+                            while next_i < b.len() && (b[next_i] == b' ' || b[next_i] == b'\t') {
+                                next_i += 1;
+                            }
+                            let next_ch = b.get(next_i).copied();
+                            if matches!(prev_ch, Some(b'=' | b',' | b'(' | b':'))
+                                && next_ch != Some(b'(')
+                            {
+                                let ident = &trimmed[s..k];
+                                if !stopwords.contains(ident) {
+                                    if let Some(ids) = sym_by_name.get(ident) {
+                                        if ids.len() == 1 {
+                                            let tid = ids[0];
+                                            if g.nodes[tid as usize].kind == Kind::Fn
+                                                && g.nodes[tid as usize].path != fd.rel
+                                                && seen_call_targets.insert(tid)
+                                            {
+                                                g.add_edge(fd.file_id, Op::Call, tid);
+                                                emitted += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // H064: in Go, files in the same directory/package share symbols without explicit imports.
+    // Link small Go packages (2..=12 non-noise files) in a sparse ring + chord so PPR sees package peers.
+    {
+        let mut go_pkgs: FxHashMap<&str, Vec<u32>> = FxHashMap::default();
+        for fd in &files_data {
+            if fd.lang == Lang::Go && !Graph::is_noise_path(&fd.rel) {
+                let dir = fd.rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                go_pkgs.entry(dir).or_default().push(fd.file_id);
+            }
+        }
+        for ids in go_pkgs.values() {
+            let n = ids.len();
+            if !(2..=12).contains(&n) {
+                continue;
+            }
+            for i in 0..n {
+                let a = ids[i];
+                let b = ids[(i + 1) % n];
+                g.add_edge(a, Op::Import, b);
+                if n > 2 {
+                    g.add_edge(b, Op::Import, a);
+                }
+            }
+        }
+    }
+
+    // Single-pass ZINV2 build directly from already-loaded file contents (0 extra open/read!)
+    if let Some(inv_p) = inv_path {
+        let mut docs: Vec<(&str, &str)> = files_data
+            .iter()
+            .filter(|fd| fd.lang != Lang::Md && !Graph::is_noise_path(&fd.rel))
+            .map(|fd| (fd.rel.as_str(), fd.content.as_str()))
+            .collect();
+        docs.sort_by(|a, b| a.0.cmp(b.0));
+        let _ = crate::intel::build_inv_from_mem(&docs, inv_p);
+    }
+
+    g.reorder_by_pagerank()
+}
+

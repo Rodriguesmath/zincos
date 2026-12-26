@@ -1,0 +1,678 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(test)]
+use std::fs;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Ultra-fast non-cryptographic hasher (rustc FxHash pattern, 0 external deps).
+#[derive(Default)]
+pub struct FxHasher {
+    hash: u64,
+}
+
+const FX_K: u64 = 0x517cc1b727220a95;
+
+impl FxHasher {
+    #[inline]
+    fn add_to_hash(&mut self, i: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ i).wrapping_mul(FX_K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            self.add_to_hash(u64::from_ne_bytes(bytes[..8].try_into().unwrap()));
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            self.add_to_hash(u32::from_ne_bytes(bytes[..4].try_into().unwrap()) as u64);
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            self.add_to_hash(u16::from_ne_bytes(bytes[..2].try_into().unwrap()) as u64);
+            bytes = &bytes[2..];
+        }
+        if let Some(&b) = bytes.first() {
+            self.add_to_hash(b as u64);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_to_hash(i as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_to_hash(i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_to_hash(i as u64);
+    }
+}
+
+pub type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
+
+#[inline]
+pub fn write_varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push(((v as u8) & 0x7f) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+#[inline]
+pub fn read_varint(data: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut res = 0u32;
+    let mut shift = 0u32;
+    while *pos < data.len() {
+        let b = data[*pos];
+        *pos += 1;
+        res |= ((b & 0x7f) as u32) << shift;
+        if b < 0x80 {
+            return Some(res);
+        }
+        shift += 7;
+        if shift >= 35 {
+            return None;
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Class,
+    Fn,
+    Type,
+    Heading,
+    Val,
+}
+
+impl Kind {
+    pub fn as_char(self) -> char {
+        match self {
+            Kind::File => 'F',
+            Kind::Class => 'C',
+            Kind::Fn => 'f',
+            Kind::Type => 't',
+            Kind::Heading => 'm',
+            Kind::Val => 'v',
+        }
+    }
+
+    pub fn from_char(c: char) -> Option<Self> {
+        match c {
+            'F' => Some(Kind::File),
+            'C' => Some(Kind::Class),
+            'f' => Some(Kind::Fn),
+            't' => Some(Kind::Type),
+            'm' => Some(Kind::Heading),
+            'v' => Some(Kind::Val),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Op {
+    Call,
+    Import,
+    Extend,
+    Define,
+    Export,
+}
+
+impl Op {
+    pub fn as_char(self) -> char {
+        match self {
+            Op::Call => '>',
+            Op::Import => 'i',
+            Op::Extend => 'e',
+            Op::Define => 'd',
+            Op::Export => 'x',
+        }
+    }
+
+    pub fn from_char(c: char) -> Option<Self> {
+        match c {
+            '>' => Some(Op::Call),
+            'i' => Some(Op::Import),
+            'e' => Some(Op::Extend),
+            'd' => Some(Op::Define),
+            'x' => Some(Op::Export),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub id: u32,
+    pub kind: Kind,
+    pub name: String,
+    pub path: String,
+    pub line: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Edge {
+    pub src: u32,
+    pub op: Op,
+    pub dst: u32,
+}
+
+impl Edge {
+    fn as_key(self) -> u64 {
+        ((self.src as u64) << 36) | ((self.dst as u64) << 4) | (self.op as u64)
+    }
+}
+
+#[derive(Default)]
+pub struct Graph {
+    pub nodes: Vec<Node>,
+    pub edges: Vec<Edge>,
+    pub out_adj: Vec<Vec<(Op, u32)>>,
+    pub in_adj: Vec<Vec<(Op, u32)>>,
+    pub files: usize,
+    edge_set: FxHashSet<u64>,
+}
+
+impl Graph {
+    pub fn add_node(&mut self, kind: Kind, name: String, path: String, line: u32) -> u32 {
+        let id = self.nodes.len() as u32;
+        if kind == Kind::File {
+            self.files += 1;
+        }
+        self.nodes.push(Node { id, kind, name, path, line });
+        self.out_adj.push(Vec::new());
+        self.in_adj.push(Vec::new());
+        id
+    }
+
+    pub fn add_edge(&mut self, src: u32, op: Op, dst: u32) {
+        if src == dst || src as usize >= self.nodes.len() || dst as usize >= self.nodes.len() {
+            return;
+        }
+        let e = Edge { src, op, dst };
+        if self.edge_set.insert(e.as_key()) {
+            self.edges.push(e);
+            self.out_adj[src as usize].push((op, dst));
+            self.in_adj[dst as usize].push((op, src));
+        }
+    }
+
+    pub fn degree(&self, id: u32) -> usize {
+        self.out_adj[id as usize].len() + self.in_adj[id as usize].len()
+    }
+
+    pub fn bfs(&self, start: u32, max_depth: usize, outgoing: bool, limit: usize) -> (Vec<u32>, Vec<Edge>) {
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        let mut edges = Vec::new();
+        let mut q = VecDeque::new();
+        if start as usize >= self.nodes.len() {
+            return (order, edges);
+        }
+        seen.insert(start);
+        order.push(start);
+        q.push_back((start, 0usize));
+        while let Some((u, d)) = q.pop_front() {
+            if d >= max_depth || order.len() >= limit {
+                continue;
+            }
+            let nbrs = if outgoing {
+                &self.out_adj[u as usize]
+            } else {
+                &self.in_adj[u as usize]
+            };
+            for &(op, v) in nbrs {
+                let e = if outgoing {
+                    Edge { src: u, op, dst: v }
+                } else {
+                    Edge { src: v, op, dst: u }
+                };
+                if seen.insert(v) {
+                    if order.len() >= limit {
+                        break;
+                    }
+                    order.push(v);
+                    edges.push(e);
+                    q.push_back((v, d + 1));
+                } else if order.len() < limit {
+                    edges.push(e);
+                }
+            }
+        }
+        (order, edges)
+    }
+
+    pub fn shortest_path(&self, src: u32, dst: u32) -> Option<(Vec<u32>, Vec<Edge>, bool)> {
+        if src as usize >= self.nodes.len() || dst as usize >= self.nodes.len() {
+            return None;
+        }
+        if src == dst {
+            return Some((vec![src], vec![], true));
+        }
+        if let Some((nodes, edges)) = self.find_path(src, dst, true) {
+            return Some((nodes, edges, true));
+        }
+        self.find_path(src, dst, false).map(|(n, e)| (n, e, false))
+    }
+
+    fn find_path(&self, src: u32, dst: u32, directed: bool) -> Option<(Vec<u32>, Vec<Edge>)> {
+        let mut prev: HashMap<u32, (u32, Edge)> = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut q = VecDeque::new();
+        seen.insert(src);
+        q.push_back(src);
+        while let Some(u) = q.pop_front() {
+            if u == dst {
+                let mut nodes = vec![dst];
+                let mut edges = Vec::new();
+                let mut cur = dst;
+                while cur != src {
+                    let &(p, e) = prev.get(&cur)?;
+                    edges.push(e);
+                    nodes.push(p);
+                    cur = p;
+                }
+                nodes.reverse();
+                edges.reverse();
+                return Some((nodes, edges));
+            }
+            for &(op, v) in &self.out_adj[u as usize] {
+                if seen.insert(v) {
+                    prev.insert(v, (u, Edge { src: u, op, dst: v }));
+                    q.push_back(v);
+                }
+            }
+            if !directed {
+                for &(op, v) in &self.in_adj[u as usize] {
+                    if seen.insert(v) {
+                        prev.insert(v, (u, Edge { src: v, op, dst: u }));
+                        q.push_back(v);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn is_noise_path(p: &str) -> bool {
+        Self::is_noise_path_inner(p, true)
+    }
+
+    pub fn is_non_test_noise(p: &str) -> bool {
+        Self::is_noise_path_inner(p, false)
+    }
+
+    fn is_noise_path_inner(p: &str, include_tests: bool) -> bool {
+        // Zero-alloc ASCII case-insensitive check
+        let mut parts = p.split('/').peekable();
+        while let Some(seg) = parts.next() {
+            let is_last = parts.peek().is_none();
+            if !is_last {
+                if (include_tests
+                    && (seg.eq_ignore_ascii_case("tests")
+                        || seg.eq_ignore_ascii_case("testing")
+                        || seg.eq_ignore_ascii_case("test")
+                        || seg.eq_ignore_ascii_case("testutils")
+                        || seg.eq_ignore_ascii_case("mocks")
+                        || seg.eq_ignore_ascii_case("testdata")
+                        || seg.eq_ignore_ascii_case("fixtures")))
+                    || seg.eq_ignore_ascii_case("extern")
+                    || seg.eq_ignore_ascii_case("vendor")
+                    || seg.eq_ignore_ascii_case("_vendor")
+                    || seg.eq_ignore_ascii_case("vendored")
+                    || seg.eq_ignore_ascii_case("third_party")
+                    || seg.eq_ignore_ascii_case("3rdparty")
+                    || seg.eq_ignore_ascii_case("examples")
+                    || seg.eq_ignore_ascii_case("example")
+                    || seg.eq_ignore_ascii_case("doc")
+                    || seg.eq_ignore_ascii_case("docs")
+                    || seg.eq_ignore_ascii_case("benchmarks")
+                    || seg.eq_ignore_ascii_case("benchmark")
+                    || seg.eq_ignore_ascii_case("benches")
+                    || seg.eq_ignore_ascii_case("galleries")
+                    || seg.eq_ignore_ascii_case("gallery")
+                    || seg.eq_ignore_ascii_case("demos")
+                    || seg.eq_ignore_ascii_case("demo")
+                    || seg.eq_ignore_ascii_case("notebooks")
+                    || seg.eq_ignore_ascii_case("tutorials")
+                    || seg.eq_ignore_ascii_case("tutorial")
+                    || seg.eq_ignore_ascii_case("release")
+                {
+                    return true;
+                }
+            } else {
+                let b = seg.as_bytes();
+                let starts = |pre: &[u8]| b.len() >= pre.len() && b[..pre.len()].eq_ignore_ascii_case(pre);
+                let ends = |suf: &[u8]| b.len() >= suf.len() && b[b.len() - suf.len()..].eq_ignore_ascii_case(suf);
+                if (include_tests
+                    && (starts(b"test_")
+                        || starts(b"mock_")
+                        || ends(b"_test.go")
+                        || ends(b"_test.rs")
+                        || ends(b"_test.js")
+                        || ends(b"_test.ts")))
+                    || ends(b".md")
+                    || ends(b".min.js")
+                    || ends(b".bundle.js")
+                    || (ends(b".js") && (starts(b"jquery") || starts(b"bootstrap")))
+                    || seg.eq_ignore_ascii_case("fabfile.py")
+                    || seg.eq_ignore_ascii_case("print_versions.py")
+                    || seg.eq_ignore_ascii_case("show_versions.py")
+                {
+                    return true;
+                }
+                if seg.len() >= 6 {
+                    let low = seg.to_ascii_lowercase();
+                    if low.contains("changelog")
+                        || low.contains(".stories.")
+                        || (include_tests && (low.contains(".test.") || low.contains(".spec.")))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn is_noise_node(&self, id: u32) -> bool {
+        let n = &self.nodes[id as usize];
+        if n.kind == Kind::Heading {
+            return true;
+        }
+        Self::is_noise_path(&n.path)
+    }
+
+    pub fn top_hubs(&self, limit: usize, kind_filter: Option<Kind>) -> Vec<u32> {
+        let ranks = self.pagerank(20, 0.85);
+        let mut ids: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|n| !self.is_noise_node(n.id) && kind_filter.is_none_or(|k| n.kind == k))
+            .map(|n| n.id)
+            .collect();
+        ids.sort_by(|&a, &b| {
+            ranks[b as usize]
+                .partial_cmp(&ranks[a as usize])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(self.degree(b).cmp(&self.degree(a)))
+                .then(a.cmp(&b))
+        });
+        ids.truncate(limit);
+        ids
+    }
+
+    /// Global denoised PageRank (damping=0.85).
+    pub fn pagerank(&self, iters: usize, damping: f32) -> Vec<f32> {
+        self.pagerank_seeded(iters, damping, None)
+    }
+
+    /// Personalized PageRank (PPR) when `seeds` is Some(normalized weights), or global denoised PR.
+    pub fn pagerank_seeded(&self, iters: usize, damping: f32, seeds: Option<&[f32]>) -> Vec<f32> {
+        let n = self.nodes.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut teleport = vec![0.0f32; n];
+        if let Some(s) = seeds {
+            let sum: f32 = s.iter().copied().sum();
+            if sum > 0.0 {
+                let inv_sum = 1.0 / sum;
+                // Forward Push (Andersen et al. / SpeedPPR Gauss-Seidel) for seeded PPR:
+                // only expands active nodes with residual/deg > eps instead of 16 global sweeps.
+                let alpha = 1.0 - damping;
+                let eps = 1e-4f32;
+                let mut pi = vec![0.0f32; n];
+                let mut res = vec![0.0f32; n];
+                let mut in_q = vec![false; n];
+                let mut q = VecDeque::new();
+                for (i, &w) in s.iter().enumerate() {
+                    if w > 0.0 {
+                        let rw = w * inv_sum;
+                        res[i] = rw;
+                        let deg = self.out_adj[i].len() + self.in_adj[i].len();
+                        if deg == 0 || rw > eps * deg as f32 {
+                            in_q[i] = true;
+                            q.push_back(i);
+                        }
+                    }
+                }
+                let max_pushes = (n * 8).max(2048);
+                let mut pushes = 0usize;
+                while let Some(u) = q.pop_front() {
+                    in_q[u] = false;
+                    let ru = res[u];
+                    if ru <= 0.0 {
+                        continue;
+                    }
+                    res[u] = 0.0;
+                    pi[u] += alpha * ru;
+                    let deg = self.out_adj[u].len() + self.in_adj[u].len();
+                    if deg > 0 && pushes < max_pushes {
+                        pushes += 1;
+                        let push_val = damping * ru / deg as f32;
+                        for &(_, v) in &self.out_adj[u] {
+                            let vi = v as usize;
+                            res[vi] += push_val;
+                            if !in_q[vi] {
+                                let vd = self.out_adj[vi].len() + self.in_adj[vi].len();
+                                if vd == 0 || res[vi] > eps * vd as f32 {
+                                    in_q[vi] = true;
+                                    q.push_back(vi);
+                                }
+                            }
+                        }
+                        for &(_, v) in &self.in_adj[u] {
+                            let vi = v as usize;
+                            res[vi] += push_val;
+                            if !in_q[vi] {
+                                let vd = self.out_adj[vi].len() + self.in_adj[vi].len();
+                                if vd == 0 || res[vi] > eps * vd as f32 {
+                                    in_q[vi] = true;
+                                    q.push_back(vi);
+                                }
+                            }
+                        }
+                    }
+                }
+                return pi;
+            }
+        }
+        if teleport.iter().all(|&x| x == 0.0) {
+            let active: Vec<usize> = (0..n).filter(|&i| !self.is_noise_node(i as u32)).collect();
+            if !active.is_empty() {
+                let w = 1.0 / active.len() as f32;
+                for i in active {
+                    teleport[i] = w;
+                }
+            } else {
+                let w = 1.0 / n as f32;
+                teleport.fill(w);
+            }
+        }
+
+        let mut rank = teleport.clone();
+        let mut next = vec![0.0f32; n];
+        for _ in 0..iters {
+            for i in 0..n {
+                next[i] = (1.0 - damping) * teleport[i];
+            }
+            let mut dangling = 0.0f32;
+            for (u, &r) in rank.iter().enumerate().take(n) {
+                if seeds.is_none() && self.is_noise_node(u as u32) {
+                    continue;
+                }
+                let nbrs_out = &self.out_adj[u];
+                let nbrs_in = &self.in_adj[u];
+                let deg = nbrs_out.len() + nbrs_in.len();
+                if deg == 0 {
+                    dangling += r;
+                    continue;
+                }
+                let share = damping * r / deg as f32;
+                for &(_, v) in nbrs_out {
+                    next[v as usize] += share;
+                }
+                for &(_, v) in nbrs_in {
+                    next[v as usize] += share;
+                }
+            }
+            let d_share = damping * dangling;
+            for i in 0..n {
+                next[i] += d_share * teleport[i];
+            }
+            std::mem::swap(&mut rank, &mut next);
+        }
+        rank
+    }
+
+    /// Deterministic k-core decomposition (O(V+E) iterative peeling) over non-noise nodes.
+    pub fn top_kcore(&self, limit: usize) -> Vec<(u32, usize)> {
+        let n = self.nodes.len();
+        let mut deg = vec![0usize; n];
+        let mut active = vec![false; n];
+        let mut remaining = 0usize;
+        for u in 0..n {
+            if self.is_noise_node(u as u32) {
+                continue;
+            }
+            let mut d = 0usize;
+            for &(_, v) in self.out_adj[u].iter().chain(self.in_adj[u].iter()) {
+                if !self.is_noise_node(v) {
+                    d += 1;
+                }
+            }
+            deg[u] = d;
+            active[u] = true;
+            remaining += 1;
+        }
+        let mut core = vec![0usize; n];
+        let mut k = 0usize;
+        while remaining > 0 {
+            let mut min_d = usize::MAX;
+            for u in 0..n {
+                if active[u] && deg[u] < min_d {
+                    min_d = deg[u];
+                }
+            }
+            if min_d > k {
+                k = min_d;
+            }
+            let mut stack: Vec<usize> = (0..n).filter(|&u| active[u] && deg[u] <= k).collect();
+            while let Some(u) = stack.pop() {
+                if !active[u] {
+                    continue;
+                }
+                active[u] = false;
+                core[u] = k;
+                remaining -= 1;
+                for &(_, v) in self.out_adj[u].iter().chain(self.in_adj[u].iter()) {
+                    let vi = v as usize;
+                    if active[vi] && deg[vi] > 0 {
+                        deg[vi] -= 1;
+                        if deg[vi] <= k {
+                            stack.push(vi);
+                        }
+                    }
+                }
+            }
+        }
+        let mut res: Vec<(u32, usize)> = (0..n)
+            .filter(|&u| !self.is_noise_node(u as u32) && core[u] > 0)
+            .map(|u| (u as u32, core[u]))
+            .collect();
+        res.sort_by(|a, b| b.1.cmp(&a.1).then(self.degree(b.0).cmp(&self.degree(a.0))).then(a.0.cmp(&b.0)));
+        res.truncate(limit);
+        res
+    }
+
+    /// Reassign node IDs in descending denoised PageRank order so real code hubs get 1-char IDs (0..z).
+    pub fn reorder_by_pagerank(&self) -> Self {
+        let n = self.nodes.len();
+        if n <= 1 {
+            let mut g = Graph::default();
+            for node in &self.nodes {
+                g.add_node(node.kind, node.name.clone(), node.path.clone(), node.line);
+            }
+            for e in &self.edges {
+                g.add_edge(e.src, e.op, e.dst);
+            }
+            return g;
+        }
+        let ranks = self.pagerank(8, 0.85);
+        let noise: Vec<bool> = (0..n as u32).map(|i| self.is_noise_node(i)).collect();
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.sort_unstable_by(|&a, &b| {
+            noise[a as usize]
+                .cmp(&noise[b as usize])
+                .then(
+                    ranks[b as usize]
+                        .partial_cmp(&ranks[a as usize])
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
+                .then(self.degree(b).cmp(&self.degree(a)))
+                .then(a.cmp(&b))
+        });
+        let mut remap = vec![0u32; n];
+        let mut nodes = Vec::with_capacity(n);
+        for (new_id, &old_id) in order.iter().enumerate() {
+            remap[old_id as usize] = new_id as u32;
+            let node = &self.nodes[old_id as usize];
+            nodes.push(Node {
+                id: new_id as u32,
+                kind: node.kind,
+                name: node.name.clone(),
+                path: node.path.clone(),
+                line: node.line,
+            });
+        }
+        let mut out_deg = vec![0u32; n];
+        let mut in_deg = vec![0u32; n];
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for e in &self.edges {
+            let s = remap[e.src as usize];
+            let d = remap[e.dst as usize];
+            edges.push(Edge { src: s, op: e.op, dst: d });
+            out_deg[s as usize] += 1;
+            in_deg[d as usize] += 1;
+        }
+        let mut out_adj = Vec::with_capacity(n);
+        let mut in_adj = Vec::with_capacity(n);
+        for i in 0..n {
+            out_adj.push(Vec::with_capacity(out_deg[i] as usize));
+            in_adj.push(Vec::with_capacity(in_deg[i] as usize));
+        }
+        for e in &edges {
+            out_adj[e.src as usize].push((e.op, e.dst));
+            in_adj[e.dst as usize].push((e.op, e.src));
+        }
+        Graph {
+            nodes,
+            edges,
+            out_adj,
+            in_adj,
+            files: self.files,
+            edge_set: FxHashSet::default(), // already deduplicated
+        }
+    }
+}
+
+
+mod codec;
+mod fast_loc;
+#[cfg(test)]
+mod tests;
+
+pub use fast_loc::{from_b36, to_b36, FastLocGraph, OwnedFastLoc, PprScratch};

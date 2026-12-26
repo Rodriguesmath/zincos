@@ -186,7 +186,7 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
                 if let Some(cand) = g.shortest_path(anchor, target) {
                     let better = best
                         .as_ref()
-                        .map_or(true, |b| cand.0.len() < b.0.len() || (cand.0.len() == b.0.len() && cand.2 && !b.2));
+                        .is_none_or(|b| cand.0.len() < b.0.len() || (cand.0.len() == b.0.len() && cand.2 && !b.2));
                     if better {
                         best = Some(cand);
                     }
@@ -399,7 +399,7 @@ pub fn fmt_nodes(g: &Graph, ids: &[u32], with_degree: bool) -> String {
         .into_iter()
         .filter(|(d, c)| *c >= 2 && (*c * (d.len().saturating_sub(3))) > d.len() + 4)
         .collect();
-    dirs.sort_by(|a, b| (b.1 * b.0.len()).cmp(&(a.1 * a.0.len())));
+    dirs.sort_by_key(|a| std::cmp::Reverse(a.1 * a.0.len()));
     dirs.truncate(6);
 
     let mut dir_map: HashMap<&str, String> = HashMap::new();

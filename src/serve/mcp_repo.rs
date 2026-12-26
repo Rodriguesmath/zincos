@@ -1,0 +1,502 @@
+use super::bundle::{bundle_path_for, write_bundle};
+use super::daemon::json_esc_local;
+use crate::session::{file_mtime_ns, SessionId, SessionManager, SessionState};
+use super::mcp_envelope::resolve_repo_path;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub(super) fn infer_repo_from_abs_hint(hint: &str) -> Option<PathBuf> {
+    let raw = hint.split(':').next().unwrap_or(hint).trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = Path::new(raw);
+    if !p.is_absolute() {
+        return None;
+    }
+    let mut cur = if p.is_file() { p.parent()? } else { p };
+    loop {
+        if cur.join(".git").exists() || cur.join(".zincos/idx").exists() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+pub(super) fn repo_idx_pair(rp: PathBuf) -> (PathBuf, PathBuf) {
+    let git_idx = rp.join(".git/zincos/idx");
+    if git_idx.exists() {
+        return (git_idx, rp);
+    }
+    let dot_idx = rp.join(".zincos/idx");
+    if dot_idx.exists() {
+        return (dot_idx, rp);
+    }
+    (git_idx, rp)
+}
+
+pub(super) fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> (PathBuf, PathBuf) {
+    if let Some(repo) = args.get("repo").and_then(crate::json::Value::as_str) {
+        return repo_idx_pair(PathBuf::from(repo));
+    }
+    // Safe inference only from unambiguous absolute path/target/spec/paths[0] inside a repo root.
+    for key in ["path", "target", "spec"] {
+        if let Some(hint) = args.get(key).and_then(crate::json::Value::as_str) {
+            if let Some(inferred) = infer_repo_from_abs_hint(hint) {
+                return repo_idx_pair(inferred);
+            }
+        }
+    }
+    if let Some(crate::json::Value::Arr(arr)) = args.get("paths") {
+        for item in arr {
+            if let Some(hint) = item.as_str() {
+                if let Some(inferred) = infer_repo_from_abs_hint(hint) {
+                    return repo_idx_pair(inferred);
+                }
+            }
+        }
+    }
+    let root = infer_repo_root(default_idx).unwrap_or_else(|| PathBuf::from("."));
+    (default_idx.to_path_buf(), root)
+}
+
+pub(super) fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
+    // Expect `<root>/.git/zincos/idx` or `<root>/.zincos/idx`
+    let non_empty_parent = |p: &Path| {
+        p.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            }
+        })
+    };
+    let p1 = idx_path.parent()?;
+    if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
+        let p2 = p1.parent()?;
+        if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
+            return non_empty_parent(p2);
+        }
+    }
+    if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
+        return non_empty_parent(p1);
+    }
+    None
+}
+
+/// Auto-build index + ZBND1 bundle on first MCP miss — strictly gated on `<root>/.git`
+/// so we never accidentally scan `/` or `$HOME`. Also upgrades legacy pre-ZINV3 / missing-bundle
+/// indexes automatically when `<root>/.git` exists.
+pub(super) fn ensure_mcp_idx(idx_path: &Path) -> Result<(), String> {
+    if idx_path.exists() {
+        let bnd = bundle_path_for(idx_path);
+        if bnd.is_file() {
+            return Ok(());
+        }
+        let inv = PathBuf::from(format!("{}.inv", idx_path.display()));
+        if let Ok(mut f) = File::open(&inv) {
+            let mut magic = [0u8; 5];
+            if f.read_exact(&mut magic).is_ok() && &magic == b"ZINV3" {
+                return Ok(());
+            }
+        }
+        if let Some(root) = infer_repo_root(idx_path) {
+            if root.join(".git").exists() {
+                return rebuild_mcp_idx(idx_path);
+            }
+        }
+        return Ok(());
+    }
+    rebuild_mcp_idx(idx_path)
+}
+
+pub(super) fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
+    let Some(root) = infer_repo_root(idx_path) else {
+        return Err(format!("Index not ready at {}. Run `zincos b .` first.", idx_path.display()));
+    };
+    if !root.join(".git").exists() {
+        return Err(format!(
+            "No .git directory at {}. Pass explicit `repo` parameter or run `zincos b <dir>` first.",
+            root.display()
+        ));
+    }
+    if let Some(parent) = idx_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let inv = PathBuf::from(format!("{}.inv", idx_path.display()));
+    let g = crate::scan::scan_dir_with_inv(&root, Some(&inv));
+    g.save(idx_path).map_err(|e| format!("save idx:{e}"))?;
+    let hist = PathBuf::from(format!("{}.hist", idx_path.display()));
+    crate::intel::build_hist_index(&root, &hist);
+    if let Err(e) = write_bundle(idx_path) {
+        let _ = fs::remove_file(bundle_path_for(idx_path));
+        return Err(format!("write bundle: {e}"));
+    }
+    let mt_path = PathBuf::from(format!("{}.mtimes", idx_path.display()));
+    let manifest = format!(
+        "#zincos-schema={}\n{}",
+        crate::INDEX_SCHEMA_VER,
+        crate::intel::compute_manifest(&root)
+    );
+    let _ = fs::write(&mt_path, manifest);
+    Ok(())
+}
+
+pub(super) fn is_parent_multi_repo_workspace(dir: &Path) -> bool {
+    if dir.join(".git").exists() || dir.join(".zincos/idx").exists() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut child_repos = 0usize;
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() && (p.join(".git").exists() || p.join(".zincos/idx").exists()) {
+            child_repos += 1;
+            if child_repos >= 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn is_forbidden_system_root(canon: &Path) -> bool {
+    if canon.join(".git").exists() {
+        return false;
+    }
+    let s = canon.to_string_lossy();
+    if s == "/" {
+        return true;
+    }
+    const FORBIDDEN_PREFIXES: &[&str] = &[
+        "/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib",
+        "/lib64", "/var", "/run",
+    ];
+    FORBIDDEN_PREFIXES
+        .iter()
+        .any(|p| s == *p || s.starts_with(&format!("{p}/")))
+}
+
+pub(super) fn validate_mcp_repo_dir(canon: &Path) -> Result<(), String> {
+    if is_forbidden_system_root(canon) {
+        return Err(format!(
+            "repo root is not an allowed repository directory: {}",
+            canon.display()
+        ));
+    }
+    if canon.join(".git").exists() || canon.join(".zincos").exists() {
+        return Ok(());
+    }
+    let tmp = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    if canon.starts_with(&tmp) {
+        return Ok(());
+    }
+    if is_parent_multi_repo_workspace(canon) {
+        return Err(format!(
+            "repo root '{}' is a multi-repo workspace, not a repository",
+            canon.display()
+        ));
+    }
+    Err(format!(
+        "repo root is not a repository (missing .git or .zincos): {}",
+        canon.display()
+    ))
+}
+
+/// Validate explicit `repo` argument if supplied.
+/// Returns `Ok(None)` when absent/null, `Ok(Some(canon_dir))` when valid, or `Err((is_invalid_param, msg))`.
+pub(super) fn parse_explicit_repo_arg(args: &crate::json::Value) -> Result<Option<PathBuf>, (bool, String)> {
+    match args.get("repo") {
+        None | Some(crate::json::Value::Null) => Ok(None),
+        Some(crate::json::Value::Str(s)) if !s.trim().is_empty() => {
+            let p = PathBuf::from(s.trim());
+            let canon = fs::canonicalize(&p)
+                .map_err(|_| (false, format!("repo root not found: {}", p.display())))?;
+            if !canon.is_dir() {
+                return Err((false, format!("repo root is not a directory: {}", p.display())));
+            }
+            validate_mcp_repo_dir(&canon).map_err(|e| (false, e))?;
+            Ok(Some(canon))
+        }
+        Some(_) => Err((true, "invalid param 'repo': expected non-empty string".to_string())),
+    }
+}
+
+/// Unified repo resolution for MCP tools (`explicit repo > session repo > abs-path repo > default_idx repo > error`).
+pub(super) fn resolve_mcp_repo_for_tool(
+    default_idx: &Path,
+    session: &SessionState,
+    explicit_repo: Option<&Path>,
+    abs_hints: &[PathBuf],
+) -> Result<(PathBuf, PathBuf), String> {
+    if let Some(repo) = explicit_repo {
+        return Ok(repo_idx_pair(repo.to_path_buf()));
+    }
+    if let Some(ref srepo) = session.active_repo {
+        if srepo.is_dir() {
+            return Ok(repo_idx_pair(srepo.clone()));
+        }
+    }
+    for hint in abs_hints {
+        if hint.is_absolute() {
+            if let Some(inferred) = crate::grep::find_repo_root_ancestry(hint) {
+                return Ok(repo_idx_pair(inferred));
+            }
+        }
+    }
+    let inferred_default = infer_repo_root(default_idx);
+    // If an explicit custom index file was supplied (`zincos mcp -i /tmp/.../foo.idx`) and exists,
+    // honor it even when launched from a multi-repo parent workspace.
+    if inferred_default.is_none() && default_idx.is_file() {
+        let root = default_idx
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let canon = fs::canonicalize(&root).unwrap_or(root);
+        return Ok((default_idx.to_path_buf(), canon));
+    }
+    let default_root = inferred_default.unwrap_or_else(|| PathBuf::from("."));
+    let canon_default = fs::canonicalize(&default_root).unwrap_or(default_root.clone());
+    if is_parent_multi_repo_workspace(&canon_default) {
+        return Err(format!(
+            "missing repository context: pass explicit 'repo' parameter (workspace '{}' is not a repository)",
+            canon_default.display()
+        ));
+    }
+    Ok((default_idx.to_path_buf(), canon_default))
+}
+
+pub(super) fn normalize_output_header_path(out: String, abs_path: &Path, rel: &str) -> String {
+    let abs_s = abs_path.to_string_lossy();
+    if let Some(rest) = out.strip_prefix(abs_s.as_ref()) {
+        return format!("{rel}{rest}");
+    }
+    out
+}
+
+pub(super) fn mcp_tools_list_json() -> &'static str {
+    concat!(
+        r#"{"tools":["#,
+        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"concise":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["query"]}},"#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["query"]}},"#,
+        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["task"]}},"#,
+        r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"compact":{"type":"boolean","default":true},"sid":{"type":"integer"}},"required":["path"]}},"#,
+        r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"delta":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}}}},"#,
+        r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"sid":{"type":"integer"}},"required":["target"]}},"#,
+        r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false},"sid":{"type":"integer"}}}},"#,
+        r#"{"name":"zincos_grep","description":"Fast literal/regex search (case-insensitive by default, a|b alternation, multi-path, globs, context, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"path":{"type":"string","default":"."},"paths":{"type":"array","items":{"type":"string"},"description":"Optional list of directories/files to search (overrides path)."},"files_only":{"type":"boolean","default":false,"description":"Emit matching file paths only (-l; mutually exclusive with count)."},"count":{"type":"boolean","default":false,"description":"Emit hit counts per file (-c; mutually exclusive with files_only)."},"code_only":{"type":"boolean","default":false},"hidden":{"type":"boolean","default":false,"description":"Include hidden files/dirs while still excluding .git, .gitignore, and secrets."},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."},"rank":{"type":"boolean","default":false},"per_file":{"type":"integer","default":0},"regex":{"type":"boolean","default":false,"description":"Opt-in bounded Thompson-NFA regex (., [], *, +, ?, {m,n}, ^, $, \\b/\\B, |, (...), (?:...), \\d/\\w/\\s)."},"glob":{"type":"string","description":"Include glob (or !<pat> to exclude)."},"globs":{"type":"array","items":{"type":"string"},"description":"Repeatable include/exclude globs (prefix ! to exclude)."},"context":{"type":"integer","default":0,"minimum":0,"maximum":5,"description":"Context lines around each hit (max 5)."},"whole_word":{"type":"boolean","default":false},"case_sensitive":{"type":"boolean","default":false},"no_trunc":{"type":"boolean","default":false,"description":"Do not truncate matching lines at 120 chars."},"sid":{"type":"integer"}},"required":["pattern"]}},"#,
+        r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation, --all, and include/exclude globs).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"path":{"type":"string","default":"."},"paths":{"type":"array","items":{"type":"string"},"description":"Optional list of directories/files to search (overrides path)."},"hidden":{"type":"boolean","default":false,"description":"Include hidden files/dirs while still excluding .git, .gitignore, and secrets."},"all":{"type":"boolean","default":false,"description":"Return all matching files instead of capping output at 50."},"glob":{"type":"string","description":"Include glob (or !<pat> to exclude)."},"globs":{"type":"array","items":{"type":"string"},"description":"Repeatable include/exclude globs (prefix ! to exclude)."},"sid":{"type":"integer"}},"required":["pattern"]}},"#,
+        r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5},"sid":{"type":"integer"}},"required":["action"]}},"#,
+        r#"{"name":"zincos_counterfactual","description":"Simulate reverse-dependency blast radius (callers, tests, co-change peers, blind spots) for a file or symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string","description":"File path or symbol name to simulate."},"depth":{"type":"integer","default":2,"minimum":1,"maximum":4},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"sid":{"type":"integer"}},"required":["target"]}},"#,
+        r#"{"name":"zincos_temporal","description":"Build temporal structural profile (co-change peers, commit message tokens, recent git commits) for a repository file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative file path."},"limit":{"type":"integer","default":10,"minimum":1,"maximum":20},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"sid":{"type":"integer"}},"required":["path"]}},"#,
+        r#"{"name":"zincos_session","description":"Open, close, inspect, reset, save, load, or view aggregate metrics for runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset","save","load","open","close","metrics"],"default":"status","description":"Session operation: status (default), reset, save, load, open, close, or metrics."},"repo":{"type":"string","description":"Optional repo root path (on open/status: binds or reports repo; on reset: invalidates only that repo's ledger and comp_cache)."},"session_id":{"type":"string","description":"Optional session ID for save/load (default: \"default\")."},"sid":{"type":"integer"},"ttl_secs":{"type":"integer"}}}}"#,
+        r#"]}"#
+    )
+}
+
+pub(super) fn mcp_error(id: &str, code: i32, msg: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{code},"message":"{}"}}}}"#,
+        json_esc_local(msg)
+    )
+}
+
+pub(super) fn mcp_tool_result(id: &str, text: &str, is_error: bool) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{}"}}],"isError":{is_error}}}}}"#,
+        json_esc_local(text)
+    )
+}
+
+pub(super) fn req_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<&'a str, String> {
+    match args.get(key) {
+        Some(crate::json::Value::Str(s)) if !s.is_empty() => Ok(s.as_str()),
+        Some(_) => Err(format!("invalid param '{key}': expected non-empty string")),
+        None => Err(format!("missing required param '{key}'")),
+    }
+}
+
+pub(super) fn opt_usize(args: &crate::json::Value, key: &str, default: usize) -> Result<usize, String> {
+    match args.get(key) {
+        None | Some(crate::json::Value::Null) => Ok(default),
+        Some(v) => v.as_usize().ok_or_else(|| format!("invalid param '{key}': expected non-negative integer")),
+    }
+}
+
+pub(super) fn opt_bool(args: &crate::json::Value, key: &str, default: bool) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(crate::json::Value::Null) => Ok(default),
+        Some(v) => v.as_bool().ok_or_else(|| format!("invalid param '{key}': expected boolean")),
+    }
+}
+
+pub(super) fn opt_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(crate::json::Value::Null) => Ok(None),
+        Some(crate::json::Value::Str(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(format!("invalid param '{key}': expected string")),
+    }
+}
+
+pub(super) fn opt_exact(args: &crate::json::Value, q: &str) -> Result<bool, String> {
+    match args.get("exact") {
+        None | Some(crate::json::Value::Null) => Ok(
+            crate::planner::plan_retrieval(q, 0, false).strategy
+                == crate::planner::QueryStrategy::ExactSymbol,
+        ),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "invalid param 'exact': expected boolean".to_string()),
+    }
+}
+
+pub(super) fn opt_u64_opt(args: &crate::json::Value, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(crate::json::Value::Null) => Ok(None),
+        Some(crate::json::Value::Num(n))
+            if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= u64::MAX as f64 =>
+        {
+            Ok(Some(*n as u64))
+        }
+        Some(_) => Err(format!(
+            "invalid param '{key}': expected non-negative integer"
+        )),
+    }
+}
+
+pub(super) fn opt_sid(args: &crate::json::Value) -> Result<Option<SessionId>, String> {
+    opt_u64_opt(args, "sid").map(|opt| opt.map(SessionId))
+}
+
+pub(super) fn resolve_tool_session<'a>(
+    mgr: Option<&'a mut SessionManager>,
+    default_session: &'a mut SessionState,
+    sid: Option<SessionId>,
+) -> Result<(&'a mut SessionState, bool), String> {
+    match sid {
+        None => Ok((default_session, false)),
+        Some(id) => match mgr {
+            Some(m) => m
+                .get_mut(id, SessionManager::now_epoch_s())
+                .map(|s| (s, true))
+                .map_err(|e| e.to_string()),
+            None => Err(format!("unknown session: {}", id.0)),
+        },
+    }
+}
+
+pub(super) fn sanitize_session_id(raw: Option<&str>) -> String {
+    let s: String = raw
+        .unwrap_or("default")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if s.is_empty() {
+        "default".to_string()
+    } else {
+        s
+    }
+}
+
+pub(super) fn session_tsv_path(target_idx: &Path, session_id: &str) -> PathBuf {
+    let base = match target_idx.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    base.join("sessions").join(format!("{session_id}.tsv"))
+}
+
+pub(super) fn collect_output_paths(tool: &str, out: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut push_unique = |path: &str| {
+        let p = path.trim();
+        if !p.is_empty() && !seen.iter().any(|s| s == p) {
+            seen.push(p.to_owned());
+        }
+    };
+    match tool {
+        "loc" => {
+            for line in out.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && trimmed != "0hit"
+                    && !trimmed.starts_with("zconf=")
+                    && !trimmed.starts_with("-- ")
+                {
+                    let path = trimmed
+                        .split_once(" -> ")
+                        .map(|(f, _)| f)
+                        .unwrap_or(trimmed);
+                    push_unique(path);
+                }
+            }
+        }
+        "brief" => {
+            let mut in_loc = false;
+            for line in out.lines() {
+                if line == "LOC:" {
+                    in_loc = true;
+                } else if let Some(inner) =
+                    line.strip_prefix("SLICE (").and_then(|s| s.strip_suffix("):"))
+                {
+                    in_loc = false;
+                    let file_s = inner.rsplit_once(':').map(|(f, _)| f).unwrap_or(inner);
+                    push_unique(file_s);
+                } else if let Some(file_s) =
+                    line.strip_prefix("SIG (").and_then(|s| s.strip_suffix("):"))
+                {
+                    in_loc = false;
+                    push_unique(file_s);
+                } else if in_loc {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty()
+                        && trimmed != "0hit"
+                        && !trimmed.starts_with("zconf=")
+                        && !trimmed.starts_with("-- ")
+                    {
+                        let path = trimmed
+                            .split_once(" -> ")
+                            .map(|(f, _)| f)
+                            .unwrap_or(trimmed);
+                        push_unique(path);
+                    }
+                }
+            }
+        }
+        "ctx" => {
+            let mut in_deps = false;
+            for line in out.lines() {
+                if let Some(path) = line.strip_prefix("@ ") {
+                    in_deps = false;
+                    push_unique(path);
+                } else if line == "DEPS:" {
+                    in_deps = true;
+                } else if line.starts_with("TGT:") || line.starts_with("AGG:") {
+                    in_deps = false;
+                } else if in_deps {
+                    if let Some((_, rest)) = line.trim().split_once('@') {
+                        let path = rest.split_once('#').map(|(p, _)| p).unwrap_or(rest);
+                        push_unique(path);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    seen
+}
+
+pub(super) fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String, Option<u128>)> {
+    collect_output_paths(tool, out)
+        .into_iter()
+        .map(|p| {
+            let mtime = file_mtime_ns(&resolve_repo_path(repo_root, &p));
+            (p, mtime)
+        })
+        .collect()
+}
+

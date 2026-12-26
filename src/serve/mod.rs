@@ -1,0 +1,36 @@
+//! Nível 1 (H144 single-file bundle `ZBND1`), Nível 2 (RAM-resident `zincos serve`
+//! via Unix socket / `--stdio` JSONL), Nível 3 (read-only Unix `mmap` zero-dep),
+//! and MCP JSON-RPC 2.0 runtime.
+
+mod bundle;
+mod daemon;
+mod mcp;
+mod mcp_envelope;
+mod mcp_repo;
+#[cfg(test)]
+mod tests;
+
+#[allow(unused_imports)]
+pub use bundle::{
+    bundle_path_for, parse_bundle_spans, sock_path_for, write_bundle, BundleSpans, MappedBuf,
+    RamIndex,
+};
+#[allow(unused_imports)]
+pub use daemon::{handle_line, serve_batch_file, serve_stdio, serve_unix, try_query_daemon};
+pub use mcp::serve_mcp;
+#[cfg(test)]
+use bundle::{RamPool, BND_MAGIC};
+#[cfg(test)]
+use mcp::{mcp_handle_line, mcp_handle_line_managed, mcp_handle_line_pooled};
+#[cfg(test)]
+use mcp_envelope::*;
+#[cfg(test)]
+use mcp_repo::*;
+#[cfg(test)]
+use crate::session::*;
+#[cfg(test)]
+use crate::tools;
+#[cfg(test)]
+use std::fs;
+#[cfg(test)]
+use std::path::{Path, PathBuf};

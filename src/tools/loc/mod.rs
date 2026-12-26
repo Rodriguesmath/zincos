@@ -1,0 +1,374 @@
+mod disk;
+mod ram;
+
+pub use disk::cmd_loc_mem;
+use disk::cmd_loc_inner;
+pub use ram::cmd_loc_ram;
+
+use std::fs;
+use std::path::Path;
+
+/// Extract traceback file paths (Python `File "...", line N` & JS/TS `at fn (path:line:col)`)
+/// with geometric decay favoring innermost repository frames.
+pub(super) fn extract_traceback_frames(goal: &str) -> Vec<(String, f32)> {
+    let mut frames: Vec<String> = Vec::new();
+    for line in goal.lines() {
+        let t = line.trim();
+        // Python: File "path/to/file.py", line 123, in func
+        if let Some(rest) = t.strip_prefix("File \"") {
+            if let Some((path, _)) = rest.split_once('"') {
+                let p = path.replace('\\', "/");
+                if p.ends_with(".py")
+                    && !p.contains("site-packages/")
+                    && !p.contains("dist-packages/")
+                    && !p.contains("/lib/python")
+                    && !p.starts_with("<")
+                {
+                    frames.push(p);
+                }
+            }
+        } else if t.starts_with("at ") && t.contains(':') {
+            // JS/TS: at func (src/foo.ts:12:34) or at src/foo.ts:12:34
+            // Rust backtrace: at ./src/foo.rs:45:9
+            let inner = if let Some((_, rhs)) = t.rsplit_once('(') {
+                rhs.trim_end_matches(')')
+            } else {
+                t.trim_start_matches("at ").trim()
+            };
+            if let Some((path, _)) = inner.split_once(':') {
+                let p = path.trim_start_matches("./").replace('\\', "/");
+                if ((p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+                    && !p.contains("node_modules/"))
+                    || (p.ends_with(".rs") && !p.contains("/rustc/") && !p.contains(".cargo/registry/"))
+                {
+                    frames.push(p);
+                }
+            }
+        } else if t.contains(".go:") || t.contains(".rs:") {
+            // Go stack trace: `/path/file.go:123 +0x1a` or Rust panic: `panicked at src/foo.rs:45:9:`
+            for tok in t.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '\'' | '"')) {
+                if let Some((path, rest)) = tok.split_once(':') {
+                    let has_line = rest.bytes().next().is_some_and(|b| b.is_ascii_digit());
+                    if !has_line {
+                        continue;
+                    }
+                    let p = path.trim_start_matches("./").replace('\\', "/");
+                    let is_go_frame = p.ends_with(".go")
+                        && !p.contains("/go/src/")
+                        && !p.contains("/pkg/mod/");
+                    let is_rs_frame = p.ends_with(".rs")
+                        && !p.contains("/rustc/")
+                        && !p.contains(".cargo/registry/");
+                    if is_go_frame || is_rs_frame {
+                        frames.push(p);
+                    }
+                }
+            }
+        }
+    }
+    // Innermost frames (end of traceback) get highest weight (geometric decay 0.72)
+    let mut out = Vec::new();
+    for (idx, p) in frames.into_iter().rev().enumerate() {
+        let w = 0.030 * 0.72f32.powi(idx.min(6) as i32);
+        out.push((p.to_lowercase(), w));
+    }
+    out
+}
+
+/// Measure fraction of code-like tokens (snake_case, CamelCase, paths, CLI flags) in query.
+pub(super) fn code_token_density(goal: &str) -> f32 {
+    let mut total = 0usize;
+    let mut codey = 0usize;
+    for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
+        if raw.len() < 3 { continue; }
+        total += 1;
+        let has_upper_mid = raw.chars().skip(1).any(|c| c.is_ascii_uppercase());
+        if raw.contains('_') || raw.contains('/') || raw.starts_with("--") || has_upper_mid || raw.contains('.') {
+            codey += 1;
+        }
+    }
+    if total == 0 { 0.5 } else { codey as f32 / total as f32 }
+}
+
+/// Extract lowercase literal filename/path hints from a goal/issue text.
+pub(super) fn literal_hints(goal: &str) -> Vec<String> {
+    let mut hints = Vec::new();
+    for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
+        let tok = raw.trim_matches(|c: char| c == '.' || c == '#');
+        if tok.len() < 4 {
+            continue;
+        }
+        let low = tok.to_lowercase();
+        if low.contains('/') || low.ends_with(".py") || low.ends_with(".rs")
+            || low.ends_with(".ts") || low.ends_with(".tsx") || low.ends_with(".js")
+            || low.ends_with(".jsx") || low.ends_with(".go") || low.ends_with(".java")
+            || low.contains('_')
+        {
+            hints.push(low);
+        } else if low.contains('-') && low.len() >= 6 && !low.starts_with('-') {
+            // Map CLI flags / event names `ignore-paths` -> `ignore_paths`
+            let sn = low.replace('-', "_");
+            hints.push(sn);
+        } else if tok.chars().all(|c| c.is_ascii_alphanumeric()) && tok.len() >= 5 {
+            hints.push(low);
+        }
+    }
+    hints.sort();
+    hints.dedup();
+    hints
+}
+
+/// Compact head probe (DQP consensus): first 24 word tokens (>=3 chars, ASCII)
+/// of the goal's head (600 chars) — mirrors the curated short-query protocol.
+pub fn head_probe(goal: &str) -> String {
+    let head_end = {
+        let mut c = goal.len().min(600);
+        while c > 0 && !goal.is_char_boundary(c) {
+            c -= 1;
+        }
+        c
+    };
+    let head = &goal[..head_end];
+    let b = head.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut count = 0;
+    while i < b.len() && count < 24 {
+        // token start: [A-Za-z_]
+        if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            if i - start >= 3 {
+                if count > 0 {
+                    out.push(' ');
+                }
+                out.push_str(&head[start..i]);
+                count += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Fast-path BM25 over `FastLocGraph` SoA byte slices (zero-String-alloc on 40k+ nodes).
+pub(super) fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> Vec<f32> {
+    let q_toks: Vec<String> = crate::dsl::split_ident_tokens(goal)
+        .into_iter()
+        .filter(|t| t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()))
+        .collect();
+    let n = fg.n_nodes();
+    let mut scores = vec![0.0f32; n];
+    if q_toks.is_empty() || n == 0 {
+        return scores;
+    }
+    let q_set: std::collections::HashSet<&str> = q_toks.iter().map(String::as_str).collect();
+    let q_bytes: Vec<(&[u8], u8, u8)> = q_set
+        .iter()
+        .map(|s| {
+            let b = s.as_bytes();
+            (b, b[0].to_ascii_lowercase(), b[0].to_ascii_uppercase())
+        })
+        .collect();
+    #[inline]
+    fn contains_ci_b(hay: &[u8], needle: &[u8], lo: u8, up: u8) -> bool {
+        let nl = needle.len();
+        if nl > hay.len() {
+            return false;
+        }
+        let end = hay.len() - nl + 1;
+        let rest = &needle[1..];
+        for i in 0..end {
+            let c = hay[i];
+            if (c == lo || c == up) && hay[i + 1..i + nl].eq_ignore_ascii_case(rest) {
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut matching: Vec<(usize, Vec<String>)> = Vec::with_capacity(64);
+    let mut total_len = 0usize;
+    let mut df: crate::graph::FxHashMap<String, usize> = crate::graph::FxHashMap::default();
+    for i in 0..n {
+        let is_file = fg.kinds[i] == b'F';
+        let nb = fg.names[i];
+        let pid = fg.path_ids[i] as usize;
+        let pb = fg.paths[pid].as_bytes();
+        let maybe_hit = q_bytes.iter().any(|&(qb, lo, up)| {
+            contains_ci_b(nb, qb, lo, up) || (is_file && contains_ci_b(pb, qb, lo, up))
+        });
+        if !maybe_hit {
+            total_len += (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };
+            continue;
+        }
+        let n_str = std::str::from_utf8(nb).unwrap_or("");
+        let mut toks = crate::dsl::split_ident_tokens(n_str);
+        if is_file
+            && (n_str.eq_ignore_ascii_case("__init__")
+                || n_str.eq_ignore_ascii_case("index")
+                || n_str.eq_ignore_ascii_case("mod"))
+            {
+                let p_str = fg.paths[pid];
+                if let Some((parent, _)) = p_str.rsplit_once('/') {
+                    let dir_name = parent.rsplit('/').next().unwrap_or(parent);
+                    toks.extend(crate::dsl::split_ident_tokens(dir_name));
+                }
+            }
+        toks.extend(toks.clone());
+        if is_file {
+            toks.extend(crate::dsl::split_ident_tokens(fg.paths[pid]));
+        }
+        total_len += toks.len();
+        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for t in &toks {
+            if q_set.contains(t.as_str()) && seen.insert(t.as_str()) {
+                *df.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
+        matching.push((i, toks));
+    }
+    let avgdl = (total_len as f32 / n as f32).max(1.0);
+    let k1 = 1.2f32;
+    let b = 0.75f32;
+    for (idx, toks) in &matching {
+        let dl = toks.len() as f32;
+        let mut s = 0.0f32;
+        for qt in &q_toks {
+            let tf = toks.iter().filter(|t| *t == qt).count() as f32;
+            if tf == 0.0 {
+                continue;
+            }
+            let df_t = *df.get(qt).unwrap_or(&0) as f32;
+            let idf = ((n as f32 - df_t + 0.5) / (df_t + 0.5) + 1.0).ln();
+            s += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
+        }
+        scores[*idx] = s;
+    }
+    scores
+}
+
+/// `zincos loc "<goal>" [-i idx] [-n limit] [--coarse]` — Agentless + LocAgent + SWE-Fixer + SubgraphRAG + RRF(BM25F).
+/// Options for `cmd_loc` (cascade experiment).
+#[derive(Default, Clone)]
+pub struct LocOpts {
+    /// Print intrinsic confidence signals (`zconf=<top>:<peak>:<share>:<near>`).
+    pub conf: bool,
+    /// Cascade: expand list to this K2 when confidence is below `cascade_thresh`.
+    pub cascade: Option<usize>,
+    /// Optional override for cascade confidence threshold (default 0.96).
+    pub casc_thresh: Option<f32>,
+    /// H128: optional session state file of already-seen paths to omit from output.
+    pub seen_path: Option<std::path::PathBuf>,
+    /// Exact symbol name match mode: boost matching symbol definitions (even in noise/test paths) and relax cutoff.
+    pub exact: bool,
+}
+
+pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
+    // Nível 2: if a live `zincos serve` Unix socket exists for standard queries, answer from RAM (~0.4ms).
+    #[cfg(unix)]
+    if opts.cascade.is_none() && opts.casc_thresh.is_none() && opts.seen_path.is_none() && !opts.exact {
+        if let Some(hit) = crate::serve::try_query_daemon(idx_path, goal, limit, coarse, opts.conf) {
+            return Ok(hit);
+        }
+    }
+    // Nível 1 + Nível 3: single-open read-only `mmap` over `ZBND1` bundle when present.
+    let bnd_path = crate::serve::bundle_path_for(idx_path);
+    if bnd_path.is_file() {
+        if let Ok(mb) = crate::serve::MappedBuf::open_ro(&bnd_path) {
+            if let Some(sp) = crate::serve::parse_bundle_spans(mb.as_slice()) {
+                let all = mb.as_slice();
+                let raw_idx = &all[sp.idx.0..sp.idx.1];
+                let inv = &all[sp.inv.0..sp.inv.1];
+                let ninv = &all[sp.ninv.0..sp.ninv.1];
+                let hist_s = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
+                return cmd_loc_inner(
+                    goal,
+                    idx_path,
+                    raw_idx,
+                    if inv.is_empty() { None } else { Some(inv) },
+                    if ninv.is_empty() { None } else { Some(ninv) },
+                    if hist_s.is_empty() { None } else { Some(hist_s) },
+                    limit,
+                    coarse,
+                    opts,
+                );
+            }
+        }
+    }
+    let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
+    let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
+    let inv_data = fs::read(&inv_path).ok();
+    let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));
+    let ninv_data = fs::read(&ninv_path).ok();
+    let hist_path = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
+    let hist_data = fs::read_to_string(&hist_path).ok();
+    cmd_loc_inner(
+        goal,
+        idx_path,
+        &raw_idx,
+        inv_data.as_deref(),
+        ninv_data.as_deref(),
+        hist_data.as_deref(),
+        limit,
+        coarse,
+        opts,
+    )
+}
+
+/// Zero-alloc RAM-resident query scratch arena used by `RamIndex` (`zincos serve`).
+pub struct RamScratch {
+    pub ppr: crate::graph::PprScratch,
+    pub bm_scores: Vec<f32>,
+    pub bm_touched: Vec<usize>,
+    pub p_ppr: Vec<f32>,
+    pub p_b1: Vec<f32>,
+    pub p_b2: Vec<f32>,
+    pub p_b3: Vec<f32>,
+    pub p_bm25: Vec<f32>,
+    pub low_buf: Vec<u8>,
+}
+
+impl RamScratch {
+    pub fn new(n_nodes: usize, n_paths: usize, n_files: usize) -> Self {
+        Self {
+            ppr: crate::graph::PprScratch::new(n_nodes),
+            bm_scores: vec![0.0f32; n_files],
+            bm_touched: Vec::with_capacity(n_files.min(2048)),
+            p_ppr: vec![0.0f32; n_paths],
+            p_b1: vec![0.0f32; n_paths],
+            p_b2: vec![0.0f32; n_paths],
+            p_b3: vec![0.0f32; n_paths],
+            p_bm25: vec![0.0f32; n_paths],
+            low_buf: Vec::with_capacity(128),
+        }
+    }
+}
+
+pub(super) fn has_test_intent(goal: &str) -> bool {
+    let low = goal.to_ascii_lowercase();
+    if low.contains("_test") || low.contains("test_") {
+        return true;
+    }
+    low.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+        matches!(
+            tok,
+            "test"
+                | "tests"
+                | "spec"
+                | "specs"
+                | "fixture"
+                | "fixtures"
+                | "conftest"
+                | "mock"
+                | "mocks"
+                | "assert"
+                | "pytest"
+                | "unittest"
+        )
+    })
+}
+

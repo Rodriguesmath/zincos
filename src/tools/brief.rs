@@ -1,0 +1,529 @@
+use super::extract::extract_from_line;
+use super::loc::{cmd_loc, LocOpts};
+use super::log_gain;
+use super::sig::cmd_sig_opts;
+use crate::dsl::split_ident_tokens;
+use crate::graph::Graph;
+use crate::grep::{collect_code_files, MAX_GREP_FILES};
+use crate::scan::{detect_lang_pub, extract_def_pub, load_simple_gitignore, Lang};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+/// `zincos m <file|dir> [limit] [-b tokens]` — instant symbol skeleton / budget-capped repo map.
+pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Result<String, String> {
+    let budget_bytes = budget_tokens.map(|t| t * 4);
+    if target.is_file() {
+        let raw = fs::read_to_string(target).map_err(|e| format!("read:{e}"))?;
+        let Some(lang) = detect_lang_pub(target) else {
+            let lines = raw.lines().count();
+            return Ok(format!("{} {}L (no-lang)\n", target.display(), lines));
+        };
+        let mut out = format!("{} {}L\n", target.display(), raw.lines().count());
+        let mut count = 0;
+        for (idx, line) in raw.lines().enumerate() {
+            if let Some((kind, name, is_exp)) = extract_def_pub(line, lang) {
+                let mark = if is_exp { "*" } else { "" };
+                let row = format!("L{}:{}:{mark}{name}\n", idx + 1, kind.as_char());
+                if let Some(bb) = budget_bytes {
+                    if out.len() + row.len() > bb {
+                        out.push_str("...\n");
+                        break;
+                    }
+                }
+                out.push_str(&row);
+                count += 1;
+                if count >= limit {
+                    out.push_str("...\n");
+                    break;
+                }
+            }
+        }
+        log_gain("m", raw.len(), out.len());
+        return Ok(out);
+    }
+
+    if target.is_dir() {
+        let mut files = Vec::new();
+        let ignored = load_simple_gitignore(target);
+        collect_code_files(target, target, &ignored, &mut files, MAX_GREP_FILES);
+        // Greedy value/cost knapsack (LongCodeZip) when budget is set
+        let mut rows: Vec<(f32, String)> = Vec::new();
+        for (rel, full) in &files {
+            let (score, _bytes, syms) = crate::intel::file_value_density(full);
+            let row = if syms.is_empty() {
+                format!("{rel}\n")
+            } else {
+                format!("{rel}: {}\n", syms.join(","))
+            };
+            let density = if budget_bytes.is_some() {
+                (score as f32) / (row.len().max(1) as f32)
+            } else {
+                0.0
+            };
+            rows.push((density, row));
+        }
+        if budget_bytes.is_some() {
+            rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        let mut out = String::new();
+        for (shown, (_, row)) in rows.iter().enumerate() {
+            if shown >= limit {
+                out.push_str(&format!("+{}\n", rows.len() - shown));
+                break;
+            }
+            if let Some(bb) = budget_bytes {
+                if out.len() + row.len() > bb {
+                    out.push_str(&format!("+{}\n", rows.len() - shown));
+                    break;
+                }
+            }
+            out.push_str(row);
+        }
+        // No gain log: no equivalent baseline (nobody reads every file to get a map).
+        return Ok(out);
+    }
+
+    Err(format!("not found: {}", target.display()))
+}
+
+
+fn impact_repo_root(idx_path: &Path) -> Option<std::path::PathBuf> {
+    let p1 = idx_path.parent()?;
+    let p2 = if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
+        let g = p1.parent()?;
+        if g.file_name().and_then(|s| s.to_str()) == Some(".git") {
+            g
+        } else {
+            return None;
+        }
+    } else if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
+        p1
+    } else {
+        return None;
+    };
+    let root = p2.parent().map(|p| {
+        if p.as_os_str().is_empty() {
+            std::path::PathBuf::from(".")
+        } else {
+            p.to_path_buf()
+        }
+    })?;
+    root.is_dir().then_some(root)
+}
+
+/// `zincos impact [-i idx] [--topo] [git-diff-args...]` — change-impact + UNTESTED + optional topo order.
+pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<String, String> {
+    let idx_bytes = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
+    let hist_raw = fs::read_to_string(format!("{}.hist", idx_path.display())).ok();
+    let arg_refs: Vec<&str> = git_args.iter().map(String::as_str).collect();
+    cmd_impact_from_bytes(idx_path, &idx_bytes, hist_raw.as_deref(), &arg_refs, topo)
+}
+
+/// Zero-IO variant of `cmd_impact` operating on already-loaded index and history buffers.
+pub fn cmd_impact_from_bytes(
+    idx_path: &Path,
+    idx_bytes: &[u8],
+    hist_str: Option<&str>,
+    git_args: &[&str],
+    topo: bool,
+) -> Result<String, String> {
+    let g = Graph::load_from_bytes(idx_bytes).map_err(|e| format!("load:{e}"))?;
+    let mut cmd = Command::new("git");
+    if let Some(root) = impact_repo_root(idx_path) {
+        cmd.current_dir(root);
+    }
+    cmd.arg("diff").arg("--name-only").args(git_args);
+    let output = cmd.output().map_err(|e| format!("git:{e}"))?;
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let changed: Vec<String> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.replace('\\', "/"))
+        .collect();
+    if changed.is_empty() {
+        return Ok("0chg\n".to_string());
+    }
+
+    use std::collections::BTreeSet;
+    let changed_set: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
+    let mut callers: BTreeSet<String> = BTreeSet::new();
+    let mut tests: BTreeSet<String> = BTreeSet::new();
+    let mut untested: BTreeSet<String> = BTreeSet::new();
+    let mut depth_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut matched = 0usize;
+
+    for node in &g.nodes {
+        if node.kind == crate::graph::Kind::File && changed_set.contains(node.path.as_str()) {
+            matched += 1;
+            let (ids, _) = g.bfs(node.id, 2, false, 40);
+            let mut has_test = false;
+            for (pos, cid) in ids.iter().enumerate() {
+                let cn = &g.nodes[*cid as usize];
+                if changed_set.contains(cn.path.as_str()) {
+                    continue;
+                }
+                let low = cn.path.to_lowercase();
+                if low.contains(".test.") || low.contains(".spec.") || low.contains("test_") {
+                    tests.insert(cn.path.clone());
+                    has_test = true;
+                } else if !g.is_noise_node(*cid) {
+                    callers.insert(cn.path.clone());
+                    let entry = depth_map.entry(cn.path.clone()).or_insert(pos);
+                    if pos < *entry {
+                        *entry = pos;
+                    }
+                }
+            }
+            if !has_test && !g.is_noise_node(node.id) {
+                untested.insert(node.path.clone());
+            }
+        }
+    }
+
+    let mut out = format!("CHG:{} MATCH:{matched}\n", changed.len());
+    if !callers.is_empty() {
+        let mut list: Vec<String> = callers.iter().cloned().collect();
+        if topo {
+            list.sort_by_key(|p| (*depth_map.get(p).unwrap_or(&99), p.clone()));
+        }
+        list.truncate(20);
+        let label = if topo { "IMP[topo]" } else { "IMP" };
+        out.push_str(&format!("{label}:{}\n", list.join(" ")));
+    }
+    if !tests.is_empty() {
+        let list: Vec<&str> = tests.iter().take(15).map(String::as_str).collect();
+        out.push_str(&format!("TST:{}\n", list.join(" ")));
+        let py_tests: Vec<&str> = list.iter().copied().filter(|p| p.ends_with(".py")).collect();
+        let js_tests: Vec<&str> = list
+            .iter()
+            .copied()
+            .filter(|p| p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+            .collect();
+        if !py_tests.is_empty() {
+            out.push_str(&format!("RUN:pytest {}\n", py_tests.join(" ")));
+        }
+        if !js_tests.is_empty() {
+            out.push_str(&format!("RUN:pnpm test -- {}\n", js_tests.join(" ")));
+        }
+    }
+    if !untested.is_empty() {
+        let list: Vec<&str> = untested.iter().take(12).map(String::as_str).collect();
+        out.push_str(&format!("UNTESTED:{}\n", list.join(" ")));
+    }
+    // H086: append historical co-change peers from `idx.hist` not already in `changed`/`callers`.
+    if let Some(hraw) = hist_str {
+        if !hraw.is_empty() {
+            let seed_refs: Vec<&str> = changed.iter().map(String::as_str).collect();
+            let mut co_peers = crate::intel::query_hist_boost_str(hraw, "", &seed_refs);
+            co_peers.retain(|(p, _)| !changed_set.contains(p.as_str()) && !callers.contains(p));
+            co_peers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+            if !co_peers.is_empty() {
+                let list: Vec<&str> = co_peers.iter().take(10).map(|(p, _)| p.as_str()).collect();
+                out.push_str(&format!("CO:{}\n", list.join(" ")));
+            }
+        }
+    }
+    if out.lines().count() == 1 {
+        out.push_str("IMP:0\n");
+    }
+    Ok(out)
+}
+
+
+
+fn rebuild_idx_if_git(idx_path: &Path, repo_root: &Path) -> bool {
+    if !repo_root.join(".git").exists() {
+        return false;
+    }
+    if let Some(parent) = idx_path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let inv = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
+    let g = crate::scan::scan_dir_with_inv(repo_root, Some(&inv));
+    if g.save(idx_path).is_err() {
+        return false;
+    }
+    let hist = std::path::PathBuf::from(format!("{}.hist", idx_path.display()));
+    crate::intel::build_hist_index(repo_root, &hist);
+    if crate::serve::write_bundle(idx_path).is_err() {
+        let _ = fs::remove_file(crate::serve::bundle_path_for(idx_path));
+    }
+    true
+}
+
+/// One-shot agent briefing: combines `loc` + compact signatures + surgical lean slice
+/// of the top-ranked symbol within a hard token budget (`budget_tokens * 4` bytes).
+/// Cuts 2-4 LLM round-trips compared to calling `loc` -> `sig` -> `read_file` separately.
+pub fn cmd_brief(
+    goal: &str,
+    idx_path: &Path,
+    repo_root: &Path,
+    limit: usize,
+    budget_tokens: usize,
+) -> Result<String, String> {
+    let mut loc_out = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default())?;
+    if (loc_out.trim() == "0hit" || loc_out.contains("-- low conf"))
+        && rebuild_idx_if_git(idx_path, repo_root)
+    {
+        if let Ok(re_out) = cmd_loc(goal, idx_path, limit.max(1), false, &LocOpts::default()) {
+            loc_out = re_out;
+        }
+    }
+    cmd_brief_from_loc(goal, &loc_out, repo_root, budget_tokens)
+}
+
+pub fn cmd_brief_from_loc(
+    goal: &str,
+    loc_out: &str,
+    repo_root: &Path,
+    budget_tokens: usize,
+) -> Result<String, String> {
+    cmd_brief_from_loc_opts(goal, loc_out, repo_root, budget_tokens, false)
+}
+
+fn truncate_at_line_boundary(s: &str, cap: usize) -> &str {
+    if s.len() <= cap {
+        return s;
+    }
+    let safe = floor_char_boundary(s, cap);
+    let prefix = &s[..safe];
+    match prefix.rfind('\n') {
+        Some(nl) if nl > 0 => &s[..nl],
+        _ => prefix,
+    }
+}
+
+pub(super) fn reorder_sig_by_targets(sig: &str, target_lines: &[usize], budget_bytes: usize) -> String {
+    if target_lines.is_empty() || sig.len() <= budget_bytes {
+        return sig.to_string();
+    }
+    let mut lines = sig.lines();
+    let header = match lines.next() {
+        Some(h) => h,
+        None => return String::new(),
+    };
+    let mut prioritized: Vec<(usize, &str)> = Vec::new();
+    let mut rest = Vec::new();
+    for line in lines {
+        let ln = line
+            .strip_prefix('L')
+            .and_then(|s| s.split(':').next())
+            .and_then(|n| n.parse::<usize>().ok());
+        if let Some(n) = ln {
+            if target_lines.contains(&n) {
+                prioritized.push((n, line));
+                continue;
+            }
+        }
+        rest.push(line);
+    }
+    prioritized.sort_by_key(|(ln, _)| *ln);
+    let mut out = String::with_capacity(sig.len() + 64);
+    out.push_str(header);
+    out.push('\n');
+    for (_, line) in &prioritized {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !prioritized.is_empty() && !rest.is_empty() {
+        out.push_str("-- other signatures --\n");
+    }
+    for line in rest {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Pick the highest-relevance `kind:sym@line` entry from a `LOC` symbol list for `goal`,
+/// avoiding line-order bias toward unrelated top-of-file declarations.
+pub(super) fn pick_best_brief_sym<'a>(syms_s: &'a str, goal: &str) -> Option<(&'a str, usize)> {
+    let mut goal_toks: Vec<String> = split_ident_tokens(goal)
+        .into_iter()
+        .filter(|t| t.len() >= 2)
+        .collect();
+    goal_toks.sort();
+    goal_toks.dedup();
+
+    let mut best: Option<(&'a str, usize, i32)> = None;
+    for raw in syms_s.split(',') {
+        let entry = raw.trim();
+        let Some((sym_part, ln_s)) = entry.rsplit_once('@') else {
+            continue;
+        };
+        let Ok(ln) = ln_s.trim().parse::<usize>() else {
+            continue;
+        };
+        let (kind_prefix, label) = match sym_part.rsplit_once(':') {
+            Some((k, l)) => (k.trim(), l.trim()),
+            None => ("", sym_part.trim()),
+        };
+        let label_low = label.to_ascii_lowercase();
+        let sym_toks = split_ident_tokens(label);
+        let mut score: i32 = 0;
+        for gt in &goal_toks {
+            if label_low == *gt {
+                score += 12;
+            } else if sym_toks.iter().any(|st| st == gt) {
+                score += 4;
+            } else if gt.len() >= 4
+                && (label_low.contains(gt.as_str())
+                    || sym_toks.iter().any(|st| st.len() >= 4 && gt.contains(st.as_str())))
+            {
+                score += 2;
+            }
+        }
+        // Mild tie-breaker favoring functions over type/struct headers when relevance ties.
+        if score > 0 && kind_prefix == "f" {
+            score += 1;
+        }
+        if best.is_none_or(|(_, _, bs)| score > bs) {
+            best = Some((label, ln, score));
+        }
+    }
+    best.map(|(l, ln, _)| (l, ln))
+}
+
+pub fn cmd_brief_from_loc_opts(
+    goal: &str,
+    loc_out: &str,
+    repo_root: &Path,
+    budget_tokens: usize,
+    concise: bool,
+) -> Result<String, String> {
+    let max_bytes = budget_tokens.clamp(200, 1_000_000).saturating_mul(4);
+    let mut out = String::from("LOC:\n");
+    if concise {
+        for line in loc_out.lines().filter(|l| !l.trim().is_empty()).take(2) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    } else {
+        out.push_str(loc_out);
+        if !loc_out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    if loc_out.trim() == "0hit" || loc_out.contains("-- low conf (0 term match)") {
+        return Ok(out);
+    }
+
+    // Parse first ranked `file -> sym1@line, ...` entry
+    let first_line = loc_out.lines().find(|l| l.contains(" -> "));
+    if let Some(line) = first_line {
+        let (file_s, syms_s) = line.split_once(" -> ").unwrap();
+        let file_p = repo_root.join(file_s.trim());
+        let picked = pick_best_brief_sym(syms_s, goal);
+        let mut target_lines: Vec<usize> = syms_s
+            .split(',')
+            .filter_map(|s| s.trim().rsplit_once('@').and_then(|(_, ln)| ln.trim().parse::<usize>().ok()))
+            .collect();
+        if let Some((_, best_ln)) = picked {
+            if let Some(pos) = target_lines.iter().position(|&ln| ln == best_ln) {
+                target_lines.remove(pos);
+                target_lines.insert(0, best_ln);
+            }
+        }
+        if file_p.is_file() && out.len() < max_bytes {
+            let mut slice_emitted = false;
+            // 1. Surgical lean slice around the highest-relevance symbol for `goal`
+            if let Some((label, mut ln)) = picked {
+                // For C/C++ implementation files, prefer the actual definition over an early forward-declaration prototype (`;`).
+                let is_c_impl = matches!(
+                    file_p.extension().and_then(|e| e.to_str()),
+                    Some("c" | "cc" | "cpp" | "cxx")
+                );
+                if is_c_impl {
+                    if let Ok(raw_c) = fs::read_to_string(&file_p) {
+                        let c_lines: Vec<&str> = raw_c.lines().collect();
+                        if let Some(cur_l) = c_lines.get(ln.saturating_sub(1)) {
+                            if cur_l.trim().ends_with(';') {
+                                // First check if `syms_s` already lists a later occurrence of `label` without `;`.
+                                let mut better_ln: Option<usize> = None;
+                                for (idx_l, l) in c_lines.iter().enumerate() {
+                                    let cand_ln = idx_l + 1;
+                                    if cand_ln == ln {
+                                        continue;
+                                    }
+                                    let lt = l.trim();
+                                    if lt.ends_with(';') || lt.starts_with("//") || lt.starts_with('*') {
+                                        continue;
+                                    }
+                                    if let Some((_, def_name, _)) = extract_def_pub(l, Lang::C) {
+                                        if def_name == label {
+                                            better_ln = Some(cand_ln);
+                                            break;
+                                        }
+                                    }
+                                }
+                                if let Some(b_ln) = better_ln {
+                                    ln = b_ln;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(slice) = extract_from_line(&file_p, ln, label, true, None, Some(goal)) {
+                    let header = format!("\nSLICE ({file_s}:{ln}):\n");
+                    let trunc = "\n...[truncated]\n";
+                    let rem = max_bytes.saturating_sub(out.len() + header.len());
+                    let cap = if concise {
+                        rem.min(600usize.saturating_sub(header.len()))
+                    } else {
+                        rem
+                    };
+                    if cap > 80 {
+                        out.push_str(&header);
+                        if slice.len() <= cap {
+                            out.push_str(&slice);
+                        } else {
+                            let body_cap = cap.saturating_sub(trunc.len());
+                            let cut = truncate_at_line_boundary(&slice, body_cap);
+                            out.push_str(cut);
+                            out.push_str(trunc);
+                        }
+                        slice_emitted = true;
+                    }
+                }
+            }
+            // 2. Compact signatures (monotonic when fitting; target-hoisted + divider only if truncated)
+            if (!concise || !slice_emitted) && out.len() + 120 < max_bytes {
+                if let Ok(raw_sig) = cmd_sig_opts(&file_p, true) {
+                    let header = format!("\nSIG ({file_s}):\n");
+                    let trunc = "\n...[truncated]\n";
+                    let rem = max_bytes.saturating_sub(out.len() + header.len());
+                    let sig = reorder_sig_by_targets(&raw_sig, &target_lines, rem);
+                    if rem > 80 && !sig.is_empty() {
+                        out.push_str(&header);
+                        if sig.len() <= rem {
+                            out.push_str(&sig);
+                        } else {
+                            let body_cap = rem.saturating_sub(trunc.len());
+                            let cut = truncate_at_line_boundary(&sig, body_cap);
+                            out.push_str(cut);
+                            out.push_str(trunc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn floor_char_boundary(s: &str, max_len: usize) -> usize {
+    if max_len >= s.len() {
+        return s.len();
+    }
+    let mut i = max_len;
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+

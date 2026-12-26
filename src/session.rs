@@ -1189,6 +1189,8 @@ pub struct SessionState {
     pub last_active_epoch_s: u64,
     #[allow(dead_code)]
     pub ttl_secs: u64,
+    #[allow(dead_code)]
+    pub active_repo: Option<std::path::PathBuf>,
 }
 
 impl SessionState {
@@ -1209,6 +1211,7 @@ impl SessionState {
             created_epoch_s: 0,
             last_active_epoch_s: 0,
             ttl_secs: DEFAULT_SESSION_TTL_SECS,
+            active_repo: None,
         }
     }
 

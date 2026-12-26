@@ -649,37 +649,36 @@ pub fn file_value_density(path: &Path) -> (usize, usize, Vec<String>) {
 
 /// `zincos anchor <file:line|file:sym>` — minimal unique contiguous block for 1st-try edits.
 pub fn cmd_anchor(spec: &str) -> Result<String, String> {
-    let (file_s, sel) = spec
-        .rsplit_once(':')
-        .ok_or("usage: zincos anchor <file:line|file:sym>")?;
-    let p = Path::new(file_s);
+    let parsed = crate::tools::parse_target_spec(spec, None)
+        .map_err(|_| "usage: zincos anchor <file:line|file:sym>".to_string())?;
+    let p = Path::new(&parsed.path);
     if !p.is_file() {
-        return Err(format!("not found: {file_s}"));
+        return Err(format!("not found: {}", parsed.path));
     }
     let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
     let lines: Vec<&str> = raw.lines().collect();
     if lines.is_empty() {
         return Err("empty file".to_string());
     }
-    let target_line = if let Ok(ln) = sel.parse::<usize>() {
-        ln
-    } else {
-        let lang = detect_lang_pub(p);
-        let mut found = None;
-        for (i, line) in lines.iter().enumerate() {
-            if let Some(l) = lang {
-                if let Some((_k, name, _e)) = extract_def_pub(line, l) {
-                    if name == sel {
-                        found = Some(i + 1);
-                        break;
-                    }
-                }
-            } else if line.contains(sel) {
-                found = Some(i + 1);
-                break;
-            }
+    let target_line = match parsed.selector {
+        crate::tools::TargetSelector::Line(ln) => ln,
+        crate::tools::TargetSelector::LineRange(a, _) => a,
+        crate::tools::TargetSelector::Symbol {
+            qualified_symbol,
+            kind,
+            occurrence,
+            line_hint,
+        } => {
+            crate::tools::resolve_file_symbol(
+                p,
+                &raw,
+                &qualified_symbol,
+                kind,
+                occurrence,
+                line_hint,
+            )?
+            .line
         }
-        found.ok_or_else(|| format!("symbol not found: {sel}"))?
     };
     if target_line == 0 || target_line > lines.len() {
         return Err("line out of range".to_string());

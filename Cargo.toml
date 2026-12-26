@@ -1,6 +1,6 @@
 [package]
 name = "zincos"
-version = "1.5.1"
+version = "1.6.1"
 edition = "2021"
 description = "Deterministic, zero-LLM codebase graph indexer and hybrid localization engine"
 license = "MIT"

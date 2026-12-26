@@ -689,11 +689,20 @@ fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> (PathBuf, P
     if let Some(repo) = args.get("repo").and_then(crate::json::Value::as_str) {
         return repo_idx_pair(PathBuf::from(repo));
     }
-    // Safe inference only from unambiguous absolute path/target/spec inside a repo root.
+    // Safe inference only from unambiguous absolute path/target/spec/paths[0] inside a repo root.
     for key in ["path", "target", "spec"] {
         if let Some(hint) = args.get(key).and_then(crate::json::Value::as_str) {
             if let Some(inferred) = infer_repo_from_abs_hint(hint) {
                 return repo_idx_pair(inferred);
+            }
+        }
+    }
+    if let Some(crate::json::Value::Arr(arr)) = args.get("paths") {
+        for item in arr {
+            if let Some(hint) = item.as_str() {
+                if let Some(inferred) = infer_repo_from_abs_hint(hint) {
+                    return repo_idx_pair(inferred);
+                }
             }
         }
     }
@@ -726,9 +735,26 @@ fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
 }
 
 /// Auto-build index + ZBND1 bundle on first MCP miss — strictly gated on `<root>/.git`
-/// so we never accidentally scan `/` or `$HOME`.
+/// so we never accidentally scan `/` or `$HOME`. Also upgrades legacy pre-ZINV3 / missing-bundle
+/// indexes automatically when `<root>/.git` exists.
 fn ensure_mcp_idx(idx_path: &Path) -> Result<(), String> {
     if idx_path.exists() {
+        let bnd = bundle_path_for(idx_path);
+        if bnd.is_file() {
+            return Ok(());
+        }
+        let inv = PathBuf::from(format!("{}.inv", idx_path.display()));
+        if let Ok(mut f) = File::open(&inv) {
+            let mut magic = [0u8; 5];
+            if f.read_exact(&mut magic).is_ok() && &magic == b"ZINV3" {
+                return Ok(());
+            }
+        }
+        if let Some(root) = infer_repo_root(idx_path) {
+            if root.join(".git").exists() {
+                return rebuild_mcp_idx(idx_path);
+            }
+        }
         return Ok(());
     }
     rebuild_mcp_idx(idx_path)
@@ -756,7 +782,93 @@ fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
         let _ = fs::remove_file(bundle_path_for(idx_path));
         return Err(format!("write bundle: {e}"));
     }
+    let mt_path = PathBuf::from(format!("{}.mtimes", idx_path.display()));
+    let manifest = format!(
+        "#zincos-schema={}\n{}",
+        crate::INDEX_SCHEMA_VER,
+        crate::intel::compute_manifest(&root)
+    );
+    let _ = fs::write(&mt_path, manifest);
     Ok(())
+}
+
+fn is_parent_multi_repo_workspace(dir: &Path) -> bool {
+    if dir.join(".git").exists() || dir.join(".zincos/idx").exists() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut child_repos = 0usize;
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() && (p.join(".git").exists() || p.join(".zincos/idx").exists()) {
+            child_repos += 1;
+            if child_repos >= 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Validate explicit `repo` argument if supplied.
+/// Returns `Ok(None)` when absent/null, `Ok(Some(canon_dir))` when valid, or `Err((is_invalid_param, msg))`.
+fn parse_explicit_repo_arg(args: &crate::json::Value) -> Result<Option<PathBuf>, (bool, String)> {
+    match args.get("repo") {
+        None | Some(crate::json::Value::Null) => Ok(None),
+        Some(crate::json::Value::Str(s)) if !s.trim().is_empty() => {
+            let p = PathBuf::from(s.trim());
+            let canon = fs::canonicalize(&p)
+                .map_err(|_| (false, format!("repo root not found: {}", p.display())))?;
+            if !canon.is_dir() {
+                return Err((false, format!("repo root is not a directory: {}", p.display())));
+            }
+            Ok(Some(canon))
+        }
+        Some(_) => Err((true, "invalid param 'repo': expected non-empty string".to_string())),
+    }
+}
+
+/// Unified repo resolution for MCP tools (`explicit repo > session repo > abs-path repo > default_idx repo > error`).
+fn resolve_mcp_repo_for_tool(
+    default_idx: &Path,
+    session: &SessionState,
+    explicit_repo: Option<&Path>,
+    abs_hints: &[PathBuf],
+) -> Result<(PathBuf, PathBuf), String> {
+    if let Some(repo) = explicit_repo {
+        return Ok(repo_idx_pair(repo.to_path_buf()));
+    }
+    if let Some(ref srepo) = session.active_repo {
+        if srepo.is_dir() {
+            return Ok(repo_idx_pair(srepo.clone()));
+        }
+    }
+    for hint in abs_hints {
+        if hint.is_absolute() {
+            if let Some(inferred) = crate::grep::find_repo_root_ancestry(hint) {
+                return Ok(repo_idx_pair(inferred));
+            }
+        }
+    }
+    let default_root = infer_repo_root(default_idx).unwrap_or_else(|| PathBuf::from("."));
+    let canon_default = fs::canonicalize(&default_root).unwrap_or(default_root.clone());
+    if is_parent_multi_repo_workspace(&canon_default) {
+        return Err(format!(
+            "missing repository context: pass explicit 'repo' parameter (workspace '{}' is not a repository)",
+            canon_default.display()
+        ));
+    }
+    Ok((default_idx.to_path_buf(), canon_default))
+}
+
+fn normalize_output_header_path(out: String, abs_path: &Path, rel: &str) -> String {
+    let abs_s = abs_path.to_string_lossy();
+    if let Some(rest) = out.strip_prefix(abs_s.as_ref()) {
+        return format!("{rel}{rest}");
+    }
+    out
 }
 
 fn mcp_tools_list_json() -> &'static str {
@@ -765,16 +877,16 @@ fn mcp_tools_list_json() -> &'static str {
         r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"concise":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["query"]}},"#,
         r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["query"]}},"#,
         r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["task"]}},"#,
-        r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
+        r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"compact":{"type":"boolean","default":true},"sid":{"type":"integer"}},"required":["path"]}},"#,
         r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"delta":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}}}},"#,
-        r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
+        r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"sid":{"type":"integer"}},"required":["target"]}},"#,
         r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
-        r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."},"rank":{"type":"boolean","default":false},"per_file":{"type":"integer","default":0}},"required":["pattern"]}},"#,
-        r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."}},"required":["pattern"]}},"#,
+        r#"{"name":"zincos_grep","description":"Fast literal/regex search (case-insensitive by default, a|b alternation, multi-path, globs, context, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"path":{"type":"string","default":"."},"paths":{"type":"array","items":{"type":"string"},"description":"Optional list of directories/files to search (overrides path)."},"files_only":{"type":"boolean","default":false,"description":"Emit matching file paths only (-l; mutually exclusive with count)."},"count":{"type":"boolean","default":false,"description":"Emit hit counts per file (-c; mutually exclusive with files_only)."},"code_only":{"type":"boolean","default":false},"hidden":{"type":"boolean","default":false,"description":"Include hidden files/dirs while still excluding .git, .gitignore, and secrets."},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."},"rank":{"type":"boolean","default":false},"per_file":{"type":"integer","default":0},"regex":{"type":"boolean","default":false,"description":"Opt-in bounded Thompson-NFA regex (., [], *, +, ?, ^, $, |, (...), (?:...), \\d/\\w/\\s)."},"glob":{"type":"string","description":"Include glob (or !<pat> to exclude)."},"globs":{"type":"array","items":{"type":"string"},"description":"Repeatable include/exclude globs (prefix ! to exclude)."},"context":{"type":"integer","default":0,"minimum":0,"maximum":5,"description":"Context lines around each hit (max 5)."},"whole_word":{"type":"boolean","default":false},"case_sensitive":{"type":"boolean","default":false},"no_trunc":{"type":"boolean","default":false,"description":"Do not truncate matching lines at 120 chars."},"sid":{"type":"integer"}},"required":["pattern"]}},"#,
+        r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (explicit repo overrides session/default)."},"path":{"type":"string","default":"."},"paths":{"type":"array","items":{"type":"string"},"description":"Optional list of directories/files to search (overrides path)."},"hidden":{"type":"boolean","default":false,"description":"Include hidden files/dirs while still excluding .git, .gitignore, and secrets."},"sid":{"type":"integer"}},"required":["pattern"]}},"#,
         r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5}},"required":["action"]}},"#,
         r#"{"name":"zincos_counterfactual","description":"Simulate reverse-dependency blast radius (callers, tests, co-change peers, blind spots) for a file or symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string","description":"File path or symbol name to simulate."},"depth":{"type":"integer","default":2,"minimum":1,"maximum":4},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["target"]}},"#,
         r#"{"name":"zincos_temporal","description":"Build temporal structural profile (co-change peers, commit message tokens, recent git commits) for a repository file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative file path."},"limit":{"type":"integer","default":10,"minimum":1,"maximum":20},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["path"]}},"#,
-        r#"{"name":"zincos_session","description":"Open, close, inspect, reset, save, load, or view aggregate metrics for runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset","save","load","open","close","metrics"],"default":"status","description":"Session operation: status (default), reset, save, load, open, close, or metrics."},"repo":{"type":"string","description":"Optional repo root path (on status: reports repo generation; on reset: invalidates only that repo's ledger and comp_cache)."},"session_id":{"type":"string","description":"Optional session ID for save/load (default: \"default\")."},"sid":{"type":"integer"},"ttl_secs":{"type":"integer"}}}}"#,
+        r#"{"name":"zincos_session","description":"Open, close, inspect, reset, save, load, or view aggregate metrics for runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset","save","load","open","close","metrics"],"default":"status","description":"Session operation: status (default), reset, save, load, open, close, or metrics."},"repo":{"type":"string","description":"Optional repo root path (on open/status: binds or reports repo; on reset: invalidates only that repo's ledger and comp_cache)."},"session_id":{"type":"string","description":"Optional session ID for save/load (default: \"default\")."},"sid":{"type":"integer"},"ttl_secs":{"type":"integer"}}}}"#,
         r#"]}"#
     )
 }
@@ -1681,51 +1793,49 @@ fn apply_delta_brief(
     res
 }
 
-struct ParsedExtractSelector<'a> {
-    file: &'a str,
-    sym: Option<&'a str>,
+struct ParsedExtractSelector {
+    file: String,
+    sym: Option<String>,
     range: Option<(usize, usize)>,
     est_bytes: usize,
 }
 
-fn parse_extract_selector<'a>(
-    spec: &'a str,
+fn parse_extract_selector(
+    spec: &str,
     repo_root: &Path,
-) -> (String, Option<ParsedExtractSelector<'a>>) {
-    let Some((file_s, sel)) = spec.rsplit_once(':') else {
+) -> (String, Option<ParsedExtractSelector>) {
+    let Ok(parsed) = tools::parse_target_spec(spec, Some(repo_root)) else {
         return (spec.to_string(), None);
     };
-    let p = Path::new(file_s);
+    let p = Path::new(&parsed.path);
     let abs = if p.is_file() {
         p.to_path_buf()
-    } else if repo_root.join(file_s).is_file() {
-        repo_root.join(file_s)
+    } else if repo_root.join(p).is_file() {
+        repo_root.join(p)
     } else {
         return (spec.to_string(), None);
     };
     let resolved_spec = if !p.is_file() {
-        format!("{}:{sel}", abs.display())
+        tools::escape_target_spec(&abs.to_string_lossy(), &parsed.raw_selector)
     } else {
-        spec.to_string()
+        tools::escape_target_spec(&parsed.path, &parsed.raw_selector)
     };
     let file_est = fs::metadata(&abs)
         .map(|m| (m.len() as usize).clamp(64, 2048))
         .unwrap_or(128);
-    let (sym, range, est) = if let Some((a_s, b_s)) = sel.split_once('-') {
-        if let (Ok(a), Ok(b)) = (a_s.parse::<usize>(), b_s.parse::<usize>()) {
-            (None, Some((a, b)), (b.saturating_sub(a).saturating_add(1)).saturating_mul(48).max(64))
-        } else {
-            (Some(sel), None, file_est)
-        }
-    } else if let Ok(ln) = sel.parse::<usize>() {
-        (None, Some((ln, ln)), 96)
-    } else {
-        (Some(sel), None, file_est)
+    let (sym, range, est) = match parsed.selector {
+        tools::TargetSelector::LineRange(a, b) => (
+            None,
+            Some((a, b)),
+            (b.saturating_sub(a).saturating_add(1)).saturating_mul(48).max(64),
+        ),
+        tools::TargetSelector::Line(ln) => (None, Some((ln, ln)), 96),
+        tools::TargetSelector::Symbol { .. } => (Some(parsed.raw_selector), None, file_est),
     };
     (
         resolved_spec,
         Some(ParsedExtractSelector {
-            file: file_s,
+            file: parsed.path,
             sym,
             range,
             est_bytes: est,
@@ -2092,7 +2202,25 @@ fn mcp_handle_line_store<S: RamStore>(
                         };
                         match mgr {
                             Some(m) => {
+                                let bound_repo = match explicit_repo {
+                                    Some(r) => match fs::canonicalize(r) {
+                                        Ok(c) if c.is_dir() => Some(c),
+                                        _ => {
+                                            return Some(mcp_tool_result(
+                                                &id,
+                                                &format!("repo root not found: {r}"),
+                                                true,
+                                            ));
+                                        }
+                                    },
+                                    None => None,
+                                };
                                 let sid = m.open(ttl_opt, SessionManager::now_epoch_s());
+                                if let Some(ref br) = bound_repo {
+                                    if let Ok(s) = m.get_mut(sid, SessionManager::now_epoch_s()) {
+                                        s.active_repo = Some(br.clone());
+                                    }
+                                }
                                 let ttl = ttl_opt.unwrap_or(DEFAULT_SESSION_TTL_SECS);
                                 Ok(format!(
                                     "sid={} ttl_secs={ttl} seq=0 active_sessions={}\n",
@@ -2255,6 +2383,16 @@ fn mcp_handle_line_store<S: RamStore>(
                     };
                     match resolve_tool_session(mgr, default_session, sid) {
                         Ok((s, is_managed)) => (s, is_managed, envelope),
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    }
+                }
+                "zincos_sig" | "zincos_anchor" | "zincos_grep" | "zincos_find" => {
+                    let sid = match opt_sid(args) {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    match resolve_tool_session(mgr, default_session, sid) {
+                        Ok((s, is_managed)) => (s, is_managed, false),
                         Err(e) => return Some(mcp_tool_result(&id, &e, true)),
                     }
                 }
@@ -2625,35 +2763,51 @@ fn mcp_handle_line_store<S: RamStore>(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    session.ledger.record_query();
-                    let cache_key = Path::new(p)
-                        .strip_prefix(&repo_root)
-                        .ok()
-                        .and_then(|rel| rel.to_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(p);
-                    let resolved = resolve_repo_path(&repo_root, p);
-                    let abs = if resolved.is_file() {
-                        resolved
-                    } else {
-                        PathBuf::from(p)
+                    let explicit_repo = match parse_explicit_repo_arg(args) {
+                        Ok(r) => r,
+                        Err((true, e)) => return Some(mcp_error(&id, -32602, &e)),
+                        Err((false, e)) => return Some(mcp_tool_result(&id, &e, true)),
                     };
+                    let (_, sig_root) = match resolve_mcp_repo_for_tool(
+                        idx_path,
+                        session,
+                        explicit_repo.as_deref(),
+                        &[PathBuf::from(p)],
+                    ) {
+                        Ok(pair) => pair,
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
+                    let sig_repo_key = repo_key_str(&sig_root);
+                    let (abs, rel) = match crate::grep::resolve_contained_target(
+                        &sig_root,
+                        &sig_root,
+                        Path::new(p),
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
+                    if !abs.is_file() {
+                        return Some(mcp_tool_result(&id, &format!("not found: {p}"), true));
+                    }
+                    session.ledger.record_query();
+                    let cache_key = rel.as_str();
                     if compact {
-                        let current_gen = session.repo_generation(&repo_key);
+                        let current_gen = session.repo_generation(&sig_repo_key);
                         if let Some(cached) = session.comp_cache.get_if_fresh(
-                            &repo_key,
+                            &sig_repo_key,
                             "sig",
                             cache_key,
                             current_gen,
-                            &repo_root,
+                            &sig_root,
                         ) {
-                            Ok(cached)
+                            Ok(normalize_output_header_path(cached, &abs, &rel))
                         } else {
-                            let out = tools::cmd_sig_opts(&abs, true);
+                            let out = tools::cmd_sig_opts(&abs, true)
+                                .map(|s| normalize_output_header_path(s, &abs, &rel));
                             if let Ok(ref sig) = out {
                                 let mtime = file_mtime_ns(&abs);
                                 session.comp_cache.insert(
-                                    &repo_key,
+                                    &sig_repo_key,
                                     "sig",
                                     cache_key.to_string(),
                                     sig.clone(),
@@ -2665,6 +2819,7 @@ fn mcp_handle_line_store<S: RamStore>(
                         }
                     } else {
                         tools::cmd_sig_opts(&abs, false)
+                            .map(|s| normalize_output_header_path(s, &abs, &rel))
                     }
                 }
                 "zincos_extract" => {
@@ -2730,7 +2885,7 @@ fn mcp_handle_line_store<S: RamStore>(
                         let mut chunk_sym: Option<String> = None;
                         let mut chunk_range: Option<(usize, usize)> = None;
                         if let Some(ref sel) = parsed_sel {
-                            let sym_key: Option<String> = match (sel.sym, slice_var, hint) {
+                            let sym_key: Option<String> = match (sel.sym.as_deref(), slice_var, hint) {
                                 (Some(s), None, None) => Some(s.to_string()),
                                 (Some(s), sv, h) => Some(format!(
                                     "{s}|{}|{}",
@@ -2743,14 +2898,14 @@ fn mcp_handle_line_store<S: RamStore>(
                                 (None, None, Some(h)) => Some(format!("|h={h}")),
                                 (None, None, None) => None,
                             };
-                            chunk_path = Some(sel.file.to_string());
+                            chunk_path = Some(sel.file.clone());
                             chunk_range = sel.range;
                             if legacy_delta {
                                 let (emit, item) = stage_delta_entry(
                                     session,
                                     &mut stats,
                                     &repo_root,
-                                    sel.file,
+                                    &sel.file,
                                     sym_key.as_deref(),
                                     sel.range,
                                     sel.est_bytes,
@@ -2825,8 +2980,41 @@ fn mcp_handle_line_store<S: RamStore>(
                         Ok(s) => s,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let explicit_repo = match parse_explicit_repo_arg(args) {
+                        Ok(r) => r,
+                        Err((true, e)) => return Some(mcp_error(&id, -32602, &e)),
+                        Err((false, e)) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
+                    let parsed_hint = tools::parse_target_spec(target, None).ok();
+                    let hint_paths: Vec<PathBuf> = parsed_hint
+                        .as_ref()
+                        .map(|p| vec![PathBuf::from(&p.path)])
+                        .unwrap_or_default();
+                    let (_, anch_root) = match resolve_mcp_repo_for_tool(
+                        idx_path,
+                        session,
+                        explicit_repo.as_deref(),
+                        &hint_paths,
+                    ) {
+                        Ok(pair) => pair,
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
+                    let parsed = match tools::parse_target_spec(target, Some(&anch_root)) {
+                        Ok(p) => p,
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
+                    let (abs, rel) = match crate::grep::resolve_contained_target(
+                        &anch_root,
+                        &anch_root,
+                        Path::new(&parsed.path),
+                    ) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
                     session.ledger.record_query();
-                    crate::intel::cmd_anchor(target)
+                    let escaped = tools::escape_target_spec(&abs.to_string_lossy(), &parsed.raw_selector);
+                    crate::intel::cmd_anchor(&escaped)
+                        .map(|s| normalize_output_header_path(s, &abs, &rel))
                 }
                 "zincos_impact" => {
                     let topo = match opt_bool(args, "topo", false) {
@@ -2859,12 +3047,68 @@ fn mcp_handle_line_store<S: RamStore>(
                         Ok(s) => s,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    let root = match args.get("path") {
-                        None | Some(crate::json::Value::Null) => ".",
-                        Some(crate::json::Value::Str(s)) if !s.is_empty() => s.as_str(),
-                        Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'path': expected string")),
+                    let mut roots: Vec<PathBuf> = Vec::new();
+                    if let Some(v) = args.get("paths") {
+                        match v {
+                            crate::json::Value::Null => {}
+                            crate::json::Value::Arr(arr) => {
+                                for item in arr {
+                                    match item {
+                                        crate::json::Value::Str(s) if !s.is_empty() => {
+                                            roots.push(PathBuf::from(s));
+                                        }
+                                        _ => {
+                                            return Some(mcp_error(
+                                                &id,
+                                                -32602,
+                                                "invalid param 'paths': expected array of non-empty strings",
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                return Some(mcp_error(
+                                    &id,
+                                    -32602,
+                                    "invalid param 'paths': expected array of strings",
+                                ));
+                            }
+                        }
+                    }
+                    if roots.is_empty() {
+                        let root = match args.get("path") {
+                            None | Some(crate::json::Value::Null) => ".",
+                            Some(crate::json::Value::Str(s)) if !s.is_empty() => s.as_str(),
+                            Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'path': expected string")),
+                        };
+                        roots.push(PathBuf::from(root));
+                    }
+                    let files_only = match opt_bool(args, "files_only", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let count_only = match opt_bool(args, "count", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    if files_only && count_only {
+                        return Some(mcp_error(
+                            &id,
+                            -32602,
+                            "mutually exclusive options: 'files_only' and 'count' cannot be combined",
+                        ));
+                    }
+                    let explicit_repo = match parse_explicit_repo_arg(args) {
+                        Ok(r) => r,
+                        Err((true, e)) => return Some(mcp_error(&id, -32602, &e)),
+                        Err((false, e)) => return Some(mcp_tool_result(&id, &e, true)),
                     };
                     let code_only = match opt_bool(args, "code_only", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let hidden = match opt_bool(args, "hidden", false) {
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
@@ -2880,22 +3124,151 @@ fn mcp_handle_line_store<S: RamStore>(
                         Ok(v) => v.min(100),
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let regex = match opt_bool(args, "regex", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let context = match opt_usize(args, "context", 0) {
+                        Ok(v) => v.min(5),
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let word = match opt_bool(args, "whole_word", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let case_sensitive = match opt_bool(args, "case_sensitive", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let no_trunc = match opt_bool(args, "no_trunc", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let mut globs: Vec<String> = Vec::new();
+                    if let Some(g) = match opt_str(args, "glob") {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    } {
+                        globs.push(g.to_string());
+                    }
+                    if let Some(v) = args.get("globs") {
+                        match v {
+                            crate::json::Value::Null => {}
+                            crate::json::Value::Arr(arr) => {
+                                for item in arr {
+                                    match item {
+                                        crate::json::Value::Str(s) if !s.is_empty() => globs.push(s.clone()),
+                                        _ => {
+                                            return Some(mcp_error(
+                                                &id,
+                                                -32602,
+                                                "invalid param 'globs': expected array of non-empty strings",
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                return Some(mcp_error(
+                                    &id,
+                                    -32602,
+                                    "invalid param 'globs': expected array of strings",
+                                ));
+                            }
+                        }
+                    }
                     session.ledger.record_query();
-                    let opts = tools::GrepOpts { code_only, all_hits, rank, per_file, ..tools::GrepOpts::default() };
-                    tools::cmd_grep_opts(pat, Path::new(root), &opts).map(|g| g.out)
+                    let opts = tools::GrepOpts {
+                        files_only,
+                        count_only,
+                        code_only,
+                        hidden,
+                        all_hits,
+                        rank,
+                        per_file,
+                        regex,
+                        globs,
+                        context,
+                        word,
+                        case_sensitive,
+                        no_trunc,
+                        ..tools::GrepOpts::default()
+                    };
+                    let (_, search_root) = match resolve_mcp_repo_for_tool(
+                        idx_path,
+                        session,
+                        explicit_repo.as_deref(),
+                        &roots,
+                    ) {
+                        Ok(pair) => pair,
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
+                    tools::cmd_grep_in_repo(&search_root, &search_root, pat, &roots, &opts)
+                        .map(|g| g.out)
                 }
                 "zincos_find" => {
                     let pat = match req_str(args, "pattern") {
                         Ok(s) => s,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    let root = match args.get("path") {
-                        None | Some(crate::json::Value::Null) => ".",
-                        Some(crate::json::Value::Str(s)) if !s.is_empty() => s.as_str(),
-                        Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'path': expected string")),
+                    let mut targets: Vec<PathBuf> = Vec::new();
+                    if let Some(v) = args.get("paths") {
+                        match v {
+                            crate::json::Value::Null => {}
+                            crate::json::Value::Arr(arr) => {
+                                for item in arr {
+                                    match item {
+                                        crate::json::Value::Str(s) if !s.is_empty() => {
+                                            targets.push(PathBuf::from(s));
+                                        }
+                                        _ => {
+                                            return Some(mcp_error(
+                                                &id,
+                                                -32602,
+                                                "invalid param 'paths': expected array of non-empty strings",
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {
+                                return Some(mcp_error(
+                                    &id,
+                                    -32602,
+                                    "invalid param 'paths': expected array of strings",
+                                ));
+                            }
+                        }
+                    }
+                    if targets.is_empty() {
+                        let root = match args.get("path") {
+                            None | Some(crate::json::Value::Null) => ".",
+                            Some(crate::json::Value::Str(s)) if !s.is_empty() => s.as_str(),
+                            Some(_) => return Some(mcp_error(&id, -32602, "invalid param 'path': expected string")),
+                        };
+                        targets.push(PathBuf::from(root));
+                    }
+                    let hidden = match opt_bool(args, "hidden", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let explicit_repo = match parse_explicit_repo_arg(args) {
+                        Ok(r) => r,
+                        Err((true, e)) => return Some(mcp_error(&id, -32602, &e)),
+                        Err((false, e)) => return Some(mcp_tool_result(&id, &e, true)),
                     };
                     session.ledger.record_query();
-                    tools::cmd_find(pat, Path::new(root)).map(|g| g.out)
+                    let (_, search_root) = match resolve_mcp_repo_for_tool(
+                        idx_path,
+                        session,
+                        explicit_repo.as_deref(),
+                        &targets,
+                    ) {
+                        Ok(pair) => pair,
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    };
+                    tools::cmd_find_in_repo_opts(&search_root, &search_root, pat, &targets, hidden)
+                        .map(|g| g.out)
                 }
                 "zincos_memory" => {
                     let action = match req_str(args, "action") {
@@ -6952,6 +7325,438 @@ mod tests {
         assert_eq!(env6.get("mode").and_then(|v| v.as_str()), Some("delta"));
         assert_eq!(env6.get("sequence").and_then(|v| v.as_usize()), Some(6));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_grep_supports_regex_paths_glob_context_and_no_trunc() {
+        let base = std::env::temp_dir().join(format!("zincos_mcp_grep_v16_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("a")).unwrap();
+        fs::create_dir_all(base.join("b")).unwrap();
+        let long_line = format!("pub fn match_42_target() {{ /* {} */ }}\n", "x".repeat(160));
+        fs::write(base.join("a/one.rs"), format!("// pre\n{long_line}// post\n")).unwrap();
+        fs::write(base.join("b/two.rs"), "pub fn match_99_target() {}\n").unwrap();
+        fs::write(base.join("b/skip.txt"), "match_77_target\n").unwrap();
+
+        let idx = base.join(".zincos/idx");
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut sess = SessionState::new("mcp-grep-test");
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"match_\\d+_target","paths":["{}","{}"],"regex":true,"glob":"*.rs","context":1,"no_trunc":true}}}}}}"#,
+            base.join("a").display(),
+            base.join("b").display()
+        );
+        let resp = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req).unwrap();
+        assert!(resp.contains("a/one.rs"), "missing repo-relative prefix a/one.rs: {resp}");
+        assert!(resp.contains("b/two.rs"), "missing repo-relative prefix b/two.rs: {resp}");
+        assert!(resp.contains("match_42_target"), "missing a/one.rs hit: {resp}");
+        assert!(resp.contains("match_99_target"), "missing b/two.rs hit: {resp}");
+        assert!(!resp.contains("match_77_target"), "glob *.rs should exclude skip.txt: {resp}");
+        assert!(resp.contains("// pre"), "context=1 missing before-line: {resp}");
+        assert!(resp.contains(&"x".repeat(150)), "no_trunc must preserve >120 char line: {resp}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_r01_find_and_grep_repo_relative_roundtrip_and_root_escape() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let parent = std::env::temp_dir().join(format!("zincos_mcp_r01_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&parent);
+        let repo = parent.join("repo");
+        let outside = parent.join("outside");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("Core/Inc")).unwrap();
+        fs::create_dir_all(repo.join("Drivers/Src")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(repo.join("Core/Inc/bmp280.h"), "int bmp280_init(void);\n").unwrap();
+        fs::write(repo.join("Drivers/Src/spi.c"), "int HAL_SPI_Transmit(void) { return 0; }\n").unwrap();
+        fs::write(outside.join("leak.c"), "int HAL_SPI_Transmit(void) { return 1; }\n").unwrap();
+
+        let idx = parent.join(".zincos/idx"); // simulate server started outside `repo`
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut sess = SessionState::new("mcp-r01");
+
+        // 1. zincos_find on subdir returns Core/Inc/bmp280.h
+        let req_find = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"pattern":".h","path":"{}"}}}}}}"#,
+            repo.join("Core").display()
+        );
+        let resp_find = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_find).unwrap();
+        assert!(resp_find.contains("Core/Inc/bmp280.h"), "got: {resp_find}");
+
+        // 2. Round-trip emitted path directly into zincos_sig with explicit repo
+        let req_sig = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"Core/Inc/bmp280.h","repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_sig = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig).unwrap();
+        assert!(resp_sig.contains("bmp280_init"), "round-trip sig failed: {resp_sig}");
+
+        // 3. zincos_grep with multiple subdirs preserves prefixes
+        let req_grep = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"bmp280_init|HAL_SPI_Transmit","paths":["{}","{}"]}}}}}}"#,
+            repo.join("Core").display(),
+            repo.join("Drivers").display()
+        );
+        let resp_grep = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_grep).unwrap();
+        assert!(resp_grep.contains("Core/Inc/bmp280.h"), "got: {resp_grep}");
+        assert!(resp_grep.contains("Drivers/Src/spi.c"), "got: {resp_grep}");
+
+        // 4. Root mismatch / escape rejected cleanly
+        let req_escape = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"HAL_SPI_Transmit","path":"../outside","repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_escape = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_escape).unwrap();
+        assert!(resp_escape.contains("escapes repository root") && resp_escape.contains("\"isError\":true"), "got: {resp_escape}");
+
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn mcp_r02_r03_extract_qualified_and_ambiguous_symbols() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let repo = std::env::temp_dir().join(format!("zincos_mcp_r02_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(
+            repo.join("src/player.rs"),
+            "pub struct A;\nimpl A { pub fn new() -> Self { Self } }\n\
+             pub struct MpvPlayer;\nimpl MpvPlayer { pub fn new() -> Self { Self } }\n",
+        )
+        .unwrap();
+
+        let idx = repo.join(".git/zincos/idx");
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut sess = SessionState::new("mcp-r02");
+
+        // 1. Qualified Rust symbol via MCP zincos_extract
+        let req_q = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/player.rs:MpvPlayer::new","repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_q = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_q).unwrap();
+        assert!(resp_q.contains("MpvPlayer::new") && !resp_q.contains("\"isError\":true"), "got: {resp_q}");
+
+        // 2. Ambiguous unqualified symbol returns explicit ambiguity error with candidates
+        let req_amb = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/player.rs:new","repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_amb = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_amb).unwrap();
+        assert!(
+            resp_amb.contains("ambiguous symbol 'new'")
+                && resp_amb.contains("A::new")
+                && resp_amb.contains("MpvPlayer::new")
+                && resp_amb.contains("\"isError\":true"),
+            "got: {resp_amb}"
+        );
+
+        // 3. Disambiguation via #2 succeeds
+        let req_occ = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/player.rs:new#2","repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_occ = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_occ).unwrap();
+        assert!(resp_occ.contains("MpvPlayer::new") && !resp_occ.contains("\"isError\":true"), "got: {resp_occ}");
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn mcp_r07_r08_schemas_expose_repo_files_only_count() {
+        let parsed = crate::json::parse(mcp_tools_list_json()).expect("tools/list must be valid JSON");
+        let tools = parsed
+            .get("tools")
+            .and_then(|v| match v {
+                crate::json::Value::Arr(a) => Some(a),
+                _ => None,
+            })
+            .expect("tools array");
+        let find_props = |tool_name: &str| {
+            tools
+                .iter()
+                .find(|t| t.get("name").and_then(|n| n.as_str()) == Some(tool_name))
+                .and_then(|t| t.get("inputSchema"))
+                .and_then(|s| s.get("properties"))
+                .expect(tool_name)
+        };
+        for name in ["zincos_sig", "zincos_anchor", "zincos_find", "zincos_grep"] {
+            let props = find_props(name);
+            assert!(props.get("repo").is_some(), "{name} schema missing 'repo'");
+            assert!(props.get("sid").is_some(), "{name} schema missing 'sid'");
+        }
+        let grep_props = find_props("zincos_grep");
+        assert!(grep_props.get("files_only").is_some(), "zincos_grep schema missing 'files_only'");
+        assert!(grep_props.get("count").is_some(), "zincos_grep schema missing 'count'");
+        let find_props_obj = find_props("zincos_find");
+        assert!(find_props_obj.get("paths").is_some(), "zincos_find schema missing 'paths'");
+    }
+
+    #[test]
+    fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let parent = std::env::temp_dir().join(format!("zincos_mcp_r07_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&parent);
+        let repo_a = parent.join("repo_a");
+        let repo_b = parent.join("repo_b");
+        fs::create_dir_all(repo_a.join(".git")).unwrap();
+        fs::create_dir_all(repo_a.join("src")).unwrap();
+        fs::create_dir_all(repo_b.join(".git")).unwrap();
+        fs::create_dir_all(repo_b.join("src")).unwrap();
+
+        fs::write(
+            repo_a.join("src/app.rs"),
+            "pub fn run() -> &'static str {\n    \"TOKEN_SHARED FROM_REPO_A\"\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            repo_b.join("src/app.rs"),
+            "pub fn run() -> &'static str {\n    let x = \"TOKEN_SHARED\";\n    \"TOKEN_SHARED FROM_REPO_B\"\n}\n",
+        )
+        .unwrap();
+
+        // Helper to extract MCP result text content
+        let extract_text = |resp: &str| -> String {
+            let v = crate::json::parse(resp).expect("valid mcp json");
+            v.get("result")
+                .and_then(|r| r.get("content"))
+                .and_then(|c| match c {
+                    crate::json::Value::Arr(a) => a.first(),
+                    _ => None,
+                })
+                .and_then(|item| item.get("text"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+
+        let idx = parent.join(".zincos/idx"); // server started in parent workspace containing 2 git repos
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut sess = SessionState::new("mcp-r07-parent");
+
+        // 1. Without explicit repo or bound session, parent workspace MUST return explicit error (never pick wrong repo)
+        for (tool, args_json) in [
+            ("zincos_grep", r#"{"pattern":"TOKEN_SHARED","path":"src"}"#),
+            ("zincos_find", r#"{"pattern":".rs","path":"src"}"#),
+            ("zincos_sig", r#"{"path":"src/app.rs"}"#),
+            ("zincos_anchor", r#"{"target":"src/app.rs:run"}"#),
+        ] {
+            let req = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{args_json}}}}}"#
+            );
+            let resp = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req).unwrap();
+            assert!(
+                resp.contains("missing repository context") && resp.contains("\"isError\":true"),
+                "{tool} should fail without repo in parent workspace: {resp}"
+            );
+        }
+
+        // 2. Explicit repo_a vs repo_b: CLI <-> MCP exact parity for grep (normal, files_only, count), find, sig, anchor
+        let req_grep_a = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","repo":"{}"}}}}}}"#,
+            repo_a.display()
+        );
+        let mcp_grep_a = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_grep_a).unwrap());
+        let cli_grep_a = tools::cmd_grep_in_repo(&repo_a, &repo_a, "TOKEN_SHARED", &[PathBuf::from("src")], &tools::GrepOpts::default()).unwrap().out;
+        assert_eq!(mcp_grep_a, cli_grep_a, "CLI/MCP grep mismatch for repo_a");
+        assert!(mcp_grep_a.contains("FROM_REPO_A") && !mcp_grep_a.contains("FROM_REPO_B"));
+
+        // files_only (-l) parity (literal & regex)
+        let req_l = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","files_only":true,"repo":"{}"}}}}}}"#,
+            repo_b.display()
+        );
+        let mcp_l = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_l).unwrap());
+        let cli_l = tools::cmd_grep_in_repo(&repo_b, &repo_b, "TOKEN_SHARED", &[PathBuf::from("src")], &tools::GrepOpts { files_only: true, ..Default::default() }).unwrap().out;
+        assert_eq!(mcp_l, cli_l, "CLI/MCP files_only mismatch");
+        assert!(mcp_l.starts_with("src/app.rs\n-- 2 hits"));
+
+        // count (-c) parity
+        let req_c = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","count":true,"repo":"{}"}}}}}}"#,
+            repo_b.display()
+        );
+        let mcp_c = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_c).unwrap());
+        let cli_c = tools::cmd_grep_in_repo(&repo_b, &repo_b, "TOKEN_SHARED", &[PathBuf::from("src")], &tools::GrepOpts { count_only: true, ..Default::default() }).unwrap().out;
+        assert_eq!(mcp_c, cli_c, "CLI/MCP count mismatch");
+        assert!(mcp_c.contains("src/app.rs: 2"));
+
+        // files_only && count mutually exclusive -> -32602 error
+        let req_bad_combo = format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","files_only":true,"count":true,"repo":"{}"}}}}}}"#,
+            repo_a.display()
+        );
+        let resp_bad = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_bad_combo).unwrap();
+        assert!(resp_bad.contains("-32602") && resp_bad.contains("mutually exclusive"), "got: {resp_bad}");
+
+        // find parity
+        let req_find_b = format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"pattern":".rs","path":"src","repo":"{}"}}}}}}"#,
+            repo_b.display()
+        );
+        let mcp_find_b = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_find_b).unwrap());
+        let cli_find_b = tools::cmd_find_in_repo(&repo_b, &repo_b, ".rs", &[PathBuf::from("src")]).unwrap().out;
+        assert_eq!(mcp_find_b, cli_find_b, "CLI/MCP find mismatch");
+
+        // sig parity + isolation across homonymous files in repo_a vs repo_b
+        let req_sig_a = format!(
+            r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"src/app.rs","repo":"{}"}}}}}}"#,
+            repo_a.display()
+        );
+        let req_sig_b = format!(
+            r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"src/app.rs","repo":"{}"}}}}}}"#,
+            repo_b.display()
+        );
+        let mcp_sig_a = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig_a).unwrap());
+        let mcp_sig_b = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig_b).unwrap());
+        assert!(mcp_sig_a.starts_with("src/app.rs 3L [sig]\n"), "got:\n{mcp_sig_a}");
+        assert!(mcp_sig_b.starts_with("src/app.rs 4L [sig]\n"), "got:\n{mcp_sig_b}");
+
+        // anchor parity + repo isolation
+        let req_anch_b = format!(
+            r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_anchor","arguments":{{"target":"src/app.rs:run","repo":"{}"}}}}}}"#,
+            repo_b.display()
+        );
+        let mcp_anch_b = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_anch_b).unwrap());
+        assert!(mcp_anch_b.starts_with("src/app.rs#1-1 [unique]\n"), "got:\n{mcp_anch_b}");
+
+        // 3. Session precedence: open session bound to repo_a, verify fallback to session, then explicit repo_b overrides session
+        let req_open = format!(
+            r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"open","repo":"{}"}}}}}}"#,
+            repo_a.display()
+        );
+        let open_txt = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_open).unwrap());
+        let sid_val: u64 = open_txt
+            .split_whitespace()
+            .find_map(|tok| tok.strip_prefix("sid="))
+            .unwrap()
+            .parse()
+            .unwrap();
+
+        let req_sess_grep = format!(
+            r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","sid":{sid_val}}}}}}}"#
+        );
+        let txt_sess = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sess_grep).unwrap());
+        assert!(txt_sess.contains("FROM_REPO_A") && !txt_sess.contains("FROM_REPO_B"), "session repo_a failed: {txt_sess}");
+
+        let req_override = format!(
+            r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","sid":{sid_val},"repo":"{}"}}}}}}"#,
+            repo_b.display()
+        );
+        let txt_override = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_override).unwrap());
+        assert!(txt_override.contains("FROM_REPO_B") && !txt_override.contains("FROM_REPO_A"), "explicit repo must override session: {txt_override}");
+
+        // 4. Cross-repo escape rejected in sig & anchor
+        let req_sig_esc = format!(
+            r#"{{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"../repo_b/src/app.rs","repo":"{}"}}}}}}"#,
+            repo_a.display()
+        );
+        let resp_sig_esc = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig_esc).unwrap();
+        assert!(resp_sig_esc.contains("escapes repository root") && resp_sig_esc.contains("\"isError\":true"), "got: {resp_sig_esc}");
+
+        let req_anch_esc = format!(
+            r#"{{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{{"name":"zincos_anchor","arguments":{{"target":"../repo_b/src/app.rs:run","repo":"{}"}}}}}}"#,
+            repo_a.display()
+        );
+        let resp_anch_esc = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_anch_esc).unwrap();
+        assert!(resp_anch_esc.contains("escapes repository root") && resp_anch_esc.contains("\"isError\":true"), "got: {resp_anch_esc}");
+
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn mcp_r06_r09_hidden_and_regex_grouping_parity() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let repo = std::env::temp_dir().join(format!("zincos_mcp_r06_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+        fs::create_dir_all(repo.join(".custom_hidden")).unwrap();
+        fs::create_dir_all(repo.join("Core/Src")).unwrap();
+
+        fs::write(repo.join(".github/workflows/ci.yml"), "run: pytest\n").unwrap();
+        fs::write(repo.join(".custom_hidden/cfg.yml"), "run: pytest\n").unwrap();
+        fs::write(repo.join(".env"), "SECRET=pytest\n").unwrap();
+        fs::write(repo.join("Core/Src/init.c"), "void BMP280_Init(void) {}\nvoid HAL_Init(void) {}\n").unwrap();
+
+        let idx = repo.join(".git/zincos/idx");
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut sess = SessionState::new("mcp-r06-r09");
+
+        // 1. Default MCP grep finds .github/workflows/ci.yml, excludes .custom_hidden and .env
+        let req_def = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"pytest","repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_def = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_def).unwrap();
+        assert!(resp_def.contains(".github/workflows/ci.yml"), "got: {resp_def}");
+        assert!(!resp_def.contains(".custom_hidden") && !resp_def.contains(".env"), "got: {resp_def}");
+
+        // 2. hidden: true finds .custom_hidden/cfg.yml while still excluding .env
+        let req_hid = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"pytest","hidden":true,"repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_hid = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_hid).unwrap();
+        assert!(resp_hid.contains(".custom_hidden/cfg.yml"), "got: {resp_hid}");
+        assert!(!resp_hid.contains(".env"), "secret .env leaked: {resp_hid}");
+
+        // 3. Regex grouping (BMP280|HAL)_Init works via MCP
+        let req_rx = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"(BMP280|HAL)_Init","regex":true,"repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_rx = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_rx).unwrap();
+        assert!(resp_rx.contains("BMP280_Init") && resp_rx.contains("HAL_Init"), "got: {resp_rx}");
+
+        // 4. Invalid regex returns explicit error via MCP
+        let req_bad_rx = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"(unclosed","regex":true,"repo":"{}"}}}}}}"#,
+            repo.display()
+        );
+        let resp_bad_rx = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_bad_rx).unwrap();
+        assert!(resp_bad_rx.contains("unclosed group") && resp_bad_rx.contains("\"isError\":true"), "got: {resp_bad_rx}");
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn mcp_ensure_idx_auto_upgrades_legacy_index_without_bnd() {
+        let base = std::env::temp_dir().join(format!("zincos_legacy_upgrade_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("src/engine.rs"), "pub fn legacy_upgrade_probe() -> u32 { 7 }\n").unwrap();
+        let idx = base.join(".git/zincos/idx");
+        // Simulate legacy pre-ZINV3 index without .bnd
+        fs::write(&idx, b"Z2C\0LEGACY").unwrap();
+        fs::write(base.join(".git/zincos/idx.inv"), b"ZINV2_OLD").unwrap();
+
+        ensure_mcp_idx(&idx).unwrap();
+        assert!(bundle_path_for(&idx).is_file(), "must build ZBND1 bundle on legacy upgrade");
+        let mut ram = RamIndex::load(&idx).unwrap();
+        let out = ram.loc("legacy_upgrade_probe", 5, true, false).unwrap();
+        assert!(out.contains("src/engine.rs"), "got: {out}");
         let _ = fs::remove_dir_all(&base);
     }
 }

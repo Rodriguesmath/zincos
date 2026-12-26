@@ -279,12 +279,10 @@ To avoid conflating **retrieval-phase token savings (`18.8×`)** with **end-to-e
 - **Internal Validity:** Fast screening (`eval_full_ram.py`) and the `n=282` `ripgrep` comparison use cached `HEAD` indexes where all gold files exist (`103/2294` SWE-bench gold files are absent at `HEAD`). Official localization claims rely exclusively on exact `base_commit` evaluations (Section 4.1).
 - **Construct Validity:** The `rg` baseline executes a single automated OR query rather than an interactive multi-turn LLM agent refining queries; conversely, `zincos` is also evaluated in a single shot. Token cost `$/1k tasks` assumes an illustrative `$3.00 / 1M` input-token rate.
 - **External Validity:** Primary benchmarks skew toward Python (`SWE-bench`, 12 repos). Fresh `DeepSWE-113` evaluation (`v1.5.1`, `ZINV3`) verifies generalization across 92 unseen repos in 5 languages (`94.7% Any@10`, `46.3% Rec@10`), though Go (`@1 44.1%`, `@10 85.3%`) lags Python/TS/JS. Notice that `Any@1` on `DeepSWE-113` is lower under fresh `ZINV3` (`61.9%`) than an earlier cached `ZINV2` run (`66.4%`), reflecting the trade-off of dropping the coordination factor (`coord`) for SWE-bench Full gains while still improving `DeepSWE` `Any@10` (`+1.8pp`) and `Rec@10` (`+3.0pp`).
-- **Safety Disclosure (`unsafe` Rust):** This branch does **not** claim `0 unsafe`. Isolated `unsafe` blocks exist in [`src/serve.rs`](src/serve.rs) (`MappedBuf` Unix RO `mmap`/`munmap`; `write_bundle` uses atomic `tmp + fs::rename()`), [`src/tools.rs`](src/tools.rs) (runtime-dispatched AVX2 helpers `find_ci_ascii_avx2` and `count_newlines_avx2`), and [`src/main.rs`](src/main.rs) (single localized call).
-- **Operational Scope (`zincos` vs `ripgrep`):** `zincos` is designed as the primary **discovery, symbol-outline, and budget-bounded search** tool (`brief`, `ctx`, `loc`, `sig`, `x`, `cf`, `g`), where it outperforms `rg` on ranking and token efficiency. Keep `rg` as a targeted fallback for:
-  1. **Exhaustive untruncated matches** (e.g., global symbol refactors where `zincos g`'s 120-char line cap and per-file hit cap `+Nh` are undesirable).
-  2. **Multi-path / exclusion-glob queries** (`zincos g` takes 1 path argument; `zincos f` uses substring matching rather than globs like `*.py`).
-  3. **Multiline / lookaround PCRE regex** (`rg -U`) and **unindexed / hidden / non-code files**.
-  4. **C/C++ header declarations (`.h`/`.hpp`):** `sig` targets implementation definitions and may skip prototypes or misparse comment banners; use `zincos g "typedef|struct|class" <header>` or narrow reads instead.
+- **Safety Disclosure (`unsafe` Rust):** This branch does **not** claim `0 unsafe`. Isolated `unsafe` blocks exist in [`src/serve.rs`](src/serve.rs) (`MappedBuf` Unix RO `mmap`/`munmap`; `write_bundle` uses atomic `tmp + fs::rename()`), [`src/grep.rs`](src/grep.rs) (runtime-dispatched AVX2 helpers `find_ci_ascii_avx2` and `count_newlines_avx2`), and [`src/main.rs`](src/main.rs) (single localized `SIGPIPE` call).
+- **Operational Scope (`zincos` vs `ripgrep`):** `zincos` is designed as the primary **discovery, symbol-outline, and budget-bounded search** tool (`brief`, `ctx`, `loc`, `sig`, `x`, `cf`, `g`, `f`), where it outperforms `rg` on ranking and token efficiency. `zincos g` supports multiple paths, repeatable `--glob` (with `!` exclusions), `-a`/`--all`, `--no-trunc`, `-C 1..5`, `--hidden` (with `.github`/`.gitlab`/`.circleci`/`.vscode`/`.devcontainer` allowlisted by default while always excluding `.git` and secrets), and opt-in bounded Thompson-NFA regex (`-E`, including `(...)`/`(?:...)` grouping). `zincos sig` and `zincos x` support C/C++ headers (`.h`/`.hpp`), qualified symbols (`Type::method`, `Class.method`), explicit ambiguity errors with deterministic candidates, and structural ranges. Keep `rg` as a targeted fallback only for:
+  1. **PCRE2-only features:** multiline regex (`rg -U`), lookaround (`(?=...)`/`(?<=...)`), or backreferences (`\1`).
+  2. **Unindexed / gitignored / binary / log / secret files** excluded by `.gitignore` or the secret filter, or persistent `rc=1` / `-- low conf`.
 
 ---
 
@@ -292,15 +290,16 @@ To avoid conflating **retrieval-phase token savings (`18.8×`)** with **end-to-e
 
 | Path | Role |
 | :--- | :--- |
-| [`src/scan.rs`](src/scan.rs) | Multi-language symbol, signature, and edge extractor (Py, TS/JS, Go, Rust, etc.) — 1,085 LOC |
-| [`src/graph.rs`](src/graph.rs) | Code graph construction, `Z2C` CSR format, Forward Push PPR, `OwnedFastLoc` — 1,660 LOC |
-| [`src/intel.rs`](src/intel.rs) | `ZINV3` BM25F, `FlatInv3`, `NINV1`, `idx.hist` Repo Memory, `ctx`, `anchor` — 2,077 LOC |
-| [`src/dsl.rs`](src/dsl.rs) | Composable graph DSL (`?bm25`, `*ppr`, `^k-core`, `a~b`, `#hubs`, `@kind`) — 507 LOC |
-| [`src/json.rs`](src/json.rs) | Zero-dep strict RFC 8259 JSON parser (`\uXXXX` + surrogates, `MAX_DEPTH=64`) — 380 LOC |
-| [`src/grep.rs`](src/grep.rs) | Fast literal search (`zincos g`, runtime AVX2), `f`, `d`, file collectors — 1,145 LOC |
-| [`src/tools.rs`](src/tools.rs) | `loc`, `sig`, `x`, `trace`, `log`, `check`, `impact`, `gain` — 2,528 LOC |
-| [`src/serve.rs`](src/serve.rs) | `ZBND1` atomic bundle, `MappedBuf`, `serve --stdio/--sock/--batch`, `zincos mcp` — 871 LOC |
-| [`src/main.rs`](src/main.rs) | CLI dispatcher, `--json`, `init`, `eval`, `mcp`, exit codes (`0/1/2`) — 1,211 LOC |
+| [`src/scan.rs`](src/scan.rs) | Multi-language symbol, signature, C/TSX/Python range, and edge extractor |
+| [`src/graph.rs`](src/graph.rs) | Code graph construction, `Z2C` CSR format, Forward Push PPR, `OwnedFastLoc` |
+| [`src/intel.rs`](src/intel.rs) | `ZINV3` BM25F, `FlatInv3`, `NINV1`, `idx.hist` Repo Memory, `ctx`, `anchor` |
+| [`src/dsl.rs`](src/dsl.rs) | Composable graph DSL (`?bm25`, `*ppr`, `^k-core`, `a~b`, `#hubs`, `@kind`) |
+| [`src/json.rs`](src/json.rs) | Zero-dep strict RFC 8259 JSON parser (`\uXXXX` + surrogates, `MAX_DEPTH=64`) |
+| [`src/grep.rs`](src/grep.rs) | Repo-relative `g` (AVX2 + bounded Thompson-NFA `-E`), `f`, `d`, hidden/secret policy |
+| [`src/tools.rs`](src/tools.rs) | `brief`, `loc`, `sig`, `x` (qualified symbols, disambiguation, `SymbolSpan`), `trace`, `log`, `check`, `impact`, `gain` |
+| [`src/planner.rs`](src/planner.rs) · [`src/predict.rs`](src/predict.rs) | Retrieval planner, uncertainty assessment, counterfactual blast-radius (`cf`), temporal profile |
+| [`src/session.rs`](src/session.rs) · [`src/serve.rs`](src/serve.rs) | Stateful context runtime (`ContextLedger`, `DeltaEnvelope`), `ZBND1` mmap `RamPool`, `serve`, `zincos mcp` |
+| [`src/main.rs`](src/main.rs) | CLI dispatcher, `--json`, `init`, `eval`, `mcp`, exit codes (`0/1/2`) |
 | [`docs/hypotheses_150.md`](docs/hypotheses_150.md) | Complete ledger of accepted (`[x]`), open (`[ ]`), and rejected (`[✗]`) hypotheses |
 | [`docs/figures/`](docs/figures/) | Vector SVG figures (`fig1_progression.svg` – `fig4_token_budget.svg`) |
 | [`bench_out/audit_report.md`](bench_out/audit_report.md) | Sealed SWE-bench audit report with 2×2 tables, Wilson 95% CIs, and McNemar tests |
@@ -352,21 +351,23 @@ RUSTFLAGS="-Cprofile-use=/tmp/zincos-pgo/merged.profdata -Cllvm-args=-pgo-warn-m
 ## 8. CLI & Agent Integration (MCP)
 
 ```bash
-zincos b [dir] [-o idx]                                          # build .git/zincos/idx + idx.bnd + idx.hist
-zincos loc "<goal>" [-i idx] [-n k] [--coarse] [--conf] [--json] # file -> ranked sym -> line
-zincos ctx "<task>" [-i idx] [-b tok] [--seen f] [--depth 1|2|3] # U-shape dependency-packed context
-zincos sig <file...> [-b tok] [--compact]                        # signatures/types without bodies
-zincos anchor <file:line|file:sym>                               # minimal unique edit anchor
-zincos x <spec> [--lean] [--slice v] [--hint g] [--deps]         # surgical slice extraction
-zincos f [--json] <pat> [dir] | g [-l|-c|-w] [--code] <pat>      # path / AVX2 literal search
-zincos d [args] | impact [--topo] | check -- <cmd...>            # diff / impact / folded test logs
-zincos q "<dsl>" [-i idx] | sim <sym> | mem | s | gain           # DSL / analogy / episodic memory
+zincos b [dir] [-o idx] [-f|--force]                              # build .git/zincos/idx + idx.bnd + idx.hist
+zincos brief "<goal>" [-i idx] [-n k] [-b tok]                    # one-shot loc + lean slice + compact sig
+zincos loc "<goal>" [-i idx] [-n k] [--coarse] [--conf] [--json]  # file -> ranked sym -> line
+zincos ctx "<task>" [-i idx] [-b tok] [--seen f] [--depth 1|2|3]  # U-shape dependency-packed context
+zincos sig <file...> [-b tok] [--compact]                         # signatures/types without bodies (incl. .h/.hpp)
+zincos anchor <file:line|file:sym>                                # minimal unique edit anchor (qualified + disambig)
+zincos x <spec> [--file p --sym s] [--lean] [--slice v] [--hint g] [--deps]
+zincos f [--json] [--hidden] <pat> [dir ...]                      # repo-relative path finder (a|b)
+zincos g [-l|-c|-w|-s|-a|-E|--no-trunc|--code|--hidden] [-C n] [--glob p] <pat> [dir|file ...]
+zincos d [args] | impact [--topo] | check -- <cmd...>             # diff / impact / folded test logs
+zincos cf <target> [-d 2] | temporal <path> | q "<dsl>" | sim <sym> | mem | s | gain
 zincos serve [-i idx] --stdio | --sock p | --batch f [--threads 6]
-zincos mcp [-i idx]                                              # MCP JSON-RPC 2.0 server (stdio)
-zincos init claude|gemini [--print] | eval <cases.jsonl>         # agent rules / local self-eval
+zincos mcp [-i idx]                                               # MCP JSON-RPC 2.0 server (stdio)
+zincos init claude|gemini [--print] | eval <cases.jsonl>          # agent rules / local self-eval
 ```
 
-**MCP configuration (`mcpServers`)** — exposes `zincos_loc`, `zincos_ctx`, `zincos_sig`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, and `zincos_find` (supports optional `"repo"` argument for multi-repo sessions):
+**MCP configuration (`mcpServers`)** — exposes 13 tools (`zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_sig`, `zincos_extract`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, `zincos_find`, `zincos_memory`, `zincos_counterfactual`, `zincos_temporal`, `zincos_session`) with unified `repo` precedence (`explicit repo > session > error`), `sid` stateful sessions, `files_only`/`count`/`hidden`/`regex` on `zincos_grep`, and `paths`/`hidden` on `zincos_find`:
 
 ```json
 { "mcpServers": { "zincos": { "command": "zincos", "args": ["mcp"] } } }

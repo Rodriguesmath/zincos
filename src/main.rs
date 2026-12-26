@@ -19,6 +19,7 @@ use std::time::Instant;
 
 const DEFAULT_IDX: &str = ".zincos/idx";
 const GIT_IDX: &str = ".git/zincos/idx";
+pub(crate) const INDEX_SCHEMA_VER: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 #[cfg(unix)]
 fn restore_sigpipe() {
@@ -59,12 +60,30 @@ fn main() -> ExitCode {
 
     match args[0].as_str() {
         "b" | "build" => {
-            let (root, out_path) = parse_build_args(&args[1..]);
+            if args[1..].iter().any(|a| a == "-h" || a == "--help") {
+                println!(
+                    "usage: zincos b [dir] [-o idx] [-f|--force]\n\
+                     \n\
+                     Build or incrementally update the Z2C/ZINV3/ZBND1 index.\n\
+                     Flags:\n\
+                       -o <idx>    explicit output index path\n\
+                       -f, --force force full rebuild even if mtimes match"
+                );
+                return ExitCode::SUCCESS;
+            }
+            let (root, out_path, force) = match parse_build_args(&args[1..]) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("ERR: {e}");
+                    return ExitCode::from(2);
+                }
+            };
             let t0 = Instant::now();
             let mt_path = PathBuf::from(format!("{}.mtimes", out_path.display()));
             let inv_path = PathBuf::from(format!("{}.inv", out_path.display()));
-            let cur_manifest = intel::compute_manifest(&root);
-            if out_path.is_file() && mt_path.is_file() && inv_path.is_file() {
+            let bnd_path = serve::bundle_path_for(&out_path);
+            let cur_manifest = format!("#zincos-schema={INDEX_SCHEMA_VER}\n{}", intel::compute_manifest(&root));
+            if !force && out_path.is_file() && mt_path.is_file() && inv_path.is_file() && bnd_path.is_file() {
                 if let Ok(prev) = fs::read_to_string(&mt_path) {
                     if prev == cur_manifest {
                         if let Ok(g) = Graph::load(&out_path) {
@@ -172,7 +191,11 @@ fn main() -> ExitCode {
                 match tools::cmd_extract(spec, &idx, lean, slice_var.as_deref(), hint.as_deref()) {
                     Ok(mut out) => {
                         if want_deps {
-                            let file_part = spec.rsplit_once(':').map(|(f, _)| f).unwrap_or(spec);
+                            let parsed_file = tools::parse_target_spec(spec, None).ok();
+                            let file_part = parsed_file
+                                .as_ref()
+                                .map(|p| p.path.as_str())
+                                .unwrap_or(spec);
                             if let Some(d) = intel::deps_for_snippet(Path::new(file_part), Some(&out), &idx, 8, use_seen) {
                                 out.push_str(&d);
                             }
@@ -437,20 +460,35 @@ fn main() -> ExitCode {
         }
         "f" | "find" => {
             let json = args[1..].iter().any(|a| a == "--json");
-            let pos: Vec<&String> = args[1..].iter().filter(|a| *a != "--json").collect();
+            let hidden = args[1..].iter().any(|a| a == "--hidden");
+            let pos: Vec<&String> = args[1..]
+                .iter()
+                .filter(|a| *a != "--json" && *a != "--hidden")
+                .collect();
             if pos.is_empty() {
-                eprintln!("ERR: usage: zincos f [--json] <pat> [dir]  (case-insensitive, supports a|b)");
+                eprintln!("ERR: usage: zincos f [--json] [--hidden] <pat> [dir ...]  (case-insensitive, supports a|b)");
                 return ExitCode::from(2);
             }
-            let root = pos.get(1).map(|p| PathBuf::from(*p)).unwrap_or_else(|| PathBuf::from("."));
-            match tools::cmd_find(pos[0], &root) {
+            let targets: Vec<PathBuf> = if pos.len() > 1 {
+                pos[1..].iter().map(|p| PathBuf::from(*p)).collect()
+            } else {
+                vec![PathBuf::from(".")]
+            };
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let repo_root = match tools::resolve_search_repo_root(None, &cwd, &targets) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("ERR: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            match tools::cmd_find_in_repo_opts(&repo_root, &cwd, pos[0], &targets, hidden) {
                 Ok(r) => {
                     if json {
                         let files: Vec<String> = r
-                            .out
-                            .lines()
-                            .filter(|l| !l.is_empty() && !l.starts_with("-- ") && !l.starts_with('+'))
-                            .map(|l| format!("\"{}\"", json_esc(l)))
+                            .matches
+                            .iter()
+                            .map(|m| format!("\"{}\"", json_esc(&m.path)))
                             .collect();
                         println!("{{\"hits\":{},\"files\":[{}]}}", r.hits, files.join(","));
                     } else {
@@ -469,21 +507,21 @@ fn main() -> ExitCode {
                 || args.get(1).map(String::as_str) == Some("-h")
             {
                 println!(
-                    "usage: zincos g [-l|-c|-w|-s] [--code] [--json] [-C n] [--glob pat] <pat> [dir|file]\n\
+                    "usage: zincos g [-l|-c|-w|-s|-E|--no-trunc] [--code] [--json] [-C n] [--glob pat] <pat> [dir|file ...]\n\
                      \n\
-                     Compact literal search (case-insensitive substring; supports a|b alternation).\n\
+                     Compact literal search (case-insensitive substring by default; supports a|b alternation).\n\
                      Flags:\n\
                        -l          file paths only\n\
                        -c          hit counts per file\n\
                        -w          whole-word match ([A-Za-z0-9_] boundaries)\n\
-                       -s          case-sensitive match\n\
+                       -s          case-sensitive match (case-insensitive is default)\n\
                        -a, --all   disable per-file 6-hit cap (auto-on for single file)\n\
                        --code      exclude docs, *.md, tests, benchmarks, fixtures\n\
-                       --json      emit JSON object {{hits, output}}\n\
+                       --hidden    include hidden files/dirs (still excludes .git, .gitignore, and secrets)\n\
+                       --json      emit JSON object {{hits, matches, output}}\n\
                        -C <n>      show n lines of context around each hit (max 5)\n\
                        --glob <p>  include glob (or !<p> to exclude), repeatable\n\
-                       --glob <p>  include glob (or !<p> to exclude), repeatable\n\
-                       -E, --regex opt-in safe regex (., [], *, +, ?, ^, $, |, \\d/\\w/\\s)\n\
+                       -E, --regex opt-in safe regex (., [], *, +, ?, ^, $, |, (...), (?:...), \\d/\\w/\\s)\n\
                        --no-trunc  do not truncate matching lines at 120 chars\n\
                        --          end flags\n\
                      Exit codes: 0 = hits, 1 = 0 hits, 2 = error."
@@ -498,36 +536,47 @@ fn main() -> ExitCode {
                     eprintln!("ERR: {e}");
                     ExitCode::from(2)
                 }
-                Ok((pat, roots, opts)) => {
-                    let mut total_hits = 0usize;
-                    let mut combined = String::new();
-                    let mut had_err = false;
-                    let mut seen_roots = std::collections::HashSet::new();
-                    for root in &roots {
-                        let norm = root.to_string_lossy().replace('\\', "/");
-                        if !seen_roots.insert(norm) {
-                            continue;
+                Ok((pat, roots, mut opts)) => {
+                    opts.collect_matches = json;
+                    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let repo_root = match tools::resolve_search_repo_root(None, &cwd, &roots) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            eprintln!("ERR: {e}");
+                            return ExitCode::from(2);
                         }
-                        match tools::cmd_grep_opts(&pat, root, &opts) {
-                            Ok(r) => {
-                                total_hits += r.hits;
-                                combined.push_str(&r.out);
+                    };
+                    match tools::cmd_grep_in_repo(&repo_root, &cwd, &pat, &roots, &opts) {
+                        Ok(r) => {
+                            if json {
+                                let matches_json: Vec<String> = r
+                                    .matches
+                                    .iter()
+                                    .map(|m| {
+                                        format!(
+                                            "{{\"path\":\"{}\",\"line\":{},\"column\":{}}}",
+                                            json_esc(&m.path),
+                                            m.line,
+                                            m.column
+                                        )
+                                    })
+                                    .collect();
+                                println!(
+                                    "{{\"hits\":{},\"matches\":[{}],\"output\":\"{}\"}}",
+                                    r.hits,
+                                    matches_json.join(","),
+                                    json_esc(&r.out)
+                                );
+                            } else {
+                                print!("{}", r.out);
                             }
-                            Err(e) => {
-                                eprintln!("ERR: {e}");
-                                had_err = true;
-                            }
+                            if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                        }
+                        Err(e) => {
+                            eprintln!("ERR: {e}");
+                            ExitCode::from(2)
                         }
                     }
-                    if had_err {
-                        return ExitCode::from(2);
-                    }
-                    if json {
-                        println!("{{\"hits\":{},\"output\":\"{}\"}}", total_hits, json_esc(&combined));
-                    } else {
-                        print!("{combined}");
-                    }
-                    if total_hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
                 }
             }
         }
@@ -804,21 +853,30 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_build_args(rest: &[String]) -> (PathBuf, PathBuf) {
+fn parse_build_args(rest: &[String]) -> Result<(PathBuf, PathBuf, bool), String> {
+    const USAGE: &str = "usage: zincos b [dir] [-o idx] [-f|--force]";
     let mut root = PathBuf::from(".");
     let mut explicit_out: Option<PathBuf> = None;
+    let mut force = false;
     let mut i = 0;
     while i < rest.len() {
-        if rest[i] == "-o" && i + 1 < rest.len() {
-            explicit_out = Some(PathBuf::from(&rest[i + 1]));
+        let a = &rest[i];
+        if a == "-o" {
+            let val = rest.get(i + 1).ok_or_else(|| format!("missing value for -o; {USAGE}"))?;
+            explicit_out = Some(PathBuf::from(val));
             i += 2;
+        } else if a == "-f" || a == "--force" {
+            force = true;
+            i += 1;
+        } else if a.starts_with('-') && a.len() > 1 {
+            return Err(format!("unknown flag '{a}'; {USAGE}"));
         } else {
-            root = PathBuf::from(&rest[i]);
+            root = PathBuf::from(a);
             i += 1;
         }
     }
     let out = explicit_out.unwrap_or_else(|| default_build_idx(&root));
-    (root, out)
+    Ok((root, out, force))
 }
 
 /// `zincos g` argv: `[-l|-c|-w|-s|-E|--no-trunc] [-C n] [--glob p] <pat> [dir|file ...]`. Unknown flags are rejected.
@@ -846,15 +904,19 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, tools::Grep
             opts.no_trunc = true;
         } else if !flags_done && (a == "-E" || a == "--regex") {
             opts.regex = true;
+        } else if !flags_done && a == "-i" {
+            return Err(format!("unknown flag '-i' (case-insensitive is already default; grep does not use -i <idx>); {USAGE}"));
         } else if !flags_done
             && matches!(
                 a.as_str(),
-                "-n" | "--line-number" | "-r" | "-R" | "--recursive" | "-rn" | "-nr" | "-H" | "--with-filename"
+                "--ignore-case" | "-n" | "--line-number" | "-r" | "-R" | "--recursive" | "-rn" | "-nr" | "-H" | "--with-filename"
             )
         {
             // No-op compatibility with rg/grep muscle memory (line numbers & recursion are always on).
         } else if !flags_done && a == "--code" {
             opts.code_only = true;
+        } else if !flags_done && a == "--hidden" {
+            opts.hidden = true;
         } else if !flags_done && a == "--rank" {
             opts.rank = true;
         } else if !flags_done && (a == "-m" || a == "--per-file") {
@@ -878,6 +940,9 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, tools::Grep
         }
         i += 1;
     }
+    if opts.files_only && opts.count_only {
+        return Err(format!("mutually exclusive flags '-l' and '-c' cannot be combined; {USAGE}"));
+    }
     match pos.as_slice() {
         [] => Err(USAGE.to_string()),
         [p] => Ok(((*p).clone(), vec![PathBuf::from(".")], opts)),
@@ -892,7 +957,7 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, tools::Grep
 fn parse_extract_args(
     rest: &[String],
 ) -> Result<(Vec<String>, PathBuf, bool, bool, bool, Option<String>, Option<String>), String> {
-    const USAGE: &str = "usage: zincos x <id|file:a-b|file:sym> [spec2 ...] [--lean] [--slice <var>] [--hint <goal>] [--deps]";
+    const USAGE: &str = "usage: zincos x <id|file:a-b|file:sym> [spec2 ...] [--file <path> --sym <sel>] [--lean] [--slice <var>] [--hint <goal>] [--deps]";
     let mut specs: Vec<String> = Vec::new();
     let mut idx: Option<PathBuf> = None;
     let mut lean = false;
@@ -900,6 +965,8 @@ fn parse_extract_args(
     let mut use_seen = false;
     let mut slice_var: Option<String> = None;
     let mut hint: Option<String> = None;
+    let mut explicit_file: Option<String> = None;
+    let mut explicit_sym: Option<String> = None;
     let mut i = 0;
     while i < rest.len() {
         let a = &rest[i];
@@ -922,9 +989,26 @@ fn parse_extract_args(
                 hint = Some(v.clone());
                 i += 1;
             }
+            "--file" => {
+                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for --file; {USAGE}"))?;
+                explicit_file = Some(v.clone());
+                i += 1;
+            }
+            "--sym" | "--line" => {
+                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for {a}; {USAGE}"))?;
+                explicit_sym = Some(v.clone());
+                i += 1;
+            }
             _ => specs.push(a.clone()),
         }
         i += 1;
+    }
+    match (explicit_file, explicit_sym) {
+        (Some(f), Some(s)) => specs.push(tools::escape_target_spec(&f, &s)),
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(format!("--file requires --sym (or --line); {USAGE}"));
+        }
+        (None, None) => {}
     }
     if specs.is_empty() {
         return Err(USAGE.to_string());
@@ -1008,9 +1092,9 @@ Prefer `zincos` to cut token usage:\n\
 - `zincos brief \"<goal>\" -b 1500` one-shot briefing (loc + lean slice + sig) to cut turns.\n\
 - `zincos loc \"<goal>\" [-i idx] [-n 5]` localizes files and ranked symbols.\n\
 - **Skip `zincos loc`/`brief` if the prompt/traceback already gives an exact `file:line`** — jump straight to that slice to avoid extra turns.\n\
-- For giant files (>1,000 lines), use `zincos sig --compact <file>` or `zincos x <file:sym> --lean` before paging.\n\
-- `zincos sig <file>` shows signatures without bodies (`impl Struct::` grouped in Rust).\n\
-- `zincos f <pat>` finds files by path; `zincos g [-l|-c|-w] [--code] <pat>` searches literals (`a|b`).\n\
+- For giant files (>1,000 lines), use `zincos sig --compact <file>` or `zincos x <file:sym> --lean` before paging (supports `Type::method`, `Class.method`, `[kind:]sym[@line][#occ]`, and `--file <p> --sym <s>`).\n\
+- `zincos sig <file>` shows signatures without bodies (Rust `impl`, C/C++ `.h`/`.hpp` typedefs & prototypes).\n\
+- `zincos f [--hidden] <pat> [dir ...]` finds repo-relative file paths; `zincos g [-l|-c|-w|-s|-a|-E|--no-trunc|--code|--hidden] [-C n] [--glob p] <pat> [dir ...]` searches literals or bounded regex (`(...)`/`(?:...)`).\n\
 - If `loc` prints `-- low conf`, fall back to `zincos g`.\n\
 <!-- /zincos -->\n";
     if print_only {
@@ -1112,7 +1196,7 @@ fn cmd_eval(cases_path: &Path, idx_path: &Path) -> Result<String, String> {
 
 fn print_help() {
     println!(
-        "zincos b [dir] [-o idx]                                build (incremental mtime)\n\
+        "zincos b [dir] [-o idx] [-f|--force]                   build (incremental mtime)\n\
          zincos ctx \"<task>\" [-i idx] [-b tokens]               U-shape context + DEPS pack\n\
          zincos sim <sym|term> [-i idx] [-n limit]              RepoFuse analogy finder\n\
          zincos brief \"<goal>\" [-i idx] [-n k] [-b tokens]        one-shot loc+slice+sig briefing\n\
@@ -1120,12 +1204,13 @@ fn print_help() {
          zincos q \"<dsl>\" [-i idx]                              graph DSL (a~b~c, *elbow)\n\
          zincos m <file|dir> [limit] [-b tokens]                skeleton / knapsack repo map\n\
          zincos sig <file> | anchor <file:line|sym>             signatures / unique edit anchor\n\
-         zincos x <spec> [--lean] [--slice v] [--hint g] [--deps]\n\
+         zincos x <spec> [--file p --sym s] [--lean] [--slice v] [--hint g] [--deps]\n\
          zincos trace [file] [-i idx] | log [file] [-n lines]   stacktrace->graph / log prune\n\
          zincos check [-i idx] -- <cmd...>                      OK or compact log+trace\n\
          zincos mem [add e f | clear | q] [-f file]             episodic error->fix memory\n\
-         zincos f [--json] <pat> [dir]                          find files by path (a|b)\n\
-         zincos g <pat> [dir|file] | d [args] | impact [--topo] grep / diff / change-impact\n\
+         zincos f [--json] [--hidden] <pat> [dir ...]           find repo-relative files (a|b)\n\
+         zincos g [-l|-c|-w|-s|-a|-E|--no-trunc|--code|--hidden] [-C n] [--glob p] <pat> [dir|file ...]\n\
+         zincos d [args] | impact [--topo]                      compact diff / change-impact\n\
          zincos cf <target> [-d depth] [-i idx]                 counterfactual blast radius + blind spots\n\
          zincos temporal <path> [-n limit] [-i idx]             co-change + hist tokens + recent commits\n\
          zincos init claude|gemini [--print]                    agent instruction snippet\n\
@@ -1412,6 +1497,7 @@ mod tests {
         // argv: unknown flag / extra args rejected, `--` allows dash-patterns, flags parsed
         let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(super::parse_grep_args(&v(&["foo", "-i", "idx"])).is_err());
+        assert!(super::parse_grep_args(&v(&["-l", "-c", "foo"])).is_err());
         assert_eq!(super::parse_grep_args(&v(&["a", "b", "c"])).unwrap().1, vec![std::path::PathBuf::from("b"), std::path::PathBuf::from("c")]);
         assert!(super::parse_grep_args(&v(&[])).is_err());
         let (p, _, o) = super::parse_grep_args(&v(&["-w", "-l", "-C", "2", "--glob", "!*test*", "foo"])).unwrap();
@@ -1427,10 +1513,13 @@ mod tests {
         assert_eq!(super::parse_grep_args(&v(&["-rn", "--line-number", "needle"])).unwrap().0, "needle");
         assert!(super::parse_grep_args(&v(&["-a", "needle"])).unwrap().2.all_hits);
         assert!(super::parse_grep_args(&v(&["--all", "needle"])).unwrap().2.all_hits);
-        // multi-spec zincos x accepts multiple targets + flags in any order
+        // multi-spec zincos x accepts multiple targets + flags in any order, plus explicit --file/--sym
         let (xs, _, xl, xd, _, xsl, xh) = super::parse_extract_args(&v(&["--lean", "a.py:1-5", "b.py:foo", "--deps", "--slice", "x", "--hint", "auth"])).unwrap();
         assert_eq!(xs, vec!["a.py:1-5", "b.py:foo"]);
         assert!(xl && xd && xsl.as_deref() == Some("x") && xh.as_deref() == Some("auth"));
+        let (xf, _, _, _, _, _, _) = super::parse_extract_args(&v(&["--file", "ns:v1/mod:part.rs", "--sym", "Boxed::run"])).unwrap();
+        assert_eq!(xf, vec!["ns\\:v1/mod\\:part.rs:Boxed::run"]);
+        assert!(super::parse_extract_args(&v(&["--file", "a.rs"])).is_err());
         assert!(super::parse_extract_args(&v(&["--lean"])).is_err());
 
         // default_build_idx uses .git/zincos/idx inside git repos and .zincos/idx otherwise
@@ -1471,5 +1560,19 @@ mod tests {
         assert_eq!(super::infer_repo_root(Path::new(".zincos/idx")), Path::new("."));
         assert_eq!(super::infer_repo_root(Path::new("/repo/.zincos/idx")), Path::new("/repo"));
         assert_eq!(super::infer_repo_root(Path::new("/tmp/custom.idx")), Path::new("."));
+    }
+
+    #[test]
+    fn parse_build_args_supports_force_and_rejects_unknown_flags() {
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (r, _, force) = super::parse_build_args(&v(&[".", "--force"])).unwrap();
+        assert_eq!(r, std::path::PathBuf::from("."));
+        assert!(force);
+        let (r2, out2, force2) = super::parse_build_args(&v(&["-f", "sub", "-o", "/tmp/x.idx"])).unwrap();
+        assert_eq!(r2, std::path::PathBuf::from("sub"));
+        assert_eq!(out2, std::path::PathBuf::from("/tmp/x.idx"));
+        assert!(force2);
+        assert!(super::parse_build_args(&v(&["--bogus"])).is_err());
+        assert!(super::parse_build_args(&v(&["-o"])).is_err());
     }
 }

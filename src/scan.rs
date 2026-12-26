@@ -206,7 +206,26 @@ pub fn strip_comments_line(line: &str, lang: Lang, in_block: &mut bool) -> Strin
             i += 2;
             continue;
         }
-        if b == b'"' || b == b'\'' {
+        if b == b'"' {
+            quote = Some(b);
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        if b == b'\'' {
+            if lang == Lang::Rs {
+                // In Rust, `'` is a char literal only when closed as `'x'` or `'\...'`;
+                // otherwise it is a lifetime (`'a`, `'_`, `'static`) or loop label (`'outer:`).
+                let is_char_lit = (i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'')
+                    || (i + 3 < bytes.len()
+                        && bytes[i + 1] == b'\\'
+                        && bytes[i + 2..].iter().take(6).any(|&c| c == b'\''));
+                if !is_char_lit {
+                    out.push('\'');
+                    i += 1;
+                    continue;
+                }
+            }
             quote = Some(b);
             out.push(' ');
             i += 1;
@@ -219,12 +238,156 @@ pub fn strip_comments_line(line: &str, lang: Lang, in_block: &mut bool) -> Strin
     out
 }
 
-/// Extract closing typedef alias name from `} alias_name;` (for multi-line `typedef struct/enum/union`).
+/// Validate a C/C++ type/qualifier prefix before a function/method name.
+/// Allows C++ `::` scope resolution while rejecting single `:` (labels, ternary, bitfields, init lists).
+pub fn is_valid_c_prefix(prefix: &str) -> bool {
+    if prefix.is_empty() || prefix.starts_with('.') || prefix.starts_with(':') {
+        return false;
+    }
+    if prefix.contains("->") || prefix.contains("&&") || prefix.contains("||") {
+        return false;
+    }
+    let bytes = prefix.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b':' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b':' {
+                i += 2;
+                continue;
+            }
+            return false;
+        }
+        if matches!(
+            b,
+            b'=' | b',' | b';' | b'?' | b'!' | b'{' | b'}' | b'(' | b')' | b'"' | b'\''
+        ) {
+            return false;
+        }
+        i += 1;
+    }
+    !prefix
+        .split_whitespace()
+        .any(|w| matches!(w, "return" | "case" | "delete" | "throw" | "else" | "goto"))
+}
+
+/// Extract a C++ member function, constructor, or destructor declared directly inside a `class`/`struct` body.
+pub fn extract_cpp_member_def(eff_trim: &str, class_name: &str) -> Option<(Kind, String, bool)> {
+    if eff_trim.is_empty()
+        || eff_trim.starts_with('#')
+        || eff_trim.starts_with(':')
+        || eff_trim.starts_with(',')
+        || eff_trim.starts_with("friend ")
+        || eff_trim.starts_with("typedef ")
+        || eff_trim.starts_with("using ")
+        || eff_trim.contains("(*")
+        || matches!(eff_trim, "public:" | "private:" | "protected:")
+    {
+        return None;
+    }
+    let paren = eff_trim.find('(')?;
+    let before = eff_trim[..paren].trim_end();
+    if before.contains('=') || before.is_empty() {
+        return None;
+    }
+    // Destructor: `[virtual|inline|constexpr] ~ClassName(...)`
+    let before_clean = before
+        .trim_start_matches("virtual ")
+        .trim_start_matches("inline ")
+        .trim_start_matches("constexpr ")
+        .trim_start_matches("explicit ")
+        .trim();
+    if let Some(dtor_name) = before_clean.strip_prefix('~') {
+        let dn = dtor_name.trim();
+        if dn == class_name {
+            return Some((Kind::Fn, format!("~{class_name}"), true));
+        }
+        return None;
+    }
+    // Constructor: `[explicit|inline|constexpr] ClassName(...)`
+    if before_clean == class_name {
+        return Some((Kind::Fn, class_name.to_string(), true));
+    }
+    // Regular member function: `[qualifiers] RetType MethodName(...)`
+    let name = before
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    if name.len() < 2
+        || !name
+            .bytes()
+            .next()
+            .map_or(false, |b| b.is_ascii_alphabetic() || b == b'_')
+        || matches!(
+            name,
+            "if" | "for"
+                | "while"
+                | "switch"
+                | "return"
+                | "sizeof"
+                | "else"
+                | "catch"
+                | "defined"
+                | "decltype"
+                | "alignas"
+                | "static_assert"
+        )
+    {
+        return None;
+    }
+    let prefix = before[..before.len() - name.len()].trim();
+    if !is_valid_c_prefix(prefix) {
+        return None;
+    }
+    let is_exp = !prefix.starts_with("static ");
+    Some((Kind::Fn, name.to_string(), is_exp))
+}
+
+/// Extract closing typedef alias name from `} alias_name;`, `} __attribute__((...)) alias_name;`,
+/// `} alias_name, *ptr_t;`, or standalone `alias_name;` on the line following `}`.
 pub fn extract_c_typedef_closing(clean_trimmed: &str) -> Option<(Kind, String, bool)> {
-    let rest = clean_trimmed.strip_prefix('}')?.trim();
+    let mut rest = clean_trimmed.trim();
+    if let Some(pos) = rest.rfind('}') {
+        rest = rest[pos + 1..].trim();
+    }
     let rest = rest.strip_suffix(';')?.trim();
-    let name = take_ident(rest)?;
-    if rest[name.len()..].trim().is_empty() {
+    // Strip optional leading `__attribute__((...))` or `_Alignas(...)`
+    let mut s = rest;
+    loop {
+        if let Some(after) = s
+            .strip_prefix("__attribute__")
+            .or_else(|| s.strip_prefix("__declspec"))
+        {
+            let a = after.trim_start();
+            if a.starts_with('(') {
+                let mut depth = 0usize;
+                let mut end = 0usize;
+                for (idx, ch) in a.char_indices() {
+                    if ch == '(' {
+                        depth += 1;
+                    } else if ch == ')' {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            end = idx + 1;
+                            break;
+                        }
+                    }
+                }
+                if end > 0 {
+                    s = a[end..].trim();
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    let first_decl = s.split(',').next().unwrap_or(s).trim().trim_start_matches('*').trim();
+    let name = take_ident(first_decl)?;
+    let tail = first_decl[name.len()..].trim();
+    if tail.is_empty()
+        || tail.starts_with("__attribute__")
+        || tail.starts_with('[')
+    {
         Some((Kind::Type, name, true))
     } else {
         None
@@ -241,7 +404,7 @@ fn detect_lang(path: &Path) -> Option<Lang> {
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::Js),
         "rs" => Some(Lang::Rs),
         "go" => Some(Lang::Go),
-        "c" | "h" | "cpp" | "hpp" | "cc" => Some(Lang::C),
+        "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "hh" | "hxx" => Some(Lang::C),
         "md" => Some(Lang::Md),
         "sql" => Some(Lang::Sql),
         "toml" => Some(Lang::Toml),
@@ -409,6 +572,22 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                 for imp in extract_imports(trimmed, fd.lang) {
                     if let Some(&target_file) = file_by_stem.get(&imp) {
                         g.add_edge(fd.file_id, Op::Import, target_file);
+                        // In C/C++, `#include "Foo.hpp"` also implies dependency on `class Foo`
+                        // when header and class share the same stem (e.g. DspEngine.hpp -> DspEngine).
+                        if fd.lang == Lang::C {
+                            if let Some(ids) = sym_by_name.get(&imp) {
+                                let class_ids: Vec<u32> = ids
+                                    .iter()
+                                    .copied()
+                                    .filter(|&tid| g.nodes[tid as usize].kind == Kind::Class)
+                                    .collect();
+                                if class_ids.len() <= 2 {
+                                    for tid in class_ids {
+                                        g.add_edge(fd.file_id, Op::Import, tid);
+                                    }
+                                }
+                            }
+                        }
                     } else if let Some(ids) = sym_by_name.get(&imp) {
                         if ids.len() == 1 {
                             g.add_edge(fd.file_id, Op::Import, ids[0]);
@@ -569,6 +748,12 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
     let mut in_block_comment = false;
     let mut c_typedef_depth: usize = 0;
     let mut in_c_typedef = false;
+    let mut c_typedef_start: u32 = 0;
+    let mut c_typedef_saw_brace = false;
+    let mut c_typedef_awaiting_alias = false;
+    let mut c_brace_depth: usize = 0;
+    let mut cur_cpp_class: Option<(String, usize)> = None;
+    let mut pending_cpp_class: Option<String> = None;
     for (idx, line) in content.lines().enumerate() {
         let lt = line.trim();
         let clean_owned = if matches!(lang, Lang::C | Lang::Js) {
@@ -585,24 +770,58 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
         if matches!(lang, Lang::C | Lang::Js) && eff_trim.is_empty() {
             continue;
         }
+        let line_no = (idx + 1) as u32;
         if lang == Lang::C {
+            let depth_before = c_brace_depth;
+            let update_c_braces = |s: &str, d: &mut usize, cur: &mut Option<(String, usize)>| {
+                for b in s.bytes() {
+                    if b == b'{' {
+                        *d += 1;
+                    } else if b == b'}' {
+                        *d = d.saturating_sub(1);
+                        if let Some((_, open_d)) = cur.as_ref() {
+                            if *d <= *open_d {
+                                *cur = None;
+                            }
+                        }
+                    }
+                }
+            };
             if in_c_typedef {
-                let prev_depth = c_typedef_depth;
+                if c_typedef_awaiting_alias {
+                    if eff_trim.contains(';') {
+                        if let Some((k, n, exp)) = extract_c_typedef_closing(eff_trim) {
+                            defs.push((c_typedef_start, k, n, exp));
+                        }
+                        in_c_typedef = false;
+                        c_typedef_awaiting_alias = false;
+                        c_typedef_saw_brace = false;
+                    }
+                    update_c_braces(eff_line, &mut c_brace_depth, &mut cur_cpp_class);
+                    continue;
+                }
                 for b in eff_trim.bytes() {
                     if b == b'{' {
                         c_typedef_depth += 1;
+                        c_typedef_saw_brace = true;
                     } else if b == b'}' {
                         c_typedef_depth = c_typedef_depth.saturating_sub(1);
                     }
                 }
-                if prev_depth > 0 && c_typedef_depth == 0 {
-                    if let Some((k, n, exp)) = extract_c_typedef_closing(eff_trim) {
-                        defs.push(((idx + 1) as u32, k, n, exp));
+                if c_typedef_saw_brace && c_typedef_depth == 0 {
+                    if eff_trim.contains(';') {
+                        if let Some((k, n, exp)) = extract_c_typedef_closing(eff_trim) {
+                            defs.push((c_typedef_start, k, n, exp));
+                        }
+                        in_c_typedef = false;
+                        c_typedef_saw_brace = false;
+                    } else {
+                        c_typedef_awaiting_alias = true;
                     }
-                    in_c_typedef = false;
-                } else if eff_trim.ends_with(';') && c_typedef_depth == 0 {
+                } else if !c_typedef_saw_brace && eff_trim.ends_with(';') && c_typedef_depth == 0 {
                     in_c_typedef = false;
                 }
+                update_c_braces(eff_line, &mut c_brace_depth, &mut cur_cpp_class);
                 continue;
             }
             if eff_trim.starts_with("typedef ")
@@ -615,9 +834,46 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
                     if b == b'{' { opens += 1; } else if b == b'}' { closes += 1; }
                 }
                 c_typedef_depth = opens.saturating_sub(closes);
+                c_typedef_start = line_no;
+                c_typedef_saw_brace = opens > 0;
+                c_typedef_awaiting_alias = false;
                 in_c_typedef = true;
+                update_c_braces(eff_line, &mut c_brace_depth, &mut cur_cpp_class);
                 continue;
             }
+            if let Some(cls) = pending_cpp_class.clone() {
+                if eff_trim.contains('{') {
+                    cur_cpp_class = Some((cls, depth_before));
+                    pending_cpp_class = None;
+                    update_c_braces(eff_line, &mut c_brace_depth, &mut cur_cpp_class);
+                    continue;
+                } else if eff_trim.contains(';') {
+                    pending_cpp_class = None;
+                }
+            }
+            if let Some((ref cls, open_d)) = cur_cpp_class {
+                if depth_before == open_d + 1 {
+                    if let Some((kind, name, is_export)) = extract_cpp_member_def(eff_trim, cls) {
+                        defs.push((line_no, kind, name, is_export));
+                    }
+                }
+                update_c_braces(eff_line, &mut c_brace_depth, &mut cur_cpp_class);
+                continue;
+            }
+            if depth_before == 0 {
+                if let Some((kind, name, is_export)) = extract_def(eff_line, lang) {
+                    defs.push((line_no, kind, name.clone(), is_export));
+                    if kind == Kind::Class && (eff_trim.starts_with("class ") || eff_trim.starts_with("struct ")) {
+                        if eff_trim.contains('{') {
+                            cur_cpp_class = Some((name, depth_before));
+                        } else if !eff_trim.ends_with(';') {
+                            pending_cpp_class = Some(name);
+                        }
+                    }
+                }
+            }
+            update_c_braces(eff_line, &mut c_brace_depth, &mut cur_cpp_class);
+            continue;
         }
         if lang == Lang::Rs {
             if lt.starts_with("#[cfg(test)]") {
@@ -628,7 +884,6 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
                 continue;
             }
         }
-        let line_no = (idx + 1) as u32;
         if lang == Lang::Go {
             if in_go_type_block {
                 if lt == ")" || lt.starts_with(')') {
@@ -944,10 +1199,13 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
                 }
             }
             if let Some(r) = t.strip_prefix("class ") {
+                if !r.ends_with(';') {
+                    return take_ident(r).map(|n| (Kind::Class, n, false));
+                }
                 return take_ident(r).map(|n| (Kind::Class, n, false));
             }
-            // Top-level C/C++ function definition or prototype:
-            //   `ret_type name(...) {` or `ret_type name(...);` or multiline `ret_type name(`
+            // Top-level C/C++ function definition, prototype, or out-of-line Class::Method / ctor / dtor:
+            //   `ret_type name(...) {` | `ret_type Class::Method(...)` | `Class::Class(...)` | `Class::~Class()`
             if !line.starts_with(' ') && !line.starts_with('\t') && t.contains('(') {
                 if let Some(paren) = t.find('(') {
                     let before = t[..paren].trim_end();
@@ -965,24 +1223,41 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
                             .next()
                             .map_or(false, |b| b.is_ascii_alphabetic() || b == b'_')
                     {
-                        let prefix = before[..before.len() - name.len()].trim();
-                        let valid_prefix = !prefix.is_empty()
-                            && !prefix.bytes().any(|b| {
-                                matches!(
-                                    b,
-                                    b'=' | b',' | b';' | b'?' | b':' | b'!' | b'{' | b'}' | b'(' | b')' | b'"' | b'\''
-                                )
-                            })
-                            && !prefix.contains("->")
-                            && !prefix.contains("&&")
-                            && !prefix.contains("||");
+                        let raw_prefix = before[..before.len() - name.len()].trim_end();
                         let after_paren = &t[paren..];
-                        // Ignore calls like `foo(a);` that happen to have weird prefix; prototypes have valid type prefix.
-                        // Reject assignments/macros ending with `=` or `,` after parens.
                         let ok_tail = !after_paren.ends_with(',') || after_paren.contains('(');
-                        if valid_prefix && ok_tail {
-                            let is_exp = !prefix.starts_with("static ");
-                            return Some((Kind::Fn, name.to_string(), is_exp));
+                        if ok_tail {
+                            // C++ out-of-line destructor: `Class::~Class(...)`
+                            if let Some(cls_part) = raw_prefix.strip_suffix("::~") {
+                                let cls_trim = cls_part.trim();
+                                if is_valid_c_prefix(cls_trim) {
+                                    return Some((Kind::Fn, format!("~{name}"), true));
+                                }
+                            }
+                            // C++ out-of-line constructor: `Class::Class(...)` (no return type before `Class::`)
+                            if let Some(cls_part) = raw_prefix.strip_suffix("::") {
+                                let cls_trim = cls_part.trim();
+                                let cls_base = cls_trim.split('<').next().unwrap_or(cls_trim);
+                                let cls_ident = cls_base.rsplit("::").next().unwrap_or(cls_base).trim();
+                                if !cls_trim.contains(' ')
+                                    && !cls_trim.contains('\t')
+                                    && cls_ident == name
+                                    && is_valid_c_prefix(cls_trim)
+                                {
+                                    return Some((Kind::Fn, name.to_string(), true));
+                                }
+                            }
+                            let prefix = raw_prefix.trim();
+                            // If qualified (`Ret Class::Method`), require a return type token before `Class::`.
+                            let qual_ok = if prefix.ends_with("::") {
+                                prefix.contains(' ') || prefix.contains('\t') || prefix.contains('*') || prefix.contains('&')
+                            } else {
+                                true
+                            };
+                            if qual_ok && is_valid_c_prefix(prefix) {
+                                let is_exp = !prefix.starts_with("static ");
+                                return Some((Kind::Fn, name.to_string(), is_exp));
+                            }
                         }
                     }
                 }
@@ -1177,6 +1452,25 @@ fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
                 }
             }
         }
+        Lang::C => {
+            // Local C/C++ `#include "path/Header.hpp"` -> stem for graph edges.
+            if let Some(r) = t.strip_prefix("#include") {
+                let r = r.trim();
+                if let Some(inner) = r.strip_prefix('"').and_then(|s| s.split('"').next()) {
+                    if let Some(fname) = inner.rsplit(['/', '\\']).next() {
+                        let stem = fname
+                            .trim_end_matches(".hpp")
+                            .trim_end_matches(".hxx")
+                            .trim_end_matches(".hh")
+                            .trim_end_matches(".h")
+                            .trim_end_matches(".inc");
+                        if !stem.is_empty() {
+                            out.push(stem.to_string());
+                        }
+                    }
+                }
+            }
+        }
         _ => {}
     }
     out
@@ -1201,6 +1495,21 @@ fn extract_extend(t: &str, lang: Lang) -> Option<String> {
             if let Some(r) = t.strip_prefix("impl ").or_else(|| t.strip_prefix("impl<")) {
                 if let Some(pos) = r.find(" for ") {
                     return take_ident(r[pos + 5..].trim());
+                }
+            }
+        }
+        Lang::C => {
+            // C++ inheritance: `class Derived : public Base` / `struct Derived : Base`
+            if (t.starts_with("class ") || t.starts_with("struct ")) && t.contains(':') && !t.contains("::") {
+                if let Some((_, rhs)) = t.split_once(':') {
+                    let base = rhs
+                        .trim()
+                        .trim_start_matches("public ")
+                        .trim_start_matches("protected ")
+                        .trim_start_matches("private ")
+                        .trim_start_matches("virtual ")
+                        .trim();
+                    return take_ident(base);
                 }
             }
         }
@@ -1393,6 +1702,48 @@ mod tests {
         assert!(names.contains(&"HelperBadge"), "missing exported arrow component: {names:?}");
         // Anonymous default export.
         assert_eq!(extract_def("export default function() {", Lang::Js), Some((Kind::Fn, "default".into(), true)));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cpp_oop_class_members_out_of_line_methods_and_includes() {
+        let tmp = std::env::temp_dir().join(format!("zincos_cpp_oop_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("inc")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("inc/DspEngine.hpp"),
+            "class DspEngine\n{\npublic:\n    DspEngine();\n    ~DspEngine() = default;\n    void Init(float sr);\n    float ProcessSample(float x);\n    bool IsEnabled(void) const;\nprivate:\n    float sr_;\n    int (*cb_)(int);\n};\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/DspEngine.cpp"),
+            "#include \"DspEngine.hpp\"\nDspEngine::DspEngine()\n    : sr_(48000.0f)\n{\n    Init(48000.0f);\n}\nDspEngine::~DspEngine() {}\nvoid DspEngine::Init(float sr) { sr_ = sr; }\nfloat DspEngine::ProcessSample(float x) {\n    if (x > 1.0f) { return 1.0f; }\n    return x;\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/main.cpp"),
+            "#include \"DspEngine.hpp\"\nstatic DspEngine gEngine;\nint main() {\n    gEngine.ProcessSample(0.5f);\n    return 0;\n}\n",
+        )
+        .unwrap();
+
+        let g = scan_dir_with_inv(&tmp, None);
+        let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert!(names.contains(&"DspEngine"), "missing class: {names:?}");
+        assert!(names.contains(&"~DspEngine"), "missing dtor: {names:?}");
+        assert!(names.contains(&"Init"), "missing method Init: {names:?}");
+        assert!(names.contains(&"ProcessSample"), "missing method ProcessSample: {names:?}");
+        assert!(names.contains(&"IsEnabled"), "missing const method: {names:?}");
+        assert!(!names.contains(&"cb_"), "fn pointer field leaked as fn: {names:?}");
+        assert!(!names.contains(&"sr_"), "init list member leaked as fn: {names:?}");
+
+        // Verify `#include "DspEngine.hpp"` created an import edge from src/main.cpp to DspEngine class/header.
+        let main_id = g.nodes.iter().position(|n| n.kind == Kind::File && n.path == "src/main.cpp").unwrap() as u32;
+        let dsp_cls_id = g.nodes.iter().position(|n| n.kind == Kind::Class && n.name == "DspEngine").unwrap() as u32;
+        assert!(
+            g.edges.iter().any(|e| e.src == main_id && e.dst == dsp_cls_id),
+            "expected import edge main.cpp -> DspEngine"
+        );
         let _ = fs::remove_dir_all(&tmp);
     }
 }

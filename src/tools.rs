@@ -1,8 +1,8 @@
 use crate::dsl::{bm25_scores, split_ident_tokens};
 use crate::graph::{from_b36, Graph, Kind};
 use crate::scan::{
-    detect_lang_pub, extract_c_typedef_closing, extract_def_pub, load_simple_gitignore,
-    strip_comments_line, Lang,
+    detect_lang_pub, extract_c_typedef_closing, extract_cpp_member_def, extract_def_pub,
+    load_simple_gitignore, strip_comments_line, Lang,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::env;
@@ -217,6 +217,849 @@ fn lean_line(line: &str) -> String {
     s
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetSelector {
+    Line(usize),
+    LineRange(usize, usize),
+    Symbol {
+        qualified_symbol: String,
+        kind: Option<Kind>,
+        occurrence: Option<usize>,
+        line_hint: Option<usize>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedTargetSpec {
+    pub path: String,
+    pub selector: TargetSelector,
+    pub raw_selector: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileSymbol {
+    pub path: String,
+    pub line: usize,
+    pub kind: Kind,
+    pub name: String,
+    pub qualified: String,
+    pub alt_qualified: Option<String>,
+    pub decorator_hint: Option<String>,
+}
+
+/// Escape literal colons in `path` so `path:selector` round-trips unambiguously.
+pub(crate) fn escape_target_spec(path: &str, selector: &str) -> String {
+    let escaped = path.replace('\\', "\\\\").replace(':', "\\:");
+    format!("{escaped}:{selector}")
+}
+
+fn unescape_target_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(':') => out.push(':'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn kind_from_selector_prefix(prefix: &str) -> Option<Kind> {
+    match prefix {
+        "f" | "fn" | "func" | "function" | "method" => Some(Kind::Fn),
+        "c" | "C" | "class" | "struct" | "trait" | "interface" => Some(Kind::Class),
+        "t" | "type" | "enum" | "typedef" => Some(Kind::Type),
+        "v" | "val" | "const" | "static" => Some(Kind::Val),
+        "m" | "heading" | "mod" => Some(Kind::Heading),
+        _ => None,
+    }
+}
+
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::File => "file",
+        Kind::Class => "class",
+        Kind::Fn => "fn",
+        Kind::Type => "type",
+        Kind::Heading => "heading",
+        Kind::Val => "val",
+    }
+}
+
+pub(crate) fn parse_selector_str(sel: &str) -> Result<TargetSelector, String> {
+    let sel = sel.trim();
+    if sel.is_empty() {
+        return Err("empty target selector".to_string());
+    }
+    if let Some((a_s, b_s)) = sel.split_once('-') {
+        if !a_s.is_empty()
+            && !b_s.is_empty()
+            && a_s.bytes().all(|b| b.is_ascii_digit())
+            && b_s.bytes().all(|b| b.is_ascii_digit())
+        {
+            let a = a_s.parse::<usize>().map_err(|_| "bad start line".to_string())?;
+            let b = b_s.parse::<usize>().map_err(|_| "bad end line".to_string())?;
+            return Ok(TargetSelector::LineRange(a, b));
+        }
+    }
+    if sel.bytes().all(|b| b.is_ascii_digit()) {
+        let ln = sel.parse::<usize>().map_err(|_| "bad line number".to_string())?;
+        return Ok(TargetSelector::Line(ln));
+    }
+
+    let mut rest = sel;
+    let mut occurrence: Option<usize> = None;
+    if let Some((before, occ_s)) = rest.rsplit_once('#') {
+        if !before.is_empty() && !occ_s.is_empty() && occ_s.bytes().all(|b| b.is_ascii_digit()) {
+            let n = occ_s
+                .parse::<usize>()
+                .map_err(|_| format!("invalid occurrence '#{occ_s}'"))?;
+            if n == 0 {
+                return Err("occurrence index must be >= 1 (e.g. #1)".to_string());
+            }
+            occurrence = Some(n);
+            rest = before;
+        }
+    }
+
+    let mut line_hint: Option<usize> = None;
+    if let Some((before, ln_s)) = rest.rsplit_once('@') {
+        if !before.is_empty() && !ln_s.is_empty() && ln_s.bytes().all(|b| b.is_ascii_digit()) {
+            let ln = ln_s
+                .parse::<usize>()
+                .map_err(|_| format!("invalid line hint '@{ln_s}'"))?;
+            if ln == 0 {
+                return Err("line hint must be >= 1".to_string());
+            }
+            line_hint = Some(ln);
+            rest = before;
+        }
+    }
+
+    let mut kind: Option<Kind> = None;
+    if let Some(colon_pos) = rest.find(':') {
+        let bytes = rest.as_bytes();
+        // Only treat a single `:` (not `::`) with a known kind token as a kind prefix.
+        let is_double = colon_pos + 1 < bytes.len() && bytes[colon_pos + 1] == b':';
+        if !is_double {
+            let prefix = &rest[..colon_pos];
+            let after = &rest[colon_pos + 1..];
+            if let Some(k) = kind_from_selector_prefix(prefix) {
+                if !after.is_empty() {
+                    kind = Some(k);
+                    rest = after;
+                }
+            }
+        }
+    }
+
+    if rest.is_empty() {
+        return Err(format!("empty symbol in selector: {sel}"));
+    }
+    Ok(TargetSelector::Symbol {
+        qualified_symbol: rest.to_string(),
+        kind,
+        occurrence,
+        line_hint,
+    })
+}
+
+/// Separate parsing of `<path>:<selector>` without ever splitting on `::`.
+/// Supports `\:` escape for literal colons in paths and filesystem-aware disambiguation
+/// when unescaped literal colons appear in a path.
+pub(crate) fn parse_target_spec(
+    spec: &str,
+    base_dir: Option<&Path>,
+) -> Result<ParsedTargetSpec, String> {
+    let bytes = spec.as_bytes();
+    // Collect candidate single-colon delimiter indices (never escaped `\:` and never part of `::`).
+    let mut single_colons: Vec<usize> = Vec::new();
+    let mut has_escape = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b':' || bytes[i + 1] == b'\\' {
+                has_escape = true;
+            }
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b':' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b':' {
+                // Skip full `::` run — never a path:selector delimiter.
+                while i < bytes.len() && bytes[i] == b':' {
+                    i += 1;
+                }
+                continue;
+            }
+            // Skip Windows drive letter like `C:\...` or `C:/...`
+            if i == 1 && bytes[0].is_ascii_alphabetic() {
+                i += 1;
+                continue;
+            }
+            single_colons.push(i);
+        }
+        i += 1;
+    }
+
+    if single_colons.is_empty() {
+        return Err(
+            "usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>]"
+                .to_string(),
+        );
+    }
+
+    let split_idx = if has_escape || single_colons.len() == 1 {
+        single_colons[0]
+    } else {
+        // Multiple single colons (e.g. `ns:v1/mod:part.rs:sym` or `file.rs:f:sym`).
+        // Prefer the rightmost split whose left side is an existing file.
+        let mut chosen: Option<usize> = None;
+        for &idx in single_colons.iter().rev() {
+            let cand_path = unescape_target_path(&spec[..idx]);
+            let p = Path::new(&cand_path);
+            let exists = p.is_file()
+                || base_dir.is_some_and(|b| b.join(p).is_file());
+            if exists {
+                chosen = Some(idx);
+                break;
+            }
+        }
+        chosen.unwrap_or(single_colons[0])
+    };
+
+    let raw_path = &spec[..split_idx];
+    let raw_sel = &spec[split_idx + 1..];
+    if raw_path.is_empty() {
+        return Err(format!("missing file path in spec: {spec}"));
+    }
+    let path = unescape_target_path(raw_path);
+    let selector = parse_selector_str(raw_sel)?;
+    Ok(ParsedTargetSpec {
+        path,
+        selector,
+        raw_selector: raw_sel.to_string(),
+    })
+}
+
+fn parse_rust_impl_header(header: &str) -> Option<(String, Option<String>)> {
+    let trimmed = header.trim();
+    let after_impl = trimmed.strip_prefix("impl")?;
+    if !after_impl.is_empty()
+        && !after_impl.starts_with(char::is_whitespace)
+        && !after_impl.starts_with('<')
+    {
+        return None;
+    }
+    let before_brace = trimmed.split('{').next().unwrap_or(trimmed).trim();
+    let before_where = before_brace.split(" where ").next().unwrap_or(before_brace).trim();
+    let extract_type_ident = |part: &str| -> String {
+        let mut s = part.trim();
+        // Strip leading generic parameter list `<...>` if present
+        if s.starts_with('<') {
+            let mut depth = 0usize;
+            let mut end = 0usize;
+            for (idx, ch) in s.char_indices() {
+                if ch == '<' {
+                    depth += 1;
+                } else if ch == '>' {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = idx + 1;
+                        break;
+                    }
+                }
+            }
+            if end > 0 {
+                s = s[end..].trim();
+            }
+        }
+        let no_gen = s.split('<').next().unwrap_or(s).trim();
+        let ident: String = no_gen
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        ident.rsplit("::").next().unwrap_or(&ident).to_string()
+    };
+
+    if let Some((lhs, rhs)) = before_where.rsplit_once(" for ") {
+        let ty = extract_type_ident(rhs);
+        let tr = extract_type_ident(lhs.strip_prefix("impl").unwrap_or(lhs));
+        if ty.is_empty() {
+            return None;
+        }
+        let tr_opt = if tr.is_empty() { None } else { Some(tr) };
+        Some((ty, tr_opt))
+    } else {
+        let ty = extract_type_ident(before_where.strip_prefix("impl").unwrap_or(before_where));
+        if ty.is_empty() {
+            None
+        } else {
+            Some((ty, None))
+        }
+    }
+}
+
+fn parse_go_receiver(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("func ")?.trim_start();
+    if !rest.starts_with('(') {
+        return None;
+    }
+    let close = rest.find(')')?;
+    let inside = rest[1..close].trim();
+    let ty_tok = inside.split_whitespace().last()?;
+    let ty = ty_tok.trim_start_matches('*');
+    let clean: String = ty
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+/// Collect all symbol definitions in a file together with lexical/type container qualification.
+pub(crate) fn collect_file_symbols(p: &Path, raw: &str) -> Vec<FileSymbol> {
+    let display_path = p.to_string_lossy().replace('\\', "/");
+    let Some(lang) = detect_lang_pub(p) else {
+        return Vec::new();
+    };
+    let mut syms: Vec<FileSymbol> = Vec::new();
+    let mut in_block_comment = false;
+
+    // Language-specific scope trackers
+    let mut brace_depth: usize = 0;
+    // Rust/JS/C++ brace scopes: (scope_name, optional_trait_name, open_brace_depth)
+    let mut brace_scopes: Vec<(String, Option<String>, usize)> = Vec::new();
+    let mut pending_rs_scope: Option<(String, Option<String>)> = None;
+    let mut pending_cpp_class: Option<String> = None;
+    let mut cur_cpp_class: Option<(String, usize)> = None;
+    let mut in_c_typedef = false;
+    let mut c_typedef_depth: usize = 0;
+    let mut c_typedef_start: usize = 0;
+    let mut c_typedef_saw_brace = false;
+    let mut c_typedef_awaiting_alias = false;
+
+    // Python indentation scope tracker: (indent, scope_name)
+    let mut py_scopes: Vec<(usize, String)> = Vec::new();
+    let mut py_decorators: Vec<String> = Vec::new();
+
+    let update_braces = |s: &str,
+                         depth: &mut usize,
+                         scopes: &mut Vec<(String, Option<String>, usize)>,
+                         cpp_cls: &mut Option<(String, usize)>| {
+        for b in s.bytes() {
+            if b == b'{' {
+                *depth += 1;
+            } else if b == b'}' {
+                *depth = depth.saturating_sub(1);
+                while scopes.last().is_some_and(|(_, _, open_d)| *depth <= *open_d) {
+                    scopes.pop();
+                }
+                if let Some((_, open_d)) = cpp_cls.as_ref() {
+                    if *depth <= *open_d {
+                        *cpp_cls = None;
+                    }
+                }
+            }
+        }
+    };
+
+    for (idx, line) in raw.lines().enumerate() {
+        let line_no = idx + 1;
+        let clean = strip_comments_line(line, lang, &mut in_block_comment);
+        let eff = if matches!(lang, Lang::Md | Lang::Toml) {
+            line
+        } else {
+            clean.as_str()
+        };
+        let eff_trim = eff.trim();
+
+        if lang == Lang::Py {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            if trimmed.starts_with('@') {
+                while py_scopes.last().is_some_and(|(d, _)| *d >= indent) {
+                    py_scopes.pop();
+                }
+                py_decorators.push(trimmed.to_string());
+                continue;
+            }
+            if let Some((kind, name, _exp)) = extract_def_pub(eff, lang) {
+                while py_scopes.last().is_some_and(|(d, _)| *d >= indent) {
+                    py_scopes.pop();
+                }
+                let qualified = if py_scopes.is_empty() {
+                    name.clone()
+                } else {
+                    let prefix = py_scopes
+                        .iter()
+                        .map(|(_, s)| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    format!("{prefix}.{name}")
+                };
+                let decorator_hint = py_decorators.last().cloned();
+                py_decorators.clear();
+                syms.push(FileSymbol {
+                    path: display_path.clone(),
+                    line: line_no,
+                    kind,
+                    name: name.clone(),
+                    qualified,
+                    alt_qualified: None,
+                    decorator_hint,
+                });
+                if matches!(kind, Kind::Class | Kind::Fn) {
+                    py_scopes.push((indent, name));
+                }
+            } else {
+                py_decorators.clear();
+                while py_scopes.last().is_some_and(|(d, _)| *d >= indent) {
+                    py_scopes.pop();
+                }
+            }
+            continue;
+        }
+
+        if eff_trim.is_empty() {
+            continue;
+        }
+        let depth_before = brace_depth;
+
+        if lang == Lang::C {
+            if in_c_typedef {
+                if c_typedef_awaiting_alias {
+                    if eff_trim.contains(';') {
+                        if let Some((k, n, _exp)) = extract_c_typedef_closing(eff_trim) {
+                            syms.push(FileSymbol {
+                                path: display_path.clone(),
+                                line: c_typedef_start,
+                                kind: k,
+                                name: n.clone(),
+                                qualified: n,
+                                alt_qualified: None,
+                                decorator_hint: None,
+                            });
+                        }
+                        in_c_typedef = false;
+                        c_typedef_awaiting_alias = false;
+                        c_typedef_saw_brace = false;
+                    }
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                    continue;
+                }
+                for b in eff_trim.bytes() {
+                    if b == b'{' {
+                        c_typedef_depth += 1;
+                        c_typedef_saw_brace = true;
+                    } else if b == b'}' {
+                        c_typedef_depth = c_typedef_depth.saturating_sub(1);
+                    }
+                }
+                if c_typedef_saw_brace && c_typedef_depth == 0 {
+                    if eff_trim.contains(';') {
+                        if let Some((k, n, _exp)) = extract_c_typedef_closing(eff_trim) {
+                            syms.push(FileSymbol {
+                                path: display_path.clone(),
+                                line: c_typedef_start,
+                                kind: k,
+                                name: n.clone(),
+                                qualified: n,
+                                alt_qualified: None,
+                                decorator_hint: None,
+                            });
+                        }
+                        in_c_typedef = false;
+                        c_typedef_saw_brace = false;
+                    } else {
+                        c_typedef_awaiting_alias = true;
+                    }
+                } else if !c_typedef_saw_brace && eff_trim.ends_with(';') && c_typedef_depth == 0 {
+                    in_c_typedef = false;
+                }
+                update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                continue;
+            }
+            if eff_trim.starts_with("typedef ")
+                && (eff_trim.contains("struct") || eff_trim.contains("enum") || eff_trim.contains("union"))
+                && !eff_trim.ends_with(';')
+            {
+                let opens = eff_trim.bytes().filter(|&b| b == b'{').count();
+                let closes = eff_trim.bytes().filter(|&b| b == b'}').count();
+                c_typedef_depth = opens.saturating_sub(closes);
+                c_typedef_start = line_no;
+                c_typedef_saw_brace = opens > 0;
+                c_typedef_awaiting_alias = false;
+                in_c_typedef = true;
+                update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                continue;
+            }
+            if let Some(cls) = pending_cpp_class.clone() {
+                if eff_trim.contains('{') {
+                    cur_cpp_class = Some((cls, depth_before));
+                    pending_cpp_class = None;
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                    continue;
+                } else if eff_trim.contains(';') {
+                    pending_cpp_class = None;
+                }
+            }
+            if let Some((ref cls, open_d)) = cur_cpp_class.clone() {
+                if depth_before == open_d + 1 {
+                    if let Some((k, name, _exp)) = extract_cpp_member_def(eff_trim, cls) {
+                        let short = name.rsplit("::").next().unwrap_or(&name).to_string();
+                        let qualified = if name.contains("::") {
+                            name
+                        } else {
+                            format!("{cls}::{short}")
+                        };
+                        syms.push(FileSymbol {
+                            path: display_path.clone(),
+                            line: line_no,
+                            kind: k,
+                            name: short,
+                            qualified,
+                            alt_qualified: None,
+                            decorator_hint: None,
+                        });
+                    }
+                }
+                update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                continue;
+            }
+        }
+
+        if lang == Lang::Rs {
+            if let Some(pending) = pending_rs_scope.clone() {
+                if eff_trim.contains('{') {
+                    pending_rs_scope = None;
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                    if brace_depth > depth_before {
+                        brace_scopes.push((pending.0, pending.1, depth_before));
+                    }
+                    continue;
+                } else if eff_trim.contains(';') {
+                    pending_rs_scope = None;
+                }
+            }
+            if let Some((ty, tr)) = parse_rust_impl_header(eff_trim) {
+                if let Some(open_pos) = eff_trim.find('{') {
+                    let after_open = eff_trim[open_pos + 1..].trim();
+                    let inner_body = after_open.strip_suffix('}').unwrap_or(after_open).trim();
+                    if !inner_body.is_empty() {
+                        if let Some((kind, raw_name, _exp)) = extract_def_pub(inner_body, Lang::Rs) {
+                            let short = raw_name.rsplit("::").next().unwrap_or(&raw_name).to_string();
+                            let pfx = if brace_scopes.is_empty() {
+                                ty.clone()
+                            } else {
+                                let outer = brace_scopes
+                                    .iter()
+                                    .map(|(s, _, _)| s.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("::");
+                                format!("{outer}::{ty}")
+                            };
+                            syms.push(FileSymbol {
+                                path: display_path.clone(),
+                                line: line_no,
+                                kind,
+                                name: short.clone(),
+                                qualified: format!("{pfx}::{short}"),
+                                alt_qualified: tr.as_ref().map(|t| format!("{t}::{short}")),
+                                decorator_hint: None,
+                            });
+                        }
+                    }
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                    if brace_depth > depth_before {
+                        brace_scopes.push((ty, tr, depth_before));
+                    }
+                } else if !eff_trim.contains(';') {
+                    pending_rs_scope = Some((ty, tr));
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                }
+                continue;
+            }
+            if let Some(mod_rest) = eff_trim
+                .strip_prefix("pub mod ")
+                .or_else(|| eff_trim.strip_prefix("mod "))
+            {
+                let mod_name: String = mod_rest
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if !mod_name.is_empty() && eff_trim.contains('{') {
+                    let qualified = if brace_scopes.is_empty() {
+                        mod_name.clone()
+                    } else {
+                        let pfx = brace_scopes
+                            .iter()
+                            .map(|(s, _, _)| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        format!("{pfx}::{mod_name}")
+                    };
+                    syms.push(FileSymbol {
+                        path: display_path.clone(),
+                        line: line_no,
+                        kind: Kind::Heading,
+                        name: mod_name.clone(),
+                        qualified,
+                        alt_qualified: None,
+                        decorator_hint: None,
+                    });
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                    if brace_depth > depth_before {
+                        brace_scopes.push((mod_name, None, depth_before));
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if let Some((kind, raw_name, _exp)) = extract_def_pub(eff, lang) {
+            let (name, qualified, alt_qualified) = match lang {
+                Lang::Rs => {
+                    let short = raw_name.rsplit("::").next().unwrap_or(&raw_name).to_string();
+                    if brace_scopes.is_empty() {
+                        (short.clone(), raw_name.clone(), None)
+                    } else {
+                        let pfx = brace_scopes
+                            .iter()
+                            .map(|(s, _, _)| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        let q = format!("{pfx}::{short}");
+                        let alt = brace_scopes.last().and_then(|(_, tr, _)| {
+                            tr.as_ref().map(|t| format!("{t}::{short}"))
+                        });
+                        (short, q, alt)
+                    }
+                }
+                Lang::C => {
+                    if raw_name.contains("::") {
+                        let short = raw_name.rsplit("::").next().unwrap_or(&raw_name).to_string();
+                        (short, raw_name.clone(), None)
+                    } else {
+                        (raw_name.clone(), raw_name.clone(), None)
+                    }
+                }
+                Lang::Js => {
+                    if let Some((cls, _, _)) = brace_scopes.last() {
+                        (
+                            raw_name.clone(),
+                            format!("{cls}.{raw_name}"),
+                            Some(format!("{cls}::{raw_name}")),
+                        )
+                    } else {
+                        (raw_name.clone(), raw_name.clone(), None)
+                    }
+                }
+                Lang::Go => {
+                    if let Some(recv) = parse_go_receiver(eff_trim) {
+                        (
+                            raw_name.clone(),
+                            format!("{recv}.{raw_name}"),
+                            Some(format!("{recv}::{raw_name}")),
+                        )
+                    } else {
+                        (raw_name.clone(), raw_name.clone(), None)
+                    }
+                }
+                _ => (raw_name.clone(), raw_name.clone(), None),
+            };
+
+            syms.push(FileSymbol {
+                path: display_path.clone(),
+                line: line_no,
+                kind,
+                name: name.clone(),
+                qualified,
+                alt_qualified,
+                decorator_hint: None,
+            });
+
+            if lang == Lang::C && kind == Kind::Class {
+                if eff_trim.contains('{') {
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                    if brace_depth > depth_before {
+                        cur_cpp_class = Some((name, depth_before));
+                    }
+                    continue;
+                } else if !eff_trim.contains(';') {
+                    pending_cpp_class = Some(name);
+                }
+            } else if lang == Lang::Rs && kind == Kind::Class && eff_trim.contains("trait ") {
+                if eff_trim.contains('{') {
+                    update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                    if brace_depth > depth_before {
+                        brace_scopes.push((name, None, depth_before));
+                    }
+                    continue;
+                }
+            } else if lang == Lang::Js && kind == Kind::Class && eff_trim.contains('{') {
+                update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+                if brace_depth > depth_before {
+                    brace_scopes.push((name, None, depth_before));
+                }
+                continue;
+            }
+        }
+
+        update_braces(eff, &mut brace_depth, &mut brace_scopes, &mut cur_cpp_class);
+    }
+
+    syms
+}
+
+fn symbol_matches_query(sym: &FileSymbol, query: &str) -> bool {
+    let is_qualified_query = query.contains("::") || query.contains('.');
+    if is_qualified_query {
+        if sym.qualified == query {
+            return true;
+        }
+        if sym.alt_qualified.as_deref() == Some(query) {
+            return true;
+        }
+        // Suffix scope match on full boundary (e.g. `MpvPlayer::new` matching `sub::MpvPlayer::new`)
+        if sym.qualified.ends_with(&format!("::{query}"))
+            || sym.qualified.ends_with(&format!(".{query}"))
+        {
+            return true;
+        }
+        false
+    } else {
+        sym.name == query || sym.qualified == query
+    }
+}
+
+fn format_ambiguous_error(
+    file_display: &str,
+    query: &str,
+    candidates: &[FileSymbol],
+    extra_reason: Option<&str>,
+) -> String {
+    let mut msg = match extra_reason {
+        Some(r) => format!("{r} for '{query}' in {file_display} ({} candidates):\n", candidates.len()),
+        None => format!(
+            "ambiguous symbol '{query}' in {file_display} ({} candidates):\n",
+            candidates.len()
+        ),
+    };
+    for (i, c) in candidates.iter().enumerate() {
+        let dec = c
+            .decorator_hint
+            .as_deref()
+            .map(|d| format!("  [{d}]"))
+            .unwrap_or_default();
+        msg.push_str(&format!(
+            "  #{}  {}:{}  {}  {}{}\n",
+            i + 1,
+            c.path,
+            c.line,
+            kind_label(c.kind),
+            c.qualified,
+            dec
+        ));
+    }
+    let first_ln = candidates.first().map(|c| c.line).unwrap_or(1);
+    msg.push_str(&format!(
+        "disambiguate with :line (e.g. {file_display}:{first_ln}), @line ({query}@{first_ln}), #occurrence ({query}#1), kind (f:{query}), or qualified name"
+    ));
+    msg
+}
+
+/// Resolve a symbol selector inside `p` deterministically; never picks first silently on ambiguity.
+pub(crate) fn resolve_file_symbol(
+    p: &Path,
+    raw: &str,
+    qualified_symbol: &str,
+    kind: Option<Kind>,
+    occurrence: Option<usize>,
+    line_hint: Option<usize>,
+) -> Result<FileSymbol, String> {
+    let file_display = p.to_string_lossy().replace('\\', "/");
+    let lang = detect_lang_pub(p);
+    let mut candidates: Vec<FileSymbol> = if lang.is_some() {
+        collect_file_symbols(p, raw)
+            .into_iter()
+            .filter(|s| symbol_matches_query(s, qualified_symbol))
+            .filter(|s| kind.is_none_or(|k| s.kind == k))
+            .filter(|s| line_hint.is_none_or(|ln| s.line == ln))
+            .collect()
+    } else {
+        raw.lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(qualified_symbol))
+            .filter(|(i, _)| line_hint.is_none_or(|ln| i + 1 == ln))
+            .map(|(i, _)| FileSymbol {
+                path: file_display.clone(),
+                line: i + 1,
+                kind: Kind::Val,
+                name: qualified_symbol.to_string(),
+                qualified: qualified_symbol.to_string(),
+                alt_qualified: None,
+                decorator_hint: None,
+            })
+            .collect()
+    };
+
+    // Deterministic ordering by (path, line, kind, qualified, name) — zero ranking heuristics.
+    candidates.sort_by(|a, b| {
+        (
+            a.path.as_str(),
+            a.line,
+            kind_label(a.kind),
+            a.qualified.as_str(),
+            a.name.as_str(),
+        )
+            .cmp(&(
+                b.path.as_str(),
+                b.line,
+                kind_label(b.kind),
+                b.qualified.as_str(),
+                b.name.as_str(),
+            ))
+    });
+
+    if candidates.is_empty() {
+        return Err(format!("symbol not found: {qualified_symbol}"));
+    }
+    if let Some(occ) = occurrence {
+        if occ == 0 || occ > candidates.len() {
+            return Err(format_ambiguous_error(
+                &file_display,
+                qualified_symbol,
+                &candidates,
+                Some(&format!("occurrence #{occ} out of range")),
+            ));
+        }
+        return Ok(candidates.swap_remove(occ - 1));
+    }
+    if candidates.len() > 1 {
+        return Err(format_ambiguous_error(
+            &file_display,
+            qualified_symbol,
+            &candidates,
+            None,
+        ));
+    }
+    Ok(candidates.pop().unwrap())
+}
+
 /// `zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint "<goal>"]`
 pub fn cmd_extract(
     spec: &str,
@@ -237,37 +1080,35 @@ pub fn cmd_extract(
         }
     }
 
-    let (file_s, sel) = spec
-        .rsplit_once(':')
-        .ok_or("usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>]")?;
-    let p = Path::new(file_s);
+    let parsed = parse_target_spec(spec, None)?;
+    let p = Path::new(&parsed.path);
     if !p.is_file() {
-        return Err(format!("not found: {file_s}"));
+        return Err(format!("not found: {}", parsed.path));
     }
 
-    if let Some((a_s, b_s)) = sel.split_once('-') {
-        let a = a_s.parse::<usize>().map_err(|_| "bad start line")?;
-        let b = b_s.parse::<usize>().map_err(|_| "bad end line")?;
-        return extract_range(p, a, b, lean, slice_var, hint);
-    }
-    if let Ok(line_no) = sel.parse::<usize>() {
-        return extract_from_line(p, line_no, sel, lean, slice_var, hint);
-    }
-
-    let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
-    let lang = detect_lang_pub(p);
-    for (idx, line) in raw.lines().enumerate() {
-        if let Some(l) = lang {
-            if let Some((_k, name, _e)) = extract_def_pub(line, l) {
-                if name == sel {
-                    return extract_from_line(p, idx + 1, sel, lean, slice_var, hint);
-                }
-            }
-        } else if line.contains(sel) {
-            return extract_from_line(p, idx + 1, sel, lean, slice_var, hint);
+    match parsed.selector {
+        TargetSelector::LineRange(a, b) => extract_range(p, a, b, lean, slice_var, hint),
+        TargetSelector::Line(line_no) => {
+            extract_from_line(p, line_no, &line_no.to_string(), lean, slice_var, hint)
+        }
+        TargetSelector::Symbol {
+            qualified_symbol,
+            kind,
+            occurrence,
+            line_hint,
+        } => {
+            let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
+            let resolved = resolve_file_symbol(
+                p,
+                &raw,
+                &qualified_symbol,
+                kind,
+                occurrence,
+                line_hint,
+            )?;
+            extract_from_line(p, resolved.line, &resolved.qualified, lean, slice_var, hint)
         }
     }
-    Err(format!("symbol not found: {sel}"))
 }
 
 /// SWE-Pruner style goal-hint filtering + repeated-line dedup (SWE-Pruner Pro).
@@ -447,7 +1288,7 @@ fn render_block(
     out
 }
 
-fn format_tags(lean: bool, slice_var: Option<&str>, hint: Option<&str>) -> String {
+fn format_tags(lean: bool, slice_var: Option<&str>, hint: Option<&str>, truncated: bool) -> String {
     let mut tags = Vec::new();
     if lean {
         tags.push("lean".to_string());
@@ -457,6 +1298,9 @@ fn format_tags(lean: bool, slice_var: Option<&str>, hint: Option<&str>) -> Strin
     }
     if let Some(h) = hint {
         tags.push(format!("hint:{h}"));
+    }
+    if truncated {
+        tags.push("truncated".to_string());
     }
     if tags.is_empty() {
         String::new()
@@ -524,6 +1368,441 @@ fn slice_lines(block: &[(usize, &str)], var: &str) -> Vec<(usize, String)> {
     keep
 }
 
+/// Structural range separating declaration start, symbol name line, optional body, and declaration end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SymbolSpan {
+    pub declaration_start: usize,
+    pub name_line: usize,
+    pub body_start: Option<usize>,
+    pub body_end: Option<usize>,
+    pub declaration_end: usize,
+    pub truncated: bool,
+}
+
+fn py_scan_line(
+    line: &str,
+    in_triple: &mut Option<&'static str>,
+    bracket_depth: &mut usize,
+) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut single_quote: Option<u8> = None;
+    let mut colon_at_zero: Option<usize> = None;
+    while i < bytes.len() {
+        if let Some(tq) = *in_triple {
+            let tb = tq.as_bytes();
+            if i + 2 < bytes.len() && &bytes[i..i + 3] == tb {
+                *in_triple = None;
+                i += 3;
+            } else if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = single_quote {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                if bytes[i] == q {
+                    single_quote = None;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        let b = bytes[i];
+        if b == b'#' {
+            break;
+        }
+        if i + 2 < bytes.len() && &bytes[i..i + 3] == b"\"\"\"" {
+            *in_triple = Some("\"\"\"");
+            i += 3;
+            continue;
+        }
+        if i + 2 < bytes.len() && &bytes[i..i + 3] == b"'''" {
+            *in_triple = Some("'''");
+            i += 3;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            single_quote = Some(b);
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' | b'[' | b'{' => *bracket_depth += 1,
+            b')' | b']' | b'}' => *bracket_depth = bracket_depth.saturating_sub(1),
+            b':' if *bracket_depth == 0 && colon_at_zero.is_none() => {
+                colon_at_zero = Some(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    colon_at_zero
+}
+
+fn py_find_decorator_start(lines: &[&str], def_idx: usize, base_indent: usize) -> usize {
+    let mut decl_start = def_idx;
+    let mut k = def_idx;
+    let mut paren_balance: i32 = 0;
+    while k > 0 {
+        k -= 1;
+        let ln = lines[k];
+        let t = ln.trim();
+        if t.is_empty() {
+            if paren_balance == 0 {
+                break;
+            }
+            continue;
+        }
+        let indent = ln.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let mut in_str: Option<u8> = None;
+        let bytes = ln.as_bytes();
+        let mut bi = 0usize;
+        let mut opens = 0i32;
+        let mut closes = 0i32;
+        while bi < bytes.len() {
+            let b = bytes[bi];
+            if let Some(q) = in_str {
+                if b == b'\\' && bi + 1 < bytes.len() {
+                    bi += 2;
+                    continue;
+                }
+                if b == q {
+                    in_str = None;
+                }
+                bi += 1;
+                continue;
+            }
+            if b == b'#' {
+                break;
+            }
+            if b == b'"' || b == b'\'' {
+                in_str = Some(b);
+            } else if matches!(b, b'(' | b'[' | b'{') {
+                opens += 1;
+            } else if matches!(b, b')' | b']' | b'}') {
+                closes += 1;
+            }
+            bi += 1;
+        }
+        if paren_balance == 0 {
+            if indent == base_indent && t.starts_with('@') {
+                decl_start = k;
+                continue;
+            }
+            if closes > opens && indent >= base_indent {
+                paren_balance += closes - opens;
+                continue;
+            }
+            break;
+        } else {
+            paren_balance += closes - opens;
+            if paren_balance <= 0 {
+                paren_balance = 0;
+                if indent == base_indent && t.starts_with('@') {
+                    decl_start = k;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    decl_start
+}
+
+fn compute_py_span(lines: &[&str], start_line: usize) -> SymbolSpan {
+    let idx0 = start_line - 1;
+    let first = lines[idx0];
+    let trimmed0 = first.trim();
+    let base_indent = first.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let is_block_header = trimmed0.starts_with("def ")
+        || trimmed0.starts_with("async def ")
+        || trimmed0.starts_with("class ");
+
+    let decl_start_idx = if is_block_header {
+        py_find_decorator_start(lines, idx0, base_indent)
+    } else {
+        idx0
+    };
+
+    let mut in_triple: Option<&'static str> = None;
+    let mut bracket_depth: usize = 0;
+    let mut header_end_idx = idx0;
+    let mut inline_body = false;
+
+    if is_block_header {
+        for (i, ln) in lines.iter().enumerate().skip(idx0) {
+            let colon_pos = py_scan_line(ln, &mut in_triple, &mut bracket_depth);
+            header_end_idx = i;
+            if in_triple.is_none() && bracket_depth == 0 {
+                if let Some(cp) = colon_pos {
+                    let after = ln[cp + 1..].trim();
+                    if !after.is_empty() && !after.starts_with('#') {
+                        inline_body = true;
+                    }
+                    break;
+                }
+                if !ln.trim_end().ends_with('\\') && i > idx0 {
+                    break;
+                }
+            }
+        }
+        if inline_body {
+            let ln = header_end_idx + 1;
+            return SymbolSpan {
+                declaration_start: decl_start_idx + 1,
+                name_line: start_line,
+                body_start: Some(ln),
+                body_end: Some(ln),
+                declaration_end: ln,
+                truncated: false,
+            };
+        }
+    } else {
+        py_scan_line(first, &mut in_triple, &mut bracket_depth);
+    }
+
+    let mut body_start: Option<usize> = None;
+    let mut last_body_idx: Option<usize> = None;
+    let scan_limit = (decl_start_idx + 10_000).min(lines.len());
+    for i in (header_end_idx + 1)..scan_limit {
+        let ln = lines[i];
+        let t = ln.trim();
+        let was_in_multiline = in_triple.is_some() || bracket_depth > 0;
+        if was_in_multiline {
+            if body_start.is_none() {
+                body_start = Some(i + 1);
+            }
+            last_body_idx = Some(i);
+            py_scan_line(ln, &mut in_triple, &mut bracket_depth);
+            continue;
+        }
+        if t.is_empty() {
+            continue;
+        }
+        let indent = ln.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        if indent <= base_indent {
+            break;
+        }
+        if body_start.is_none() {
+            body_start = Some(i + 1);
+        }
+        last_body_idx = Some(i);
+        py_scan_line(ln, &mut in_triple, &mut bracket_depth);
+    }
+
+    let decl_end = last_body_idx.map(|i| i + 1).unwrap_or(header_end_idx + 1);
+    SymbolSpan {
+        declaration_start: decl_start_idx + 1,
+        name_line: start_line,
+        body_start,
+        body_end: last_body_idx.map(|i| i + 1),
+        declaration_end: decl_end,
+        truncated: false,
+    }
+}
+
+fn c_clean_lines(lines: &[&str]) -> Vec<String> {
+    let mut in_block = false;
+    lines
+        .iter()
+        .map(|l| strip_comments_line(l, Lang::C, &mut in_block))
+        .collect()
+}
+
+fn compute_c_span(lines: &[&str], start_line: usize) -> SymbolSpan {
+    let mut idx0 = start_line - 1;
+    let raw0 = lines[idx0].trim();
+    if raw0.starts_with('#') {
+        let mut end = idx0;
+        while end + 1 < lines.len() && lines[end].trim_end().ends_with('\\') {
+            end += 1;
+        }
+        return SymbolSpan {
+            declaration_start: start_line,
+            name_line: start_line,
+            body_start: None,
+            body_end: None,
+            declaration_end: end + 1,
+            truncated: false,
+        };
+    }
+
+    let cleaned = c_clean_lines(lines);
+    let mut name_line = start_line;
+    let eff0_trim = cleaned[idx0].trim();
+
+    if eff0_trim.starts_with('}') && extract_c_typedef_closing(eff0_trim).is_some() {
+        let mut rev_depth: i32 = 0;
+        let mut found_start = None;
+        for k in (0..=idx0).rev() {
+            for b in cleaned[k].bytes().rev() {
+                if b == b'}' {
+                    rev_depth += 1;
+                } else if b == b'{' {
+                    rev_depth -= 1;
+                }
+            }
+            if rev_depth <= 0 && cleaned[k].trim().starts_with("typedef ") {
+                found_start = Some(k);
+                break;
+            }
+        }
+        if let Some(s) = found_start {
+            idx0 = s;
+        }
+    }
+
+    let start_trim = cleaned[idx0].trim();
+    let needs_trailing_semi = start_trim.starts_with("typedef ")
+        || start_trim.starts_with("struct ")
+        || start_trim.starts_with("enum ")
+        || start_trim.starts_with("union ")
+        || start_trim.starts_with("class ");
+
+    let mut brace_depth: i32 = 0;
+    let mut paren_depth: i32 = 0;
+    let mut saw_brace = false;
+    let mut body_start: Option<usize> = None;
+    let mut body_end: Option<usize> = None;
+    let mut decl_end = idx0 + 1;
+    let scan_limit = (idx0 + 10_000).min(lines.len());
+
+    for i in idx0..scan_limit {
+        let eff = cleaned[i].as_str();
+        let mut closed_brace_here = false;
+        let mut semi_after_close = false;
+        let mut semi_at_zero = false;
+        for b in eff.bytes() {
+            match b {
+                b'{' => {
+                    if !saw_brace {
+                        body_start = Some(i + 1);
+                    }
+                    brace_depth += 1;
+                    saw_brace = true;
+                }
+                b'}' => {
+                    brace_depth -= 1;
+                    if saw_brace && brace_depth <= 0 {
+                        body_end = Some(i + 1);
+                        closed_brace_here = true;
+                    }
+                }
+                b'(' if !saw_brace => paren_depth += 1,
+                b')' if !saw_brace => paren_depth = (paren_depth - 1).max(0),
+                b';' => {
+                    if saw_brace && brace_depth <= 0 {
+                        semi_after_close = true;
+                    } else if !saw_brace && paren_depth == 0 {
+                        semi_at_zero = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        decl_end = i + 1;
+        if saw_brace && brace_depth <= 0 {
+            if needs_trailing_semi {
+                if semi_after_close {
+                    if start_trim.starts_with("typedef ") {
+                        name_line = i + 1;
+                    }
+                    break;
+                }
+            } else if closed_brace_here {
+                break;
+            }
+        } else if !saw_brace && semi_at_zero {
+            body_start = None;
+            body_end = None;
+            break;
+        }
+    }
+
+    SymbolSpan {
+        declaration_start: idx0 + 1,
+        name_line,
+        body_start,
+        body_end,
+        declaration_end: decl_end,
+        truncated: false,
+    }
+}
+
+fn compute_brace_span(lines: &[&str], lang: Option<Lang>, start_line: usize) -> SymbolSpan {
+    let idx0 = start_line - 1;
+    let mut in_block = false;
+    if let Some(l) = lang {
+        for ln in lines.iter().take(idx0) {
+            let _ = strip_comments_line(ln, l, &mut in_block);
+        }
+    }
+    let mut depth: i32 = 0;
+    let mut saw_brace = false;
+    let mut body_start: Option<usize> = None;
+    let mut body_end: Option<usize> = None;
+    let mut decl_end = idx0 + 1;
+    let scan_limit = (idx0 + 10_000).min(lines.len());
+    for (i, ln) in lines.iter().enumerate().take(scan_limit).skip(idx0) {
+        let clean = match lang {
+            Some(l) => strip_comments_line(ln, l, &mut in_block),
+            None => (*ln).to_string(),
+        };
+        let mut saw_semi_top = false;
+        for ch in clean.chars() {
+            if ch == '{' {
+                if !saw_brace {
+                    body_start = Some(i + 1);
+                }
+                depth += 1;
+                saw_brace = true;
+            } else if ch == '}' {
+                depth -= 1;
+                if saw_brace && depth <= 0 {
+                    body_end = Some(i + 1);
+                }
+            } else if ch == ';' && !saw_brace {
+                saw_semi_top = true;
+            }
+        }
+        decl_end = i + 1;
+        if saw_brace && depth <= 0 {
+            break;
+        }
+        if !saw_brace && saw_semi_top && matches!(lang, Some(Lang::Rs | Lang::Js)) {
+            break;
+        }
+        if !saw_brace && i - idx0 >= 25 {
+            break;
+        }
+    }
+    SymbolSpan {
+        declaration_start: start_line,
+        name_line: start_line,
+        body_start,
+        body_end,
+        declaration_end: decl_end,
+        truncated: false,
+    }
+}
+
+pub(crate) fn compute_symbol_span(lines: &[&str], lang: Option<Lang>, start_line: usize) -> SymbolSpan {
+    let mut span = match lang {
+        Some(Lang::Py) => compute_py_span(lines, start_line),
+        Some(Lang::C) => compute_c_span(lines, start_line),
+        _ => compute_brace_span(lines, lang, start_line),
+    };
+    if span.declaration_end.saturating_sub(span.declaration_start) + 1 > MAX_EXTRACT_LINES {
+        span.truncated = true;
+    }
+    span
+}
+
 fn extract_range(
     p: &Path,
     start: usize,
@@ -535,7 +1814,10 @@ fn extract_range(
     let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
     let lang = detect_lang_pub(p);
     let s = start.max(1);
-    let e = end.max(s).min(s.saturating_add(MAX_EXTRACT_LINES - 1));
+    let req_end = end.max(s);
+    let max_end = s.saturating_add(MAX_EXTRACT_LINES - 1);
+    let truncated = req_end > max_end;
+    let e = req_end.min(max_end);
     let block: Vec<(usize, &str)> = raw
         .lines()
         .enumerate()
@@ -544,8 +1826,11 @@ fn extract_range(
             if ln >= s && ln <= e { Some((ln, l)) } else { None }
         })
         .collect();
-    let mut out = format!("{}#{s}-{e}{}\n", p.display(), format_tags(lean, slice_var, hint));
+    let mut out = format!("{}#{s}-{e}{}\n", p.display(), format_tags(lean, slice_var, hint, truncated));
     out.push_str(&render_block(&block, lang, lean, slice_var, hint));
+    if truncated {
+        out.push_str(&format!("  ...[truncated at {MAX_EXTRACT_LINES}L; full L{s}-L{req_end}]\n"));
+    }
     log_gain("x", raw.len(), out.len());
     Ok(out)
 }
@@ -563,68 +1848,34 @@ fn extract_from_line(
     if start_line == 0 || start_line > lines.len() {
         return Err("line out of range".to_string());
     }
-    let idx0 = start_line - 1;
-    let first = lines[idx0];
     let lang = detect_lang_pub(p);
-    let mut end_idx = (idx0 + 1).min(lines.len());
-
-    if matches!(lang, Some(Lang::Py)) {
-        let base_indent = first.chars().take_while(|c| *c == ' ' || *c == '\t').count();
-        for (i, ln) in lines.iter().enumerate().skip(idx0 + 1) {
-            if i - idx0 >= MAX_EXTRACT_LINES {
-                break;
-            }
-            let t = ln.trim();
-            if t.is_empty() {
-                end_idx = i + 1;
-                continue;
-            }
-            let indent = ln.chars().take_while(|c| *c == ' ' || *c == '\t').count();
-            if indent <= base_indent {
-                break;
-            }
-            end_idx = i + 1;
-        }
+    let span = compute_symbol_span(&lines, lang, start_line);
+    let eff_start = span.declaration_start.max(1);
+    let full_end = span.declaration_end.min(lines.len()).max(eff_start);
+    let clamped_end = if span.truncated {
+        eff_start.saturating_add(MAX_EXTRACT_LINES - 1).min(full_end)
     } else {
-        let mut depth: i32 = 0;
-        let mut saw_brace = false;
-        for (i, ln) in lines.iter().enumerate().skip(idx0) {
-            if i - idx0 >= MAX_EXTRACT_LINES {
-                end_idx = i;
-                break;
-            }
-            for ch in ln.chars() {
-                if ch == '{' {
-                    depth += 1;
-                    saw_brace = true;
-                } else if ch == '}' {
-                    depth -= 1;
-                }
-            }
-            end_idx = i + 1;
-            if saw_brace && depth <= 0 {
-                break;
-            }
-            if !saw_brace && i - idx0 >= 25 {
-                break;
-            }
-        }
-    }
+        full_end
+    };
 
     let block: Vec<(usize, &str)> = lines
         .iter()
         .enumerate()
-        .take(end_idx)
-        .skip(idx0)
+        .take(clamped_end)
+        .skip(eff_start - 1)
         .map(|(i, l)| (i + 1, *l))
         .collect();
     let mut out = format!(
-        "{}#{start_line}-{} ({label}){}\n",
+        "{}#{eff_start}-{clamped_end} ({label}){}\n",
         p.display(),
-        end_idx,
-        format_tags(lean, slice_var, hint)
+        format_tags(lean, slice_var, hint, span.truncated)
     );
     out.push_str(&render_block(&block, lang, lean, slice_var, hint));
+    if span.truncated {
+        out.push_str(&format!(
+            "  ...[truncated at {MAX_EXTRACT_LINES}L; full L{eff_start}-L{full_end}]\n"
+        ));
+    }
     log_gain("x", raw.len(), out.len());
     Ok(out)
 }
@@ -650,10 +1901,18 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
     let mut i = 0;
     let mut brace_depth: usize = 0;
     let mut cur_impl: Option<(String, usize)> = None;
+    let mut cur_cpp_class: Option<(String, usize)> = None;
+    let mut pending_cpp_class: Option<String> = None;
     let mut in_block_comment = false;
     let mut in_c_typedef = false;
     let mut c_typedef_depth: usize = 0;
-    let update_braces = |line: &str, depth: &mut usize, cur_impl: &mut Option<(String, usize)>| {
+    let mut c_typedef_start: usize = 0;
+    let mut c_typedef_saw_brace = false;
+    let mut c_typedef_awaiting_alias = false;
+    let update_braces = |line: &str,
+                         depth: &mut usize,
+                         cur_impl: &mut Option<(String, usize)>,
+                         cur_cpp: &mut Option<(String, usize)>| {
         for b in line.bytes() {
             if b == b'{' {
                 *depth += 1;
@@ -662,6 +1921,11 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 if let Some((_, open_d)) = cur_impl.as_ref() {
                     if *depth <= *open_d {
                         *cur_impl = None;
+                    }
+                }
+                if let Some((_, open_d)) = cur_cpp.as_ref() {
+                    if *depth <= *open_d {
+                        *cur_cpp = None;
                     }
                 }
             }
@@ -687,23 +1951,41 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
         }
         if lang == Lang::C {
             if in_c_typedef {
-                let prev_d = c_typedef_depth;
+                if c_typedef_awaiting_alias {
+                    if eff_trim.contains(';') {
+                        if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
+                            out.push_str(&format!("L{}:{}: typedef {name}\n", c_typedef_start, kind.as_char()));
+                        }
+                        in_c_typedef = false;
+                        c_typedef_awaiting_alias = false;
+                        c_typedef_saw_brace = false;
+                    }
+                    update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                    i += 1;
+                    continue;
+                }
                 for b in eff_trim.bytes() {
                     if b == b'{' {
                         c_typedef_depth += 1;
+                        c_typedef_saw_brace = true;
                     } else if b == b'}' {
                         c_typedef_depth = c_typedef_depth.saturating_sub(1);
                     }
                 }
-                if prev_d > 0 && c_typedef_depth == 0 {
-                    if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
-                        out.push_str(&format!("L{}:{}: typedef {name}\n", i + 1, kind.as_char()));
+                if c_typedef_saw_brace && c_typedef_depth == 0 {
+                    if eff_trim.contains(';') {
+                        if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
+                            out.push_str(&format!("L{}:{}: typedef {name}\n", c_typedef_start, kind.as_char()));
+                        }
+                        in_c_typedef = false;
+                        c_typedef_saw_brace = false;
+                    } else {
+                        c_typedef_awaiting_alias = true;
                     }
-                    in_c_typedef = false;
-                } else if eff_trim.ends_with(';') && c_typedef_depth == 0 {
+                } else if !c_typedef_saw_brace && eff_trim.ends_with(';') && c_typedef_depth == 0 {
                     in_c_typedef = false;
                 }
-                update_braces(eff_line, &mut brace_depth, &mut cur_impl);
+                update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
                 i += 1;
                 continue;
             }
@@ -717,8 +1999,61 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                     if b == b'{' { opens += 1; } else if b == b'}' { closes += 1; }
                 }
                 c_typedef_depth = opens.saturating_sub(closes);
+                c_typedef_start = i + 1;
+                c_typedef_saw_brace = opens > 0;
+                c_typedef_awaiting_alias = false;
                 in_c_typedef = true;
-                update_braces(eff_line, &mut brace_depth, &mut cur_impl);
+                update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                i += 1;
+                continue;
+            }
+            let depth_before = brace_depth;
+            if let Some(cls) = pending_cpp_class.clone() {
+                if eff_trim.contains('{') {
+                    cur_cpp_class = Some((cls, depth_before));
+                    pending_cpp_class = None;
+                    update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                    i += 1;
+                    continue;
+                } else if eff_trim.contains(';') {
+                    pending_cpp_class = None;
+                }
+            }
+            if let Some((ref cls, open_d)) = cur_cpp_class.clone() {
+                if depth_before == open_d + 1 {
+                    if let Some((kind, _name, _exp)) = extract_cpp_member_def(eff_trim, cls) {
+                        let mut sig = eff_trim.to_string();
+                        let mut j = i;
+                        if !sig.contains('{') && !sig.ends_with(';') {
+                            while j + 1 < lines.len() && j - i < 6 {
+                                j += 1;
+                                let next = lines[j].trim();
+                                if next.is_empty() {
+                                    break;
+                                }
+                                sig.push(' ');
+                                sig.push_str(next);
+                                if next.contains('{') || next.ends_with(';') {
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(b) = sig.find('{') {
+                            sig.truncate(b);
+                            sig = sig.trim_end().to_string();
+                        }
+                        if compact {
+                            sig = compact_sig_line(&sig);
+                        }
+                        out.push_str(&format!("L{}:{}:   {cls}:: {sig}\n", i + 1, kind.as_char()));
+                        for k in i..=j {
+                            update_braces(lines[k], &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                        }
+                        i = j + 1;
+                        continue;
+                    }
+                }
+                update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
                 i += 1;
                 continue;
             }
@@ -745,19 +2080,21 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 if !ty_name.is_empty() && trimmed.contains('{') {
                     out.push_str(&format!("L{}:I: {header}\n", i + 1));
                     let open_d = brace_depth;
-                    update_braces(line, &mut brace_depth, &mut cur_impl);
+                    update_braces(line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
                     cur_impl = Some((ty_name, open_d));
                     i += 1;
                     continue;
                 }
             }
         }
-        if let Some((kind, _name, _exp)) = extract_def_pub(eff_line, lang) {
+        if let Some((kind, name, _exp)) = extract_def_pub(eff_line, lang) {
+            let depth_before = brace_depth;
             let mut sig = eff_trim.to_string();
             let mut j = i;
             let needs_close = match lang {
                 Lang::Py => !sig.ends_with(':'),
                 Lang::Md => false,
+                Lang::C if kind == crate::graph::Kind::Class => false,
                 _ => !sig.contains('{') && !sig.ends_with(';'),
             };
             if needs_close {
@@ -805,6 +2142,17 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 String::new()
             };
             out.push_str(&format!("L{}:{}: {prefix}{sig}\n", i + 1, kind.as_char()));
+            if lang == Lang::C
+                && depth_before == 0
+                && kind == crate::graph::Kind::Class
+                && (eff_trim.starts_with("class ") || eff_trim.starts_with("struct "))
+            {
+                if eff_trim.contains('{') {
+                    cur_cpp_class = Some((name, depth_before));
+                } else if !eff_trim.ends_with(';') {
+                    pending_cpp_class = Some(name);
+                }
+            }
             // H136: for large Go structs (>15 fields), emit a compact folded field count line.
             if lang == Lang::Go && kind == crate::graph::Kind::Class && trimmed.contains("struct") && trimmed.contains('{') && !trimmed.contains('}') {
                 let mut k = i + 1;
@@ -825,13 +2173,20 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 }
             }
             for k in i..=j {
-                update_braces(lines[k], &mut brace_depth, &mut cur_impl);
+                if lang == Lang::C {
+                    let s = if k == i { eff_line } else { lines[k] };
+                    update_braces(s, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                } else {
+                    update_braces(lines[k], &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                }
             }
             i = j + 1;
             continue;
         }
         if lang == Lang::Rs {
-            update_braces(line, &mut brace_depth, &mut cur_impl);
+            update_braces(line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+        } else if lang == Lang::C {
+            update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
         }
         i += 1;
     }
@@ -2725,9 +4080,11 @@ pub fn cmd_impact_from_bytes(
 }
 
 
-pub use crate::grep::{cmd_diff, cmd_find, cmd_grep_opts, GrepOpts};
+pub use crate::grep::{
+    cmd_diff, cmd_find_in_repo_opts, cmd_grep_in_repo, resolve_search_repo_root, GrepOpts,
+};
 #[cfg(test)]
-pub use crate::grep::cmd_grep;
+pub use crate::grep::{cmd_find, cmd_find_in_repo, cmd_grep, cmd_grep_opts};
 use crate::grep::{collect_code_files, MAX_GREP_FILES};
 
 fn rebuild_idx_if_git(idx_path: &Path, repo_root: &Path) -> bool {
@@ -2832,6 +4189,55 @@ fn reorder_sig_by_targets(sig: &str, target_lines: &[usize]) -> String {
     out
 }
 
+/// Pick the highest-relevance `kind:sym@line` entry from a `LOC` symbol list for `goal`,
+/// avoiding line-order bias toward unrelated top-of-file declarations.
+fn pick_best_brief_sym<'a>(syms_s: &'a str, goal: &str) -> Option<(&'a str, usize)> {
+    let mut goal_toks: Vec<String> = split_ident_tokens(goal)
+        .into_iter()
+        .filter(|t| t.len() >= 2)
+        .collect();
+    goal_toks.sort();
+    goal_toks.dedup();
+
+    let mut best: Option<(&'a str, usize, i32)> = None;
+    for raw in syms_s.split(',') {
+        let entry = raw.trim();
+        let Some((sym_part, ln_s)) = entry.rsplit_once('@') else {
+            continue;
+        };
+        let Ok(ln) = ln_s.trim().parse::<usize>() else {
+            continue;
+        };
+        let (kind_prefix, label) = match sym_part.rsplit_once(':') {
+            Some((k, l)) => (k.trim(), l.trim()),
+            None => ("", sym_part.trim()),
+        };
+        let label_low = label.to_ascii_lowercase();
+        let sym_toks = split_ident_tokens(label);
+        let mut score: i32 = 0;
+        for gt in &goal_toks {
+            if label_low == *gt {
+                score += 12;
+            } else if sym_toks.iter().any(|st| st == gt) {
+                score += 4;
+            } else if gt.len() >= 4
+                && (label_low.contains(gt.as_str())
+                    || sym_toks.iter().any(|st| st.len() >= 4 && gt.contains(st.as_str())))
+            {
+                score += 2;
+            }
+        }
+        // Mild tie-breaker favoring functions over type/struct headers when relevance ties.
+        if score > 0 && kind_prefix == "f" {
+            score += 1;
+        }
+        if best.map_or(true, |(_, _, bs)| score > bs) {
+            best = Some((label, ln, score));
+        }
+    }
+    best.map(|(l, ln, _)| (l, ln))
+}
+
 pub fn cmd_brief_from_loc_opts(
     goal: &str,
     loc_out: &str,
@@ -2861,39 +4267,41 @@ pub fn cmd_brief_from_loc_opts(
     if let Some(line) = first_line {
         let (file_s, syms_s) = line.split_once(" -> ").unwrap();
         let file_p = repo_root.join(file_s.trim());
-        let target_lines: Vec<usize> = syms_s
+        let picked = pick_best_brief_sym(syms_s, goal);
+        let mut target_lines: Vec<usize> = syms_s
             .split(',')
             .filter_map(|s| s.trim().rsplit_once('@').and_then(|(_, ln)| ln.trim().parse::<usize>().ok()))
             .collect();
+        if let Some((_, best_ln)) = picked {
+            if let Some(pos) = target_lines.iter().position(|&ln| ln == best_ln) {
+                target_lines.remove(pos);
+                target_lines.insert(0, best_ln);
+            }
+        }
         if file_p.is_file() && out.len() < max_bytes {
             let mut slice_emitted = false;
-            // 1. Surgical lean slice around the top-ranked symbol line
-            if let Some(first_sym) = syms_s.split(',').next() {
-                if let Some((sym_part, ln_s)) = first_sym.trim().rsplit_once('@') {
-                    if let Ok(ln) = ln_s.trim().parse::<usize>() {
-                        let label = sym_part.split(':').last().unwrap_or(sym_part);
-                        if let Ok(slice) = extract_from_line(&file_p, ln, label, true, None, Some(goal)) {
-                            let header = format!("\nSLICE ({file_s}:{ln}):\n");
-                            let trunc = "\n...[truncated]\n";
-                            let rem = max_bytes.saturating_sub(out.len() + header.len());
-                            let cap = if concise {
-                                rem.min(600usize.saturating_sub(header.len()))
-                            } else {
-                                rem
-                            };
-                            if cap > 80 {
-                                out.push_str(&header);
-                                if slice.len() <= cap {
-                                    out.push_str(&slice);
-                                } else {
-                                    let body_cap = cap.saturating_sub(trunc.len());
-                                    let cut = truncate_at_line_boundary(&slice, body_cap);
-                                    out.push_str(cut);
-                                    out.push_str(trunc);
-                                }
-                                slice_emitted = true;
-                            }
+            // 1. Surgical lean slice around the highest-relevance symbol for `goal`
+            if let Some((label, ln)) = picked {
+                if let Ok(slice) = extract_from_line(&file_p, ln, label, true, None, Some(goal)) {
+                    let header = format!("\nSLICE ({file_s}:{ln}):\n");
+                    let trunc = "\n...[truncated]\n";
+                    let rem = max_bytes.saturating_sub(out.len() + header.len());
+                    let cap = if concise {
+                        rem.min(600usize.saturating_sub(header.len()))
+                    } else {
+                        rem
+                    };
+                    if cap > 80 {
+                        out.push_str(&header);
+                        if slice.len() <= cap {
+                            out.push_str(&slice);
+                        } else {
+                            let body_cap = cap.saturating_sub(trunc.len());
+                            let cut = truncate_at_line_boundary(&slice, body_cap);
+                            out.push_str(cut);
+                            out.push_str(trunc);
                         }
+                        slice_emitted = true;
                     }
                 }
             }
@@ -3266,6 +4674,450 @@ mod tests {
             "exact opts without inv must surface test file symbol: {out_exact_no_inv}"
         );
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn brief_picks_highest_relevance_symbol_instead_of_first_line() {
+        let syms = "f:malloc_trim@23, f:audio_snapshot@944, f:play@1000, f:set_audio_track@1075, f:decode_state@1237";
+        let picked = pick_best_brief_sym(syms, "playback stream audio decode").unwrap();
+        assert_ne!(picked.0, "malloc_trim", "must not pick unrelated line-1 symbol");
+        assert!(matches!(picked.0, "audio_snapshot" | "set_audio_track" | "decode_state"), "got: {picked:?}");
+
+        let c_syms = "f:bmp280_reset@17, f:bmp280_is_measuring@36, f:bmp280_read_raw@167, f:bmp280_read_data@185";
+        let picked_c = pick_best_brief_sym(c_syms, "mpu6050 bmp280 i2c read calibration").unwrap();
+        assert_eq!(picked_c.0, "bmp280_read_raw");
+        assert_eq!(picked_c.1, 167);
+    }
+
+    #[test]
+    fn sig_extracts_cpp_header_class_methods_and_out_of_line_defs() {
+        let tmp = std::env::temp_dir().join(format!("zincos_sig_cpp_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let hpp = tmp.join("DspEngine.hpp");
+        let cpp = tmp.join("DspEngine.cpp");
+        fs::write(
+            &hpp,
+            "class DspEngine\n{\npublic:\n    DspEngine();\n    ~DspEngine() = default;\n    float ProcessSample(float x);\nprivate:\n    float sr_;\n};\n",
+        )
+        .unwrap();
+        fs::write(
+            &cpp,
+            "DspEngine::DspEngine() : sr_(48000.0f) {}\nfloat DspEngine::ProcessSample(float x) { return x; }\n",
+        )
+        .unwrap();
+
+        let sig_h = cmd_sig_opts(&hpp, true).unwrap();
+        assert!(sig_h.contains("L1:C: class DspEngine"), "got: {sig_h}");
+        assert!(sig_h.contains("DspEngine:: DspEngine()"), "got: {sig_h}");
+        assert!(sig_h.contains("DspEngine:: ~DspEngine()"), "got: {sig_h}");
+        assert!(sig_h.contains("DspEngine:: float ProcessSample(float x)"), "got: {sig_h}");
+
+        let sig_c = cmd_sig_opts(&cpp, true).unwrap();
+        assert!(sig_c.contains("L1:f: DspEngine::DspEngine()"), "got: {sig_c}");
+        assert!(sig_c.contains("L2:f: float DspEngine::ProcessSample(float x)"), "got: {sig_c}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn r02_parse_target_spec_preserves_double_colon_and_escaped_colon() {
+        let p1 = parse_target_spec("crates/player-engine/src/lib.rs:MpvPlayer::new", None).unwrap();
+        assert_eq!(p1.path, "crates/player-engine/src/lib.rs");
+        assert_eq!(
+            p1.selector,
+            TargetSelector::Symbol {
+                qualified_symbol: "MpvPlayer::new".into(),
+                kind: None,
+                occurrence: None,
+                line_hint: None,
+            }
+        );
+
+        let p2 = parse_target_spec(
+            "marketplace/src/safety.py:f:ClinicalSafetyGateService.allergen_synonyms@37#2",
+            None,
+        )
+        .unwrap();
+        assert_eq!(p2.path, "marketplace/src/safety.py");
+        assert_eq!(
+            p2.selector,
+            TargetSelector::Symbol {
+                qualified_symbol: "ClinicalSafetyGateService.allergen_synonyms".into(),
+                kind: Some(Kind::Fn),
+                occurrence: Some(2),
+                line_hint: Some(37),
+            }
+        );
+
+        let escaped = escape_target_spec("ns:v1/mod:part.rs", "Widget::new#1");
+        let p3 = parse_target_spec(&escaped, None).unwrap();
+        assert_eq!(p3.path, "ns:v1/mod:part.rs");
+        assert_eq!(
+            p3.selector,
+            TargetSelector::Symbol {
+                qualified_symbol: "Widget::new".into(),
+                kind: None,
+                occurrence: Some(1),
+                line_hint: None,
+            }
+        );
+
+        let p_range = parse_target_spec("src/a.rs:10-25", None).unwrap();
+        assert_eq!(p_range.selector, TargetSelector::LineRange(10, 25));
+
+        let p_line = parse_target_spec("src/a.rs:42", None).unwrap();
+        assert_eq!(p_line.selector, TargetSelector::Line(42));
+
+        assert!(parse_target_spec("src/a.rs:foo#0", None).is_err());
+        assert!(parse_target_spec("src/a.rs:foo@0", None).is_err());
+    }
+
+    #[test]
+    fn r02_r03_rust_qualified_lifetimes_and_ambiguous_homonyms() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("zincos_r02_rs_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let rs = tmp.join("player.rs");
+        fs::write(
+            &rs,
+            "pub struct StartGuard<'a> { s: &'a str }\n\
+             impl Drop for StartGuard<'_> {\n\
+                 fn drop(&mut self) {\n\
+                     let _ = self.s;\n\
+                 }\n\
+             }\n\
+             pub struct Alpha;\n\
+             impl Alpha {\n\
+                 pub fn new() -> Self { Self }\n\
+             }\n\
+             pub struct MpvPlayer;\n\
+             impl MpvPlayer {\n\
+                 pub fn new() -> Self { Self }\n\
+             }\n\
+             impl Drop for MpvPlayer {\n\
+                 fn drop(&mut self) {\n\
+                     let _ = 1;\n\
+                 }\n\
+             }\n",
+        )
+        .unwrap();
+        let idx = tmp.join("nope");
+
+        // 1. Qualified Rust symbols resolve cleanly (including after lifetime `'_`)
+        let mpv_new = cmd_extract(&format!("{}:MpvPlayer::new", rs.display()), &idx, false, None, None).unwrap();
+        assert!(mpv_new.contains("#13-13 (MpvPlayer::new)"), "got:\n{mpv_new}");
+        let sg_drop = cmd_extract(&format!("{}:StartGuard::drop", rs.display()), &idx, false, None, None).unwrap();
+        assert!(sg_drop.contains("#3-5 (StartGuard::drop)"), "got:\n{sg_drop}");
+        let mpv_drop = cmd_extract(&format!("{}:MpvPlayer::drop", rs.display()), &idx, false, None, None).unwrap();
+        assert!(mpv_drop.contains("#16-18 (MpvPlayer::drop)"), "got:\n{mpv_drop}");
+
+        // 2. Unqualified ambiguous `new` NEVER picks first silently; lists deterministic candidates
+        let err_new = cmd_extract(&format!("{}:new", rs.display()), &idx, false, None, None).unwrap_err();
+        assert!(err_new.contains("ambiguous symbol 'new'"), "got:\n{err_new}");
+        assert!(err_new.contains("#1") && err_new.contains("Alpha::new"), "got:\n{err_new}");
+        assert!(err_new.contains("#2") && err_new.contains("MpvPlayer::new"), "got:\n{err_new}");
+        assert!(err_new.find("Alpha::new").unwrap() < err_new.find("MpvPlayer::new").unwrap());
+
+        // 3. Ambiguous `drop` lists both StartGuard::drop and MpvPlayer::drop
+        let err_drop = cmd_extract(&format!("{}:drop", rs.display()), &idx, false, None, None).unwrap_err();
+        assert!(err_drop.contains("StartGuard::drop") && err_drop.contains("MpvPlayer::drop"), "got:\n{err_drop}");
+
+        // 4. Disambiguation via #occurrence, @line, and :line
+        let occ2 = cmd_extract(&format!("{}:new#2", rs.display()), &idx, false, None, None).unwrap();
+        assert!(occ2.contains("#13-13 (MpvPlayer::new)"), "got:\n{occ2}");
+        let at9 = cmd_extract(&format!("{}:new@9", rs.display()), &idx, false, None, None).unwrap();
+        assert!(at9.contains("#9-9 (Alpha::new)"), "got:\n{at9}");
+        let line13 = cmd_extract(&format!("{}:13", rs.display()), &idx, false, None, None).unwrap();
+        assert!(line13.contains("pub fn new() -> Self"), "got:\n{line13}");
+
+        // 5. Out-of-range occurrence reports candidates explicitly
+        let err_oob = cmd_extract(&format!("{}:new#3", rs.display()), &idx, false, None, None).unwrap_err();
+        assert!(err_oob.contains("occurrence #3 out of range"), "got:\n{err_oob}");
+
+        // 6. cmd_anchor shares the same qualified & ambiguity semantics
+        let anch_ok = crate::intel::cmd_anchor(&format!("{}:MpvPlayer::drop", rs.display())).unwrap();
+        assert!(
+            anch_ok.contains("impl Drop for MpvPlayer") && anch_ok.contains("[unique]"),
+            "got:\n{anch_ok}"
+        );
+        let anch_amb = crate::intel::cmd_anchor(&format!("{}:drop", rs.display())).unwrap_err();
+        assert!(anch_amb.contains("ambiguous symbol 'drop'"), "got:\n{anch_amb}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn r02_r03_python_qualified_property_setter_and_kind_disambiguation() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("zincos_r02_py_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let py = tmp.join("safety.py");
+        fs::write(
+            &py,
+            concat!(
+                "class ClinicalSafetyGateService:\n",
+                "    @property\n",
+                "    def allergen_synonyms(self):\n",
+                "        return self._synonyms\n",
+                "\n",
+                "    @allergen_synonyms.setter\n",
+                "    def allergen_synonyms(self, value):\n",
+                "        self._synonyms = value\n",
+                "\n",
+                "    def audit(self, offer):\n",
+                "        return offer\n",
+                "\n",
+                "class Other:\n",
+                "    def audit(self):\n",
+                "        return None\n",
+            ),
+        )
+        .unwrap();
+        let idx = tmp.join("nope");
+
+        // 1. Unique qualified Python method resolves cleanly even when method name is duplicated across classes
+        let audit_ok = cmd_extract(
+            &format!("{}:ClinicalSafetyGateService.audit", py.display()),
+            &idx,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(audit_ok.contains("#10-11 (ClinicalSafetyGateService.audit)"), "got:\n{audit_ok}");
+
+        // 2. Property + setter with same qualified name returns explicit ambiguity with decorator hints
+        let err_prop = cmd_extract(
+            &format!("{}:ClinicalSafetyGateService.allergen_synonyms", py.display()),
+            &idx,
+            false,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err_prop.contains("ambiguous symbol"), "got:\n{err_prop}");
+        assert!(err_prop.contains("[@property]") && err_prop.contains("[@allergen_synonyms.setter]"), "got:\n{err_prop}");
+
+        // 3. Disambiguate property vs setter via #1/#2 and @line
+        let getter = cmd_extract(
+            &format!("{}:ClinicalSafetyGateService.allergen_synonyms#1", py.display()),
+            &idx,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(getter.contains("return self._synonyms"), "got:\n{getter}");
+        let setter = cmd_extract(
+            &format!("{}:ClinicalSafetyGateService.allergen_synonyms@7", py.display()),
+            &idx,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(setter.contains("self._synonyms = value"), "got:\n{setter}");
+
+        // 4. Kind disambiguation when same name exists with different kinds (e.g. Rust mod vs fn)
+        let rs_kind = tmp.join("kinds.rs");
+        fs::write(
+            &rs_kind,
+            "pub struct Token { id: u32 }\n\
+             pub fn Token() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        let err_kind = cmd_extract(&format!("{}:Token", rs_kind.display()), &idx, false, None, None).unwrap_err();
+        assert!(err_kind.contains("ambiguous symbol 'Token'"), "got:\n{err_kind}");
+        let only_fn = cmd_extract(&format!("{}:f:Token", rs_kind.display()), &idx, false, None, None).unwrap();
+        assert!(only_fn.contains("pub fn Token()"), "got:\n{only_fn}");
+        let only_cls = cmd_extract(&format!("{}:c:Token", rs_kind.display()), &idx, false, None, None).unwrap();
+        assert!(only_cls.contains("pub struct Token"), "got:\n{only_cls}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn r02_r03_homonymous_files_and_colon_literal_paths() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("zincos_r02_files_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("a")).unwrap();
+        fs::create_dir_all(tmp.join("b")).unwrap();
+        fs::write(tmp.join("a/utils.py"), "def helper():\n    return 'from_a'\n").unwrap();
+        fs::write(tmp.join("b/utils.py"), "def helper():\n    return 'from_b'\n").unwrap();
+        let idx = tmp.join("nope");
+
+        // Homonymous files resolve strictly by explicit path; bare filename does not silently pick one
+        let from_a = cmd_extract(&format!("{}:helper", tmp.join("a/utils.py").display()), &idx, false, None, None).unwrap();
+        let from_b = cmd_extract(&format!("{}:helper", tmp.join("b/utils.py").display()), &idx, false, None, None).unwrap();
+        assert!(from_a.contains("from_a") && !from_a.contains("from_b"));
+        assert!(from_b.contains("from_b") && !from_b.contains("from_a"));
+        assert!(cmd_extract(&format!("{}:helper", tmp.join("utils.py").display()), &idx, false, None, None).is_err());
+
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(tmp.join("ns:v1")).unwrap();
+            let colon_file = tmp.join("ns:v1/mod:part.rs");
+            fs::write(
+                &colon_file,
+                "pub struct Boxed;\nimpl Boxed {\n    pub fn run() -> u32 { 77 }\n}\n",
+            )
+            .unwrap();
+            // Both escaped `\:` and filesystem-aware unescaped colon path resolve `Boxed::run`
+            let esc = escape_target_spec(&colon_file.to_string_lossy(), "Boxed::run");
+            let ex_esc = cmd_extract(&esc, &idx, false, None, None).unwrap();
+            assert!(ex_esc.contains("77"), "got:\n{ex_esc}");
+
+            let unesc = format!("{}:Boxed::run", colon_file.display());
+            let ex_unesc = cmd_extract(&unesc, &idx, false, None, None).unwrap();
+            assert!(ex_unesc.contains("77"), "got:\n{ex_unesc}");
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn r04_c_typedef_struct_prototypes_macros_and_index_ranges() {
+        let p = Path::new("tests/fixtures/reliability/c_ranges.h");
+        let raw = fs::read_to_string(p).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        let idx = Path::new("nope");
+
+        // 1. Indexer (`scan_dir_with_inv`) records declaration_start (the `typedef` line), NOT the closing `}` line
+        let tmp = std::env::temp_dir().join(format!("zincos_r04_idx_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("c_ranges.h"), &raw).unwrap();
+        let g = crate::scan::scan_dir_with_inv(&tmp, None);
+        let node_line = |name: &str| g.nodes.iter().find(|n| n.name == name).map(|n| n.line);
+        assert_eq!(node_line("anon_struct_t"), Some(7));
+        assert_eq!(node_line("named_struct_t"), Some(13));
+        assert_eq!(node_line("status_enum_t"), Some(25));
+        assert_eq!(node_line("allman_union_t"), Some(31));
+        assert_eq!(node_line("simple_u32_t"), Some(39));
+        assert_eq!(node_line("fp_cb_t"), Some(40));
+        assert_eq!(node_line("proto_one"), Some(43));
+        assert_eq!(node_line("proto_multi"), Some(48));
+
+        // 2. cmd_sig reports declaration_start for typedefs
+        let sig = cmd_sig_opts(p, false).unwrap();
+        assert!(sig.contains("L7:t: typedef anon_struct_t"), "got:\n{sig}");
+        assert!(sig.contains("L13:t: typedef named_struct_t"), "got:\n{sig}");
+        assert!(sig.contains("L25:t: typedef status_enum_t"), "got:\n{sig}");
+        assert!(sig.contains("L31:t: typedef allman_union_t"), "got:\n{sig}");
+
+        // 3. SymbolSpan exact ranges (declaration_start, name_line, body_start/end, declaration_end)
+        let s_anon = compute_symbol_span(&lines, Some(Lang::C), 7);
+        assert_eq!((s_anon.declaration_start, s_anon.name_line, s_anon.body_start, s_anon.body_end, s_anon.declaration_end), (7, 10, Some(7), Some(10), 10));
+
+        // Legacy closing-line pointer (L10) rewinds cleanly to L7..=L10
+        let s_legacy = compute_symbol_span(&lines, Some(Lang::C), 10);
+        assert_eq!((s_legacy.declaration_start, s_legacy.name_line, s_legacy.declaration_end), (7, 10, 10));
+
+        // Nested braces + comment `}` inside named typedef struct
+        let s_named = compute_symbol_span(&lines, Some(Lang::C), 13);
+        assert_eq!((s_named.declaration_start, s_named.name_line, s_named.declaration_end), (13, 22, 22));
+
+        // Allman brace + alias on line after `}`
+        let s_allman = compute_symbol_span(&lines, Some(Lang::C), 31);
+        assert_eq!((s_allman.declaration_start, s_allman.name_line, s_allman.body_start, s_allman.body_end, s_allman.declaration_end), (31, 36, Some(32), Some(35), 36));
+
+        // Prototypes have NO body and NEVER pull neighbor comments/declarations
+        let s_p1 = compute_symbol_span(&lines, Some(Lang::C), 43);
+        assert_eq!((s_p1.declaration_start, s_p1.body_start, s_p1.body_end, s_p1.declaration_end), (43, None, None, 43));
+
+        let s_pm = compute_symbol_span(&lines, Some(Lang::C), 48);
+        assert_eq!((s_pm.declaration_start, s_pm.body_start, s_pm.body_end, s_pm.declaration_end), (48, None, None, 51));
+
+        // Multiline macro stops right after last continuation
+        let s_mac = compute_symbol_span(&lines, Some(Lang::C), 54);
+        assert_eq!((s_mac.declaration_start, s_mac.body_start, s_mac.declaration_end), (54, None, 55));
+
+        // Function with `}` inside string literal & comment closes at true `}`
+        let s_fn = compute_symbol_span(&lines, Some(Lang::C), 58);
+        assert_eq!((s_fn.declaration_start, s_fn.body_start, s_fn.body_end, s_fn.declaration_end), (58, Some(58), Some(62), 62));
+
+        // 4. End-to-end cmd_extract checks
+        let ex_anon = cmd_extract(&format!("{}:anon_struct_t", p.display()), idx, false, None, None).unwrap();
+        assert!(ex_anon.contains("#7-10 (anon_struct_t)") && ex_anon.contains("dig_T1") && ex_anon.contains("} anon_struct_t;"), "got:\n{ex_anon}");
+
+        let ex_p1 = cmd_extract(&format!("{}:proto_one", p.display()), idx, false, None, None).unwrap();
+        assert!(ex_p1.contains("#43-43 (proto_one)") && !ex_p1.contains("Neighbor doc comment") && !ex_p1.contains("proto_multi"), "got:\n{ex_p1}");
+
+        let ex_pm = cmd_extract(&format!("{}:proto_multi", p.display()), idx, false, None, None).unwrap();
+        assert!(ex_pm.contains("#48-51 (proto_multi)") && !ex_pm.contains("MULTI_MACRO"), "got:\n{ex_pm}");
+
+        let ex_fn = cmd_extract(&format!("{}:helper_fn", p.display()), idx, false, None, None).unwrap();
+        assert!(ex_fn.contains("#58-62 (helper_fn)") && ex_fn.contains("return x + 1;"), "got:\n{ex_fn}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn r05_python_multiline_decorators_async_nested_oneline_and_truncation() {
+        let p = Path::new("tests/fixtures/reliability/py_ranges.py");
+        let raw = fs::read_to_string(p).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        let idx = Path::new("nope");
+
+        // 1. Multiline def includes full signature + full body, excludes neighbor comment
+        let s_ml = compute_symbol_span(&lines, Some(Lang::Py), 13);
+        assert_eq!((s_ml.declaration_start, s_ml.name_line, s_ml.body_start, s_ml.body_end, s_ml.declaration_end), (13, 13, Some(19), Some(23), 23));
+        let ex_ml = cmd_extract(&format!("{}:RangeService.set_db_allergen_synonyms", p.display()), idx, false, None, None).unwrap();
+        assert!(ex_ml.contains("#13-23") && ex_ml.contains("self._synonyms.update(normalized)") && !ex_ml.contains("Neighbor comment"), "got:\n{ex_ml}");
+
+        // 2. --slice on multiline def captures body assignments too
+        let ex_sl = cmd_extract(&format!("{}:RangeService.set_db_allergen_synonyms", p.display()), idx, false, Some("synonyms"), None).unwrap();
+        assert!(ex_sl.contains("normalized =") && ex_sl.contains("self._synonyms = normalized"), "got:\n{ex_sl}");
+
+        // 3. Multiline decorator + async def + triple-quoted docstring with col-0 line
+        let s_async = compute_symbol_span(&lines, Some(Lang::Py), 30);
+        assert_eq!((s_async.declaration_start, s_async.name_line, s_async.body_start, s_async.body_end, s_async.declaration_end), (26, 30, Some(34), Some(38), 38));
+        let ex_async = cmd_extract(&format!("{}:RangeService.fetch_remote", p.display()), idx, false, None, None).unwrap();
+        assert!(ex_async.contains("#26-38") && ex_async.contains("@decorator_with_args(") && ex_async.contains("return data"), "got:\n{ex_async}");
+
+        // 4. Property decorator included in declaration_start
+        let s_prop = compute_symbol_span(&lines, Some(Lang::Py), 6);
+        assert_eq!((s_prop.declaration_start, s_prop.name_line, s_prop.declaration_end), (5, 6, 7));
+
+        // 5. Nested def included inside outer_fn; inner_fn extractable directly
+        let s_outer = compute_symbol_span(&lines, Some(Lang::Py), 40);
+        assert_eq!((s_outer.declaration_start, s_outer.declaration_end), (40, 44));
+        let s_inner = compute_symbol_span(&lines, Some(Lang::Py), 41);
+        assert_eq!((s_inner.declaration_start, s_inner.declaration_end), (41, 42));
+
+        // 6. One-line def stops on same line without leaking neighbor comment or next def
+        let s_one = compute_symbol_span(&lines, Some(Lang::Py), 47);
+        assert_eq!((s_one.declaration_start, s_one.body_start, s_one.body_end, s_one.declaration_end), (47, Some(47), Some(47), 47));
+        let ex_one = cmd_extract(&format!("{}:one_liner", p.display()), idx, false, None, None).unwrap();
+        assert!(ex_one.contains("#47-47 (one_liner)") && !ex_one.contains("Neighbor comment") && !ex_one.contains("after_one_liner"), "got:\n{ex_one}");
+
+        // 7. Explicit truncation marker when symbol exceeds MAX_EXTRACT_LINES (120L)
+        let tmp = std::env::temp_dir().join(format!("zincos_r05_trunc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let big_py = tmp.join("big.py");
+        let mut src = String::from("def very_long(\n    x: int,\n) -> int:\n");
+        for i in 0..140 {
+            src.push_str(&format!("    x += {i}\n"));
+        }
+        src.push_str("    return x\n");
+        fs::write(&big_py, &src).unwrap();
+        let ex_big = cmd_extract(&format!("{}:very_long", big_py.display()), idx, false, None, None).unwrap();
+        assert!(ex_big.contains("[truncated]"), "missing [truncated] tag:\n{ex_big}");
+        assert!(ex_big.contains("...[truncated at 120L; full L1-L144]"), "missing explicit truncation footer:\n{ex_big}");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

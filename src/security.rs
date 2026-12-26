@@ -53,9 +53,6 @@ pub(crate) fn is_sensitive_secret_file(name: &str) -> bool {
 
 /// System directories blocked for both CLI (Option A) and MCP regardless of `.git` presence.
 pub(crate) fn is_forbidden_system_path(canon: &Path) -> bool {
-    if canon.is_dir() && canon.join(".git").exists() {
-        return false;
-    }
     let s = canon.to_string_lossy();
     if s == "/" {
         return true;
@@ -144,15 +141,9 @@ pub(crate) fn read_mtimes_repo_root(idx_path: &Path) -> Option<PathBuf> {
 }
 
 /// Infer repository root for an index path:
-/// 1. `#zincos-root=` persisted in `<idx>.mtimes` (supports external `-o /tmp/x.idx` indexes)
-/// 2. `<root>/.git/zincos/idx`
-/// 3. `<root>/.zincos/idx`
+/// 1. Structural layout `<root>/.git/zincos/idx` or `<root>/.zincos/idx` (authoritative, cannot be hijacked by `.mtimes`)
+/// 2. Fallback for external `-o /tmp/x.idx` indexes: `#zincos-root=` in `<idx>.mtimes`, canonicalized and validated against system dirs
 pub(crate) fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
-    if let Some(root) = read_mtimes_repo_root(idx_path) {
-        if root.is_dir() {
-            return Some(root);
-        }
-    }
     let non_empty_parent = |p: &Path| {
         p.parent().map(|parent| {
             if parent.as_os_str().is_empty() {
@@ -162,15 +153,24 @@ pub(crate) fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
             }
         })
     };
-    let p1 = idx_path.parent()?;
-    if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
-        let p2 = p1.parent()?;
-        if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
-            return non_empty_parent(p2);
+    if let Some(p1) = idx_path.parent() {
+        if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
+            if let Some(p2) = p1.parent() {
+                if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
+                    return non_empty_parent(p2);
+                }
+            }
+        }
+        if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
+            return non_empty_parent(p1);
         }
     }
-    if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
-        return non_empty_parent(p1);
+    if let Some(root) = read_mtimes_repo_root(idx_path) {
+        if let Ok(canon) = fs::canonicalize(&root) {
+            if canon.is_dir() && !is_forbidden_system_path(&canon) {
+                return Some(canon);
+            }
+        }
     }
     None
 }
@@ -195,8 +195,8 @@ pub(crate) fn is_parent_multi_repo_workspace(dir: &Path) -> bool {
     false
 }
 
-/// Strict MCP repository root gate: rejects forbidden system dirs, non-repo dirs outside `/tmp`,
-/// and multi-repo parent workspaces.
+/// Strict MCP repository root gate: rejects forbidden system dirs, multi-repo parent workspaces,
+/// bare `/tmp`, and non-repo dirs outside `/tmp/<subdir>`.
 pub(crate) fn validate_mcp_repo_dir(canon: &Path) -> Result<(), String> {
     if is_forbidden_system_path(canon) {
         return Err(format!(
@@ -207,20 +207,32 @@ pub(crate) fn validate_mcp_repo_dir(canon: &Path) -> Result<(), String> {
     if canon.join(".git").exists() || canon.join(".zincos/idx").is_file() {
         return Ok(());
     }
-    let tmp = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
-    if canon.starts_with(&tmp) {
-        return Ok(());
-    }
     if is_parent_multi_repo_workspace(canon) {
         return Err(format!(
             "repo root '{}' is a multi-repo workspace, not a repository",
             canon.display()
         ));
     }
+    let tmp = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    if canon != tmp && canon.starts_with(&tmp) {
+        return Ok(());
+    }
     Err(format!(
         "repo root is not a repository (missing .git or .zincos/idx): {}",
         canon.display()
     ))
+}
+
+/// Resolve an index-supplied relative path safely inside `repo_root` (rejecting traversal,
+/// symlinks escaping `repo_root`, forbidden system dirs, `.git` internals, and secrets).
+pub(crate) fn resolve_contained_index_path(repo_root: &Path, raw_rel: &str) -> Option<PathBuf> {
+    let canon_root = fs::canonicalize(repo_root).ok()?;
+    if is_forbidden_system_path(&canon_root) {
+        return None;
+    }
+    resolve_contained_target(&canon_root, &canon_root, Path::new(raw_rel))
+        .ok()
+        .map(|(canon, _)| canon)
 }
 
 /// Resolve `raw_target` relative to `base_dir` (if relative), canonicalize it, and verify:
@@ -589,6 +601,76 @@ mod tests {
             ctx.contains("pub fn real_repo_marker_fn()"),
             "ctx with external idx failed to read real repo signature: {ctx}"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r4_security_hardening_blocks_git_subdir_symlink_mtimes_hijack_bare_tmp_and_multi_ws() {
+        let base = fresh_tmp("r4_hard");
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+        fs::create_dir_all(repo.join(".git/zincos")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join(".git/hooks/pre-commit"), "#!/bin/sh\nSECRET_HOOK_TOKEN\n").unwrap();
+        fs::write(repo.join("src/ok.rs"), "pub fn ok() {}\n").unwrap();
+
+        // 1. Symlink to `.git/hooks` inside repo MUST NOT be traversed by grep, find, or map.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(repo.join(".git/hooks"), repo.join("evil_hooks")).unwrap();
+            let g_res = crate::grep::cmd_grep_in_repo(
+                &repo,
+                &repo,
+                "SECRET_HOOK_TOKEN",
+                &[PathBuf::from(".")],
+                &crate::grep::GrepOpts::default(),
+            )
+            .unwrap();
+            assert_eq!(g_res.hits, 0, "grep traversed symlink into .git/hooks: {}", g_res.out);
+
+            let f_res = crate::grep::cmd_find_in_repo_with_opts(
+                &repo,
+                &repo,
+                "pre-commit",
+                &[PathBuf::from(".")],
+                &crate::grep::FindOpts { hidden: true, ..Default::default() },
+            )
+            .unwrap();
+            assert_eq!(f_res.hits, 0, "find traversed symlink into .git/hooks: {}", f_res.out);
+        }
+
+        // 2. Crafted `#zincos-root=/etc` in external `.mtimes` MUST be ignored; in-repo `.git/zincos/idx` cannot be hijacked.
+        let ext_idx = base.join("evil.idx");
+        fs::write(base.join("evil.idx.mtimes"), "#zincos-schema=v1.6.2\n#zincos-root=/etc\n").unwrap();
+        assert_eq!(infer_repo_root(&ext_idx), None, "#zincos-root=/etc must be rejected");
+
+        let in_repo_idx = repo.join(".git/zincos/idx");
+        fs::write(
+            repo.join(".git/zincos/idx.mtimes"),
+            format!("#zincos-schema=v1.6.2\n#zincos-root={}\n", base.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            infer_repo_root(&in_repo_idx).as_deref(),
+            Some(repo.as_path()),
+            "in-repo .git/zincos/idx layout must override .mtimes"
+        );
+
+        // 3. Bare /tmp and /tmp/<multi_repo_ws> MUST be rejected by validate_mcp_repo_dir.
+        let canon_tmp = fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert!(validate_mcp_repo_dir(&canon_tmp).is_err(), "bare /tmp must be rejected");
+        let canon_base = fs::canonicalize(&base).unwrap();
+        assert!(
+            validate_mcp_repo_dir(&canon_base).is_err(),
+            "/tmp multi-repo workspace must be rejected"
+        );
+
+        // 4. Crafted index paths escaping root or pointing to secrets are rejected.
+        assert!(resolve_contained_index_path(&repo, "../../../etc/passwd").is_none());
+        assert!(resolve_contained_index_path(&repo, ".env").is_none());
+        assert!(resolve_contained_index_path(&repo, ".git/hooks/pre-commit").is_none());
+        assert!(resolve_contained_index_path(&repo, "src/ok.rs").is_some());
 
         let _ = fs::remove_dir_all(&base);
     }

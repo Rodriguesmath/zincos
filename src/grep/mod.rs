@@ -414,6 +414,11 @@ pub fn cmd_grep_in_repo(
                                             continue;
                                         }
                                         let Some(rel) = repo_rel_path(root_ref, &canon_p) else { continue };
+                                        if crate::security::path_touches_git_internal(&rel)
+                                            || crate::security::canon_touches_git_internal(&canon_p)
+                                        {
+                                            continue;
+                                        }
                                         let canon_name = canon_p.file_name().and_then(|x| x.to_str()).unwrap_or(name);
                                         if canon_p.is_dir() {
                                             if !should_traverse_dir(name, opts.hidden)

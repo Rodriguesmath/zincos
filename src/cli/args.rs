@@ -185,6 +185,7 @@ pub(crate) fn parse_positional_arg<'a>(rest: &'a [String], value_flags: &[&str])
     None
 }
 
+#[cfg(test)]
 pub(crate) fn infer_repo_root(idx_path: &Path) -> PathBuf {
     crate::security::infer_repo_root_or_cwd(idx_path)
 }

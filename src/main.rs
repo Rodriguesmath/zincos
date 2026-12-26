@@ -81,6 +81,11 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if let Err(e) = security::validate_cli_path(&cwd, &root) {
+                eprintln!("ERR: {e}");
+                return ExitCode::from(2);
+            }
             let t0 = Instant::now();
             let mt_path = PathBuf::from(format!("{}.mtimes", out_path.display()));
             let inv_path = PathBuf::from(format!("{}.inv", out_path.display()));
@@ -870,7 +875,29 @@ fn main() -> ExitCode {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
-            let repo_root = infer_repo_root(&idx);
+            let repo_root = security::infer_repo_root_or_cwd(&idx);
+            let tp_obj = Path::new(target_path);
+            let tp_fname = tp_obj.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if tp_obj.is_absolute()
+                || tp_obj
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                || security::is_sensitive_secret_file(tp_fname)
+                || security::path_touches_git_internal(target_path)
+            {
+                eprintln!("E:access to sensitive or external path is excluded: {target_path}");
+                return ExitCode::FAILURE;
+            }
+            if repo_root.join(tp_obj).symlink_metadata().is_ok() {
+                if let Ok(canon_root) = fs::canonicalize(&repo_root) {
+                    if let Err(e) =
+                        security::resolve_contained_target(&canon_root, &canon_root, tp_obj)
+                    {
+                        eprintln!("E:{e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             let hist = read_hist(&idx);
             let profile = predict::temporal_profile(&repo_root, hist.as_deref(), target_path, limit);
             println!("{}", profile.format_profile());

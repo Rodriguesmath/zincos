@@ -54,15 +54,9 @@ pub fn cmd_extract(
         if let (Some(id), Ok(g)) = (from_b36(spec), Graph::load(idx_path)) {
             if (id as usize) < g.nodes.len() {
                 let n = &g.nodes[id as usize];
-                let p = if let Some(rr) = crate::security::infer_repo_root(idx_path) {
-                    let joined = rr.join(&n.path);
-                    if joined.is_file() {
-                        joined
-                    } else {
-                        std::path::PathBuf::from(&n.path)
-                    }
-                } else {
-                    std::path::PathBuf::from(&n.path)
+                let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
+                let Some(p) = crate::security::resolve_contained_index_path(&repo_root, &n.path) else {
+                    return Err(format!("path excluded or outside repository root: {}", n.path));
                 };
                 if p.is_file() {
                     return extract_from_line(&p, n.line as usize, &n.name, lean, slice_var, hint);

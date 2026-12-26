@@ -411,7 +411,9 @@ pub fn cmd_brief_from_loc_opts(
     let first_line = loc_out.lines().find(|l| l.contains(" -> "));
     if let Some(line) = first_line {
         let (file_s, syms_s) = line.split_once(" -> ").unwrap();
-        let file_p = repo_root.join(file_s.trim());
+        let Some(file_p) = crate::security::resolve_contained_index_path(repo_root, file_s.trim()) else {
+            return Ok(out);
+        };
         let picked = pick_best_brief_sym(syms_s, goal);
         let mut target_lines: Vec<usize> = syms_s
             .split(',')

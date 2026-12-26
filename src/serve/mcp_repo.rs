@@ -105,7 +105,9 @@ pub(super) fn resolve_mcp_repo_for_tool(
     for hint in abs_hints {
         if hint.is_absolute() {
             if let Some(inferred) = crate::grep::find_repo_root_ancestry(hint) {
-                return Ok(repo_idx_pair(inferred));
+                let canon = fs::canonicalize(&inferred).unwrap_or(inferred);
+                validate_mcp_repo_dir(&canon)?;
+                return Ok(repo_idx_pair(canon));
             }
         }
     }

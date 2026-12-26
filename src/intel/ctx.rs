@@ -254,18 +254,15 @@ pub fn deps_for_snippet(
         if use_seen && !session_seen.insert(skey) {
             continue;
         }
-        let p = if let Some(ref rr) = repo_root {
-            let joined = rr.join(&dn.path);
-            if joined.is_file() {
-                joined
+        let p = repo_root
+            .as_deref()
+            .and_then(|rr| crate::security::resolve_contained_index_path(rr, &dn.path));
+        let sig = if let Some(ref p) = p {
+            if p.is_file() {
+                one_line_sig(p, dn.line as usize).unwrap_or_else(|| dn.name.clone())
             } else {
-                std::path::PathBuf::from(&dn.path)
+                dn.name.clone()
             }
-        } else {
-            std::path::PathBuf::from(&dn.path)
-        };
-        let sig = if p.is_file() {
-            one_line_sig(&p, dn.line as usize).unwrap_or_else(|| dn.name.clone())
         } else {
             dn.name.clone()
         };
@@ -433,20 +430,21 @@ pub fn cmd_ctx_from_bytes(
 
     for (path, _) in ordered {
         let mut block = format!("@ {path}\n");
-        let p_buf = if Path::new(&path).is_absolute() {
-            std::path::PathBuf::from(&path)
-        } else {
-            repo_root.join(&path)
-        };
-        let p = p_buf.as_path();
-        for note in decision_notes(p) {
-            block.push_str(&format!("  WHY {note}\n"));
+        let p_opt = crate::security::resolve_contained_index_path(repo_root, &path);
+        if let Some(ref p) = p_opt {
+            for note in decision_notes(p) {
+                block.push_str(&format!("  WHY {note}\n"));
+            }
         }
         if let Some(syms) = file_syms.get_mut(&path) {
             syms.sort_by_key(|x| x.1);
             for (sid, ln, k, name) in syms.iter().take(4) {
-                let sig = if p.is_file() {
-                    one_line_sig(p, *ln as usize).unwrap_or_else(|| name.clone())
+                let sig = if let Some(ref p) = p_opt {
+                    if p.is_file() {
+                        one_line_sig(p, *ln as usize).unwrap_or_else(|| name.clone())
+                    } else {
+                        name.clone()
+                    }
                 } else {
                     name.clone()
                 };

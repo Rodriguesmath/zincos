@@ -86,6 +86,11 @@ pub(super) fn collect_search_files(
                 continue;
             }
             let Some(rel) = repo_rel_path(canon_root, &canon_p) else { continue };
+            if crate::security::path_touches_git_internal(&rel)
+                || crate::security::canon_touches_git_internal(&canon_p)
+            {
+                continue;
+            }
             let canon_name = canon_p.file_name().and_then(|s| s.to_str()).unwrap_or(name);
             if canon_p.is_dir() {
                 if !should_traverse_dir(name, hidden) || !should_traverse_dir(canon_name, hidden) {
@@ -331,7 +336,15 @@ fn collect_code_files_visited(
                 continue;
             }
             let Some(rel) = repo_rel_path(canon_root, &canon_p) else { continue };
+            if crate::security::path_touches_git_internal(&rel)
+                || crate::security::canon_touches_git_internal(&canon_p)
+            {
+                continue;
+            }
             let canon_name = canon_p.file_name().and_then(|s| s.to_str()).unwrap_or(name);
+            if is_sensitive_secret_file(name) || is_sensitive_secret_file(canon_name) {
+                continue;
+            }
             if is_gitignored(ignored, canon_name, &rel) {
                 continue;
             }

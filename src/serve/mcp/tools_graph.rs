@@ -519,6 +519,14 @@ pub(super) fn handle_graph_tool<S: RamStore>(
                 true,
             ));
         }
+        if repo_root.join(p_obj).symlink_metadata().is_ok() {
+            let canon_root = fs::canonicalize(&repo_root).unwrap_or_else(|_| repo_root.clone());
+            if let Err(e) =
+                crate::security::resolve_contained_target(&canon_root, &canon_root, p_obj)
+            {
+                return ToolDispatch::Early(mcp_tool_result(id, &e, true));
+            }
+        }
         if let Err(e) = ensure_ram_loaded(ram, session, target_idx, repo_key) {
             return ToolDispatch::Early(mcp_tool_result(id, &e, true));
         }

@@ -2672,11 +2672,28 @@ pub fn cmd_brief_from_loc(
     repo_root: &Path,
     budget_tokens: usize,
 ) -> Result<String, String> {
+    cmd_brief_from_loc_opts(goal, loc_out, repo_root, budget_tokens, false)
+}
+
+pub fn cmd_brief_from_loc_opts(
+    goal: &str,
+    loc_out: &str,
+    repo_root: &Path,
+    budget_tokens: usize,
+    concise: bool,
+) -> Result<String, String> {
     let max_bytes = budget_tokens.clamp(200, 1_000_000).saturating_mul(4);
     let mut out = String::from("LOC:\n");
-    out.push_str(loc_out);
-    if !loc_out.ends_with('\n') {
-        out.push('\n');
+    if concise {
+        for line in loc_out.lines().filter(|l| !l.trim().is_empty()).take(2) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    } else {
+        out.push_str(loc_out);
+        if !loc_out.ends_with('\n') {
+            out.push('\n');
+        }
     }
     if loc_out.trim() == "0hit" || loc_out.contains("-- low conf (0 term match)") {
         return Ok(out);
@@ -2688,6 +2705,7 @@ pub fn cmd_brief_from_loc(
         let (file_s, syms_s) = line.split_once(" -> ").unwrap();
         let file_p = repo_root.join(file_s.trim());
         if file_p.is_file() && out.len() < max_bytes {
+            let mut slice_emitted = false;
             // 1. Surgical lean slice around the top-ranked symbol line
             if let Some(first_sym) = syms_s.split(',').next() {
                 if let Some((sym_part, ln_s)) = first_sym.trim().rsplit_once('@') {
@@ -2695,23 +2713,35 @@ pub fn cmd_brief_from_loc(
                         let label = sym_part.split(':').last().unwrap_or(sym_part);
                         if let Ok(slice) = extract_from_line(&file_p, ln, label, true, None, Some(goal)) {
                             let header = format!("\nSLICE ({file_s}:{ln}):\n");
+                            let trunc = "\n...[truncated]\n";
                             let rem = max_bytes.saturating_sub(out.len() + header.len());
-                            if rem > 80 {
+                            let cap = if concise {
+                                rem.min(600usize.saturating_sub(header.len()))
+                            } else {
+                                rem
+                            };
+                            if cap > 80 {
                                 out.push_str(&header);
-                                if slice.len() <= rem {
+                                if slice.len() <= cap {
                                     out.push_str(&slice);
                                 } else {
-                                    let cut = floor_char_boundary(&slice, rem);
+                                    let body_cap = if concise {
+                                        cap.saturating_sub(trunc.len())
+                                    } else {
+                                        cap
+                                    };
+                                    let cut = floor_char_boundary(&slice, body_cap);
                                     out.push_str(&slice[..cut]);
-                                    out.push_str("\n...[truncated]\n");
+                                    out.push_str(trunc);
                                 }
+                                slice_emitted = true;
                             }
                         }
                     }
                 }
             }
-            // 2. Compact signatures of the top file if budget remains
-            if out.len() + 120 < max_bytes {
+            // 2. Compact signatures of the top file if budget remains (fallback only in concise mode)
+            if (!concise || !slice_emitted) && out.len() + 120 < max_bytes {
                 if let Ok(sig) = cmd_sig_opts(&file_p, true) {
                     let header = format!("\nSIG ({file_s}):\n");
                     let rem = max_bytes.saturating_sub(out.len() + header.len());
@@ -2920,6 +2950,33 @@ mod tests {
 
         let zero = cmd_brief_from_loc("verify_token", "0hit\n", &tmp, 400).unwrap();
         assert_eq!(zero, "LOC:\n0hit\n");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cmd_brief_from_loc_opts_concise_trims_and_skips_sig() {
+        let tmp = std::env::temp_dir().join(format!("zincos_brief_concise_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        let mut src = String::from("pub fn verify_token(tok: &str) -> bool {\n");
+        for i in 0..40 {
+            src.push_str(&format!("    let _step_{i} = tok.len() + {i};\n"));
+        }
+        src.push_str("    !tok.is_empty()\n}\npub fn revoke_all() {}\n");
+        fs::write(tmp.join("src/auth.rs"), src).unwrap();
+
+        let loc_out = "src/auth.rs -> f:verify_token@1\nsrc/other.rs -> f:helper@5\nsrc/third.rs -> f:extra@9\n";
+        let full = cmd_brief_from_loc_opts("verify_token", loc_out, &tmp, 800, false).unwrap();
+        let concise = cmd_brief_from_loc_opts("verify_token", loc_out, &tmp, 800, true).unwrap();
+
+        assert!(concise.len() < full.len(), "concise ({}) should be shorter than full ({})", concise.len(), full.len());
+        assert!(concise.starts_with("LOC:\nsrc/auth.rs -> f:verify_token@1\nsrc/other.rs -> f:helper@5\n"), "got: {concise}");
+        assert!(!concise.contains("src/third.rs"), "expected at most 2 LOC lines: {concise}");
+        assert!(concise.contains("SLICE (src/auth.rs:1):"), "missing SLICE: {concise}");
+        assert!(!concise.contains("SIG (src/auth.rs):"), "expected SIG skipped when SLICE emitted: {concise}");
+        let slice_idx = concise.find("\nSLICE (src/auth.rs:1):").unwrap();
+        assert!(concise[slice_idx..].len() <= 600, "SLICE section exceeded 600 bytes: {}", concise[slice_idx..].len());
+
         let _ = fs::remove_dir_all(&tmp);
     }
 

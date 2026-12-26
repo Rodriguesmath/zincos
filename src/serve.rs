@@ -691,7 +691,7 @@ fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
 fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
-        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"concise":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
@@ -703,7 +703,7 @@ fn mcp_tools_list_json() -> &'static str {
         r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5}},"required":["action"]}},"#,
         r#"{"name":"zincos_counterfactual","description":"Simulate reverse-dependency blast radius (callers, tests, co-change peers, blind spots) for a file or symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string","description":"File path or symbol name to simulate."},"depth":{"type":"integer","default":2,"minimum":1,"maximum":4},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["target"]}},"#,
         r#"{"name":"zincos_temporal","description":"Build temporal structural profile (co-change peers, commit message tokens, recent git commits) for a repository file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative file path."},"limit":{"type":"integer","default":10,"minimum":1,"maximum":20},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["path"]}},"#,
-        r#"{"name":"zincos_session","description":"Inspect or reset runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset"],"default":"status","description":"Session operation: status (default) or reset."},"repo":{"type":"string","description":"Optional repo root path (on status: reports repo generation; on reset: invalidates only that repo's ledger and comp_cache)."}}}}"#,
+        r#"{"name":"zincos_session","description":"Inspect, reset, save, or load runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset","save","load"],"default":"status","description":"Session operation: status (default), reset, save, or load."},"repo":{"type":"string","description":"Optional repo root path (on status: reports repo generation; on reset: invalidates only that repo's ledger and comp_cache)."},"session_id":{"type":"string","description":"Optional session ID for save/load (default: \"default\")."}}}}"#,
         r#"]}"#
     )
 }
@@ -750,6 +750,39 @@ fn opt_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<Option<&'a str
         Some(crate::json::Value::Str(s)) => Ok(Some(s.as_str())),
         Some(_) => Err(format!("invalid param '{key}': expected string")),
     }
+}
+
+fn opt_exact(args: &crate::json::Value, q: &str) -> Result<bool, String> {
+    match args.get("exact") {
+        None | Some(crate::json::Value::Null) => Ok(
+            crate::planner::plan_retrieval(q, 0, false).strategy
+                == crate::planner::QueryStrategy::ExactSymbol,
+        ),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "invalid param 'exact': expected boolean".to_string()),
+    }
+}
+
+fn sanitize_session_id(raw: Option<&str>) -> String {
+    let s: String = raw
+        .unwrap_or("default")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if s.is_empty() {
+        "default".to_string()
+    } else {
+        s
+    }
+}
+
+fn session_tsv_path(target_idx: &Path, session_id: &str) -> PathBuf {
+    let base = match target_idx.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    base.join("sessions").join(format!("{session_id}.tsv"))
 }
 
 fn collect_output_paths(tool: &str, out: &str) -> Vec<String> {
@@ -842,39 +875,126 @@ fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String
         .collect()
 }
 
-fn ensure_ram_loaded(
-    ram: &mut Option<RamIndex>,
+struct RamPool {
+    slots: Vec<RamIndex>,
+    max_slots: usize,
+}
+
+impl Default for RamPool {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            max_slots: 4,
+        }
+    }
+}
+
+impl RamPool {
+    fn active(&mut self, idx_path: &Path) -> Option<&mut RamIndex> {
+        self.slots.iter_mut().find(|r| r.idx_path == idx_path)
+    }
+
+    fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String> {
+        if let Some(pos) = self.slots.iter().position(|r| r.idx_path == idx_path) {
+            if pos + 1 < self.slots.len() {
+                let item = self.slots.remove(pos);
+                self.slots.push(item);
+            }
+            return Ok(self.slots.last_mut().unwrap());
+        }
+        let fresh = RamIndex::load_with_generation(idx_path, initial_gen)?;
+        if self.max_slots > 0 && self.slots.len() >= self.max_slots {
+            self.slots.remove(0);
+        }
+        self.slots.push(fresh);
+        Ok(self.slots.last_mut().unwrap())
+    }
+}
+
+trait RamStore {
+    fn active(&mut self, idx_path: &Path) -> Option<&mut RamIndex>;
+    fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String>;
+    fn replace_slot(&mut self, idx_path: &Path, fresh: RamIndex);
+    fn drop_slot(&mut self, idx_path: &Path);
+}
+
+impl RamStore for Option<RamIndex> {
+    fn active(&mut self, idx_path: &Path) -> Option<&mut RamIndex> {
+        self.as_mut().filter(|r| r.idx_path == idx_path)
+    }
+
+    fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String> {
+        if self.as_ref().is_some_and(|r| r.idx_path == idx_path) {
+            return Ok(self.as_mut().unwrap());
+        }
+        let fresh = RamIndex::load_with_generation(idx_path, initial_gen)?;
+        *self = Some(fresh);
+        Ok(self.as_mut().unwrap())
+    }
+
+    fn replace_slot(&mut self, _idx_path: &Path, fresh: RamIndex) {
+        *self = Some(fresh);
+    }
+
+    fn drop_slot(&mut self, idx_path: &Path) {
+        if self.as_ref().is_some_and(|r| r.idx_path == idx_path) {
+            *self = None;
+        }
+    }
+}
+
+impl RamStore for RamPool {
+    fn active(&mut self, idx_path: &Path) -> Option<&mut RamIndex> {
+        RamPool::active(self, idx_path)
+    }
+
+    fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String> {
+        RamPool::get_or_load(self, idx_path, initial_gen)
+    }
+
+    fn replace_slot(&mut self, idx_path: &Path, fresh: RamIndex) {
+        if let Some(pos) = self.slots.iter().position(|r| r.idx_path == idx_path) {
+            self.slots.remove(pos);
+        } else if self.max_slots > 0 && self.slots.len() >= self.max_slots {
+            self.slots.remove(0);
+        }
+        self.slots.push(fresh);
+    }
+
+    fn drop_slot(&mut self, idx_path: &Path) {
+        self.slots.retain(|r| r.idx_path != idx_path);
+    }
+}
+
+fn ensure_ram_loaded<S: RamStore>(
+    ram: &mut S,
     session: &mut SessionState,
     target_idx: &Path,
     repo_key: &str,
 ) -> Result<bool, String> {
-    if let Some(ref mut r) = ram {
-        if r.idx_path == target_idx {
-            if let Err(e) = r.check_reload() {
-                *ram = None;
-                session.set_index_failed(format!("reload: {e}"));
-                return Err(format!("Index reload failed: {e}"));
-            }
-            sync_session_from_ram(session, r);
-            return Ok(true);
-        }
-    }
-    if !target_idx.exists() {
+    let existed = ram.active(target_idx).is_some();
+    if !existed && !target_idx.exists() {
         return Ok(false);
     }
     let initial_gen = session.repo_generation(repo_key).max(1);
-    match RamIndex::load_with_generation(target_idx, initial_gen) {
+    match ram.get_or_load(target_idx, initial_gen) {
         Ok(r) => {
-            sync_session_from_ram(session, &r);
-            *ram = Some(r);
+            if existed {
+                if let Err(e) = r.check_reload() {
+                    ram.drop_slot(target_idx);
+                    session.set_index_failed(format!("reload: {e}"));
+                    return Err(format!("Index reload failed: {e}"));
+                }
+            }
+            sync_session_from_ram(session, r);
             Ok(true)
         }
         Err(e) => Err(e),
     }
 }
 
-fn ram_loc_with_rebuild_opts(
-    ram: &mut Option<RamIndex>,
+fn ram_loc_with_rebuild_opts<S: RamStore>(
+    ram: &mut S,
     session: &mut SessionState,
     target_idx: &Path,
     repo_key: &str,
@@ -882,28 +1002,31 @@ fn ram_loc_with_rebuild_opts(
     n: usize,
     (coarse, conf, exact): (bool, bool, bool),
 ) -> Result<String, String> {
-    let Some(r) = ram.as_mut() else {
+    let Some(r) = ram.active(target_idx) else {
         return Err("RamIndex not loaded".to_string());
     };
     let loc_opts = LocOpts { conf, exact, ..Default::default() };
     let first = r.loc_with_opts(q, n, coarse, &loc_opts);
+    let cur_gen = r.generation;
     let loc_res = match first {
         Ok(ref out) if out.trim() == "0hit" || out.contains("-- low conf") => {
             let old_idx = fs::read(target_idx).unwrap_or_default();
             let old_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
-            let next_gen = r.generation.max(session.repo_generation(repo_key)) + 1;
+            let next_gen = cur_gen.max(session.repo_generation(repo_key)) + 1;
             if rebuild_mcp_idx(target_idx).is_ok() {
                 let new_idx = fs::read(target_idx).unwrap_or_default();
                 let new_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
                 if new_idx != old_idx || new_inv != old_inv {
                     if let Ok(fresh) = RamIndex::load_with_generation(target_idx, next_gen) {
-                        *ram = Some(fresh);
-                        ram.as_mut().unwrap().loc_with_opts(q, n, coarse, &loc_opts)
+                        ram.replace_slot(target_idx, fresh);
+                        ram.active(target_idx).unwrap().loc_with_opts(q, n, coarse, &loc_opts)
                     } else {
                         first
                     }
                 } else {
-                    r.mtime = r.current_mtime();
+                    if let Some(r_mut) = ram.active(target_idx) {
+                        r_mut.mtime = r_mut.current_mtime();
+                    }
                     first
                 }
             } else {
@@ -912,15 +1035,15 @@ fn ram_loc_with_rebuild_opts(
         }
         other => other,
     };
-    if let Some(ref active_ram) = ram {
+    if let Some(active_ram) = ram.active(target_idx) {
         sync_session_from_ram(session, active_ram);
     }
     loc_res
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_prefetch(
-    ram: &mut Option<RamIndex>,
+fn apply_prefetch<S: RamStore>(
+    ram: &mut S,
     session: &mut SessionState,
     target_idx: &Path,
     repo_root: &Path,
@@ -933,19 +1056,19 @@ fn apply_prefetch(
     let cands = if !seeds.is_empty() {
         let seed_refs: Vec<&str> = seeds.iter().map(String::as_str).collect();
         if ensure_ram_loaded(ram, session, target_idx, repo_key).unwrap_or(false) {
-            if let Some(fg) = ram
-                .as_ref()
-                .filter(|r| r.idx_path == target_idx)
-                .and_then(|r| r.fast_loc())
-            {
-                let hist = ram.as_ref().and_then(|r| r.hist_str());
-                crate::predict::prefetch_candidates(
-                    fg,
-                    hist,
-                    &seed_refs,
-                    &|p| session.ledger.has_path(repo_key, p),
-                    3,
-                )
+            if let Some(r) = ram.active(target_idx) {
+                if let Some(fg) = r.fast_loc() {
+                    let hist = r.hist_str();
+                    crate::predict::prefetch_candidates(
+                        fg,
+                        hist,
+                        &seed_refs,
+                        &|p| session.ledger.has_path(repo_key, p),
+                        3,
+                    )
+                } else {
+                    Vec::new()
+                }
             } else {
                 Vec::new()
             }
@@ -1104,30 +1227,28 @@ fn snapshot_idx_bytes(idx_path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((idx_b, inv_b))
 }
 
-fn sync_session_after_cmd(
-    ram: &mut Option<RamIndex>,
+fn sync_session_after_cmd<S: RamStore>(
+    ram: &mut S,
     session: &mut SessionState,
     idx_path: &Path,
     mtime_before: Option<u128>,
     bytes_before: Option<(Vec<u8>, Vec<u8>)>,
 ) -> Result<(), String> {
-    if let Some(ref mut r) = ram {
-        if r.idx_path == idx_path {
-            if let (Some(prev), Some(curr)) = (&bytes_before, snapshot_idx_bytes(idx_path)) {
-                if *prev == curr {
-                    r.mtime = r.current_mtime();
-                    sync_session_from_ram(session, r);
-                    return Ok(());
-                }
+    if let Some(r) = ram.active(idx_path) {
+        if let (Some(prev), Some(curr)) = (&bytes_before, snapshot_idx_bytes(idx_path)) {
+            if *prev == curr {
+                r.mtime = r.current_mtime();
+                sync_session_from_ram(session, r);
+                return Ok(());
             }
-            if let Err(e) = r.check_reload() {
-                *ram = None;
-                session.set_index_failed(format!("reload: {e}"));
-                return Err(format!("Index reload failed: {e}"));
-            }
-            sync_session_from_ram(session, r);
-            return Ok(());
         }
+        if let Err(e) = r.check_reload() {
+            ram.drop_slot(idx_path);
+            session.set_index_failed(format!("reload: {e}"));
+            return Err(format!("Index reload failed: {e}"));
+        }
+        sync_session_from_ram(session, r);
+        return Ok(());
     }
     if !idx_path.exists() {
         return Ok(());
@@ -1437,8 +1558,27 @@ fn parse_extract_selector<'a>(
     )
 }
 
+#[cfg(test)]
 fn mcp_handle_line(
     ram: &mut Option<RamIndex>,
+    session: &mut SessionState,
+    idx_path: &Path,
+    line: &str,
+) -> Option<String> {
+    mcp_handle_line_store(ram, session, idx_path, line)
+}
+
+fn mcp_handle_line_pooled(
+    pool: &mut RamPool,
+    session: &mut SessionState,
+    idx_path: &Path,
+    line: &str,
+) -> Option<String> {
+    mcp_handle_line_store(pool, session, idx_path, line)
+}
+
+fn mcp_handle_line_store<S: RamStore>(
+    ram: &mut S,
     session: &mut SessionState,
     idx_path: &Path,
     line: &str,
@@ -1498,6 +1638,10 @@ fn mcp_handle_line(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let concise = match opt_bool(args, "concise", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     let delta = match opt_bool(args, "delta", false) {
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
@@ -1510,7 +1654,7 @@ fn mcp_handle_line(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    let exact = match opt_bool(args, "exact", false) {
+                    let exact = match opt_exact(args, q) {
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
@@ -1518,25 +1662,24 @@ fn mcp_handle_line(
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
-                    if let Some(ref mut r) = ram {
-                        if r.idx_path == target_idx {
-                            if let Err(e) = r.check_reload() {
-                                *ram = None;
-                                session.set_index_failed(format!("reload: {e}"));
-                                return Some(mcp_tool_result(
-                                    &id,
-                                    &format!("Index reload failed: {e}"),
-                                    true,
-                                ));
-                            }
-                            sync_session_from_ram(session, r);
+                    if let Some(r) = ram.active(&target_idx) {
+                        if let Err(e) = r.check_reload() {
+                            ram.drop_slot(&target_idx);
+                            session.set_index_failed(format!("reload: {e}"));
+                            return Some(mcp_tool_result(
+                                &id,
+                                &format!("Index reload failed: {e}"),
+                                true,
+                            ));
                         }
+                        sync_session_from_ram(session, r);
                     }
-                    let norm_key = if exact {
-                        format!("{n}:{budget}:exact:{}", normalized_cache_key(q))
-                    } else {
-                        format!("{n}:{budget}:{}", normalized_cache_key(q))
-                    };
+                    let norm_key = format!(
+                        "{n}:{budget}{}{}:{}",
+                        if exact { ":exact" } else { "" },
+                        if concise { ":concise" } else { "" },
+                        normalized_cache_key(q)
+                    );
                     let current_gen = session.repo_generation(&repo_key);
                     let raw_res = if let Some(cached) = session.comp_cache.get_if_fresh(
                         &repo_key,
@@ -1558,7 +1701,7 @@ fn mcp_handle_line(
                                 (false, false, exact),
                             )
                             .and_then(|loc_out| {
-                                tools::cmd_brief_from_loc(q, &loc_out, &repo_root, budget)
+                                tools::cmd_brief_from_loc_opts(q, &loc_out, &repo_root, budget, concise)
                             }),
                             _ => {
                                 let bytes_before = snapshot_idx_bytes(&target_idx);
@@ -1657,29 +1800,28 @@ fn mcp_handle_line(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
-                    let exact = match opt_bool(args, "exact", false) {
+                    let exact = match opt_exact(args, q) {
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
-                    let need_load = ram.as_ref().map(|r| r.idx_path != target_idx).unwrap_or(true);
-                    if need_load {
-                        let initial_gen = session.repo_generation(&repo_key).max(1);
-                        match RamIndex::load_with_generation(&target_idx, initial_gen) {
-                            Ok(r) => {
-                                sync_session_from_ram(session, &r);
-                                *ram = Some(r);
+                    let existed = ram.active(&target_idx).is_some();
+                    let initial_gen = session.repo_generation(&repo_key).max(1);
+                    match ram.get_or_load(&target_idx, initial_gen) {
+                        Ok(r) => {
+                            if !existed {
+                                sync_session_from_ram(session, r);
                             }
-                            Err(e) => {
-                                session.set_index_failed(format!("load: {e}"));
-                                return Some(mcp_tool_result(
-                                    &id,
-                                    &format!("Index not ready at {} ({e}). Run `zincos b .` first.", target_idx.display()),
-                                    true,
-                                ));
-                            }
+                        }
+                        Err(e) => {
+                            session.set_index_failed(format!("load: {e}"));
+                            return Some(mcp_tool_result(
+                                &id,
+                                &format!("Index not ready at {} ({e}). Run `zincos b .` first.", target_idx.display()),
+                                true,
+                            ));
                         }
                     }
                     let loc_res = ram_loc_with_rebuild_opts(
@@ -1748,19 +1890,17 @@ fn mcp_handle_line(
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
-                    if let Some(ref mut r) = ram {
-                        if r.idx_path == target_idx {
-                            if let Err(e) = r.check_reload() {
-                                *ram = None;
-                                session.set_index_failed(format!("reload: {e}"));
-                                return Some(mcp_tool_result(
-                                    &id,
-                                    &format!("Index reload failed: {e}"),
-                                    true,
-                                ));
-                            }
-                            sync_session_from_ram(session, r);
+                    if let Some(r) = ram.active(&target_idx) {
+                        if let Err(e) = r.check_reload() {
+                            ram.drop_slot(&target_idx);
+                            session.set_index_failed(format!("reload: {e}"));
+                            return Some(mcp_tool_result(
+                                &id,
+                                &format!("Index reload failed: {e}"),
+                                true,
+                            ));
                         }
+                        sync_session_from_ram(session, r);
                     }
                     let norm_key = format!("{budget}:{}", normalized_cache_key(task));
                     let current_gen = session.repo_generation(&repo_key);
@@ -2200,14 +2340,18 @@ fn mcp_handle_line(
                         return Some(mcp_tool_result(&id, &e, true));
                     }
                     session.ledger.record_query();
-                    if let Some(fg) = ram
-                        .as_ref()
-                        .filter(|r| r.idx_path == target_idx)
-                        .and_then(|r| r.fast_loc())
-                    {
-                        let hist = ram.as_ref().and_then(|r| r.hist_str());
-                        Ok(crate::predict::simulate_counterfactual(fg, hist, target, depth)
-                            .format_report())
+                    if let Some(report) = ram.active(&target_idx).and_then(|r| {
+                        r.fast_loc().map(|fg| {
+                            crate::predict::simulate_counterfactual(
+                                fg,
+                                r.hist_str(),
+                                target,
+                                depth,
+                            )
+                            .format_report()
+                        })
+                    }) {
+                        Ok(report)
                     } else {
                         match fs::read(&target_idx) {
                             Ok(bytes) => match crate::graph::OwnedFastLoc::from_bytes(&bytes) {
@@ -2248,8 +2392,7 @@ fn mcp_handle_line(
                         return Some(mcp_tool_result(&id, &e, true));
                     }
                     let hist_owned = ram
-                        .as_ref()
-                        .filter(|r| r.idx_path == target_idx)
+                        .active(&target_idx)
                         .and_then(|r| r.hist_str().map(str::to_owned))
                         .or_else(|| {
                             fs::read_to_string(format!("{}.hist", target_idx.display()))
@@ -2279,6 +2422,10 @@ fn mcp_handle_line(
                                 "invalid param 'repo': expected non-empty string",
                             ));
                         }
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let sid_raw = match opt_str(args, "session_id") {
                         Ok(s) => s,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
@@ -2317,12 +2464,39 @@ fn mcp_handle_line(
                                 Ok("SESSION reset all\n".to_string())
                             }
                         }
+                        "save" => {
+                            let sid = sanitize_session_id(sid_raw);
+                            let tsv_path = session_tsv_path(&target_idx, &sid);
+                            let summary = session.ledger.summary();
+                            session.ledger.save_to_tsv(&tsv_path).map(|()| {
+                                format!(
+                                    "SESSION saved id={} entries={} path={}\n",
+                                    sid,
+                                    summary.entries,
+                                    tsv_path.display()
+                                )
+                            })
+                        }
+                        "load" => {
+                            let sid = sanitize_session_id(sid_raw);
+                            let tsv_path = session_tsv_path(&target_idx, &sid);
+                            session.ledger.load_from_tsv(&tsv_path).map(|loaded| {
+                                let summary = session.ledger.summary();
+                                format!(
+                                    "SESSION loaded id={} loaded={} entries={} path={}\n",
+                                    sid,
+                                    loaded,
+                                    summary.entries,
+                                    tsv_path.display()
+                                )
+                            })
+                        }
                         other => {
                             return Some(mcp_error(
                                 &id,
                                 -32602,
                                 &format!(
-                                    "invalid param 'action': expected 'status' or 'reset', got '{other}'"
+                                    "invalid param 'action': expected 'status', 'reset', 'save', or 'load', got '{other}'"
                                 ),
                             ));
                         }
@@ -2342,9 +2516,9 @@ fn mcp_handle_line(
 /// Minimal zero-dependency MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio.
 pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
     // Load eagerly when available so first `zincos_loc` is sub-millisecond, but don't fail startup if unindexed.
-    let mut ram = RamIndex::load(idx_path).ok();
+    let mut pool = RamPool::default();
     let mut session = SessionState::new(format!("mcp-{}", std::process::id()));
-    if let Some(ref r) = ram {
+    if let Ok(r) = pool.get_or_load(idx_path, 1) {
         sync_session_from_ram(&mut session, r);
     }
     let stdin = io::stdin();
@@ -2352,7 +2526,7 @@ pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
     let mut out = stdout.lock();
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| format!("stdin:{e}"))?;
-        if let Some(resp) = mcp_handle_line(&mut ram, &mut session, idx_path, &line) {
+        if let Some(resp) = mcp_handle_line_pooled(&mut pool, &mut session, idx_path, &line) {
             let _ = writeln!(out, "{resp}");
             let _ = out.flush();
         }
@@ -3582,13 +3756,13 @@ mod tests {
         assert!(
             session
                 .comp_cache
-                .get_if_fresh(&key_a, "brief", "3:1500:alpha_session_fn", gen_a, &repo_a)
+                .get_if_fresh(&key_a, "brief", "3:1500:exact:alpha_session_fn", gen_a, &repo_a)
                 .is_none()
         );
         assert!(
             session
                 .comp_cache
-                .get_if_fresh(&key_b, "brief", "3:1500:beta_session_fn", gen_b, &repo_b)
+                .get_if_fresh(&key_b, "brief", "3:1500:exact:beta_session_fn", gen_b, &repo_b)
                 .is_some()
         );
         assert_eq!(session.low_conf_streak, 1);
@@ -3786,6 +3960,358 @@ mod tests {
         assert!(resp_new.contains("src/extra.rs") && resp_new.contains("brief_ram_brand_new_sym"), "got: {resp_new}");
         assert_eq!(ram.as_ref().unwrap().generation, 2);
         assert!(ram.as_ref().unwrap().queries > 0);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_brief_concise_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/engine.rs"),
+            concat!(
+                "pub struct EngineConfig { pub limit: usize }\n",
+                "pub fn helper_alpha(x: usize) -> usize { x + 1 }\n",
+                "pub fn helper_beta(x: usize) -> usize { x + 2 }\n",
+                "pub fn concise_target_dispatch(seed: usize) -> usize {\n",
+                "    let a = helper_alpha(seed);\n",
+                "    let b = helper_beta(a);\n",
+                "    let c = a + b + 3;\n",
+                "    let d = c + 4;\n",
+                "    let e = d + 5;\n",
+                "    let f = e + 6;\n",
+                "    let g = f + 7;\n",
+                "    let h = g + 8;\n",
+                "    let i = h + 9;\n",
+                "    let j = i + 10;\n",
+                "    let k = j + 11;\n",
+                "    let l = k + 12;\n",
+                "    l\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/secondary.rs"),
+            "pub fn secondary_dispatch(x: usize) -> usize { x }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("src/tertiary.rs"),
+            "pub fn tertiary_dispatch(x: usize) -> usize { x }\n",
+        )
+        .unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("brief-concise-test");
+
+        let list = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zincos_session","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert!(list.contains("\"isError\":false"), "got: {list}");
+        let tools_list = mcp_tools_list_json();
+        assert!(tools_list.contains("\"concise\""), "missing concise schema");
+
+        let full_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"concise_target_dispatch","repo":"{}","concise":false}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(full_resp.contains("\"isError\":false"), "got: {full_resp}");
+        assert!(full_resp.contains("SLICE (") && full_resp.contains("SIG ("), "expected full slice+sig: {full_resp}");
+
+        let concise_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"concise_target_dispatch","repo":"{}","concise":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(concise_resp.contains("\"isError\":false"), "got: {concise_resp}");
+        assert!(concise_resp.contains("SLICE (") && !concise_resp.contains("SIG ("), "concise must skip SIG when slice emitted: {concise_resp}");
+        assert!(concise_resp.len() < full_resp.len(), "expected concise < full");
+
+        let key = repo_key_str(&tmp);
+        let gen_now = session.repo_generation(&key);
+        assert!(
+            session
+                .comp_cache
+                .get_if_fresh(&key, "brief", "3:1500:exact:concise_target_dispatch", gen_now, &tmp)
+                .is_some()
+        );
+        assert!(
+            session
+                .comp_cache
+                .get_if_fresh(&key, "brief", "3:1500:exact:concise:concise_target_dispatch", gen_now, &tmp)
+                .is_some()
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mcp_auto_exact_activates_on_exact_symbol_query() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_auto_exact_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::create_dir_all(tmp.join("tests")).unwrap();
+        fs::write(tmp.join("src/core.rs"), "pub fn core_auto_entry() {}\n").unwrap();
+        fs::write(
+            tmp.join("tests/probe_suite.rs"),
+            "pub fn obscure_auto_exact_probe() -> usize { 42 }\n",
+        )
+        .unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("auto-exact-test");
+
+        // Omitting `exact` on snake_case ExactSymbol query auto-enables exact and surfaces test file.
+        let loc_auto = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            loc_auto.contains("\"isError\":false") && loc_auto.contains("tests/probe_suite.rs"),
+            "auto-exact should surface test file: {loc_auto}"
+        );
+
+        // `exact: null` also triggers auto-exact.
+        let loc_null = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}","exact":null}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(loc_null.contains("tests/probe_suite.rs"), "null exact should auto-enable: {loc_null}");
+
+        // Explicit `exact: false` overrides Planner and keeps default test-file filtering.
+        let loc_false = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}","exact":false}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            !loc_false.contains("tests/probe_suite.rs"),
+            "explicit exact=false must filter test file: {loc_false}"
+        );
+
+        // zincos_brief also auto-activates exact on ExactSymbol query.
+        let brief_auto = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}"}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            brief_auto.contains("tests/probe_suite.rs") && brief_auto.contains("obscure_auto_exact_probe"),
+            "brief auto-exact should surface test file: {brief_auto}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
+        let base = std::env::temp_dir().join(format!("zincos_mcp_rampool_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo_a = base.join("repo_a");
+        let repo_b = base.join("repo_b");
+        let repo_c = base.join("repo_c");
+        for (repo, file, sym) in [
+            (&repo_a, "src/a.rs", "pool_alpha_fn"),
+            (&repo_b, "src/b.rs", "pool_beta_fn"),
+            (&repo_c, "src/c.rs", "pool_gamma_fn"),
+        ] {
+            fs::create_dir_all(repo.join(".git/zincos")).unwrap();
+            fs::create_dir_all(repo.join("src")).unwrap();
+            fs::write(
+                repo.join(file),
+                format!("pub fn {sym}(x: usize) -> usize {{ x + 1 }}\n"),
+            )
+            .unwrap();
+            rebuild_mcp_idx(&repo.join(".git/zincos/idx")).unwrap();
+        }
+        let idx_a = repo_a.join(".git/zincos/idx");
+        let idx_b = repo_b.join(".git/zincos/idx");
+        let idx_c = repo_c.join(".git/zincos/idx");
+
+        let mut pool = RamPool::default();
+        assert_eq!(pool.max_slots, 4);
+        let mut session = SessionState::new("rampool-test");
+
+        // Query A -> load 1
+        let ra1 = mcp_handle_line_pooled(
+            &mut pool,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"pool_alpha_fn","repo":"{}"}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(ra1.contains("src/a.rs"), "got: {ra1}");
+        assert_eq!(pool.active(&idx_a).unwrap().reloads, 1);
+
+        // Switch to B -> load 1, A stays resident
+        let rb = mcp_handle_line_pooled(
+            &mut pool,
+            &mut session,
+            &idx_b,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"pool_beta_fn","repo":"{}"}}}}}}"#,
+                repo_b.display()
+            ),
+        )
+        .unwrap();
+        assert!(rb.contains("src/b.rs"), "got: {rb}");
+        assert_eq!(pool.slots.len(), 2);
+        assert_eq!(pool.active(&idx_b).unwrap().reloads, 1);
+
+        // Switch back to A -> reloads stays 1 (zero reload!) and A moves to MRU back
+        let ra2 = mcp_handle_line_pooled(
+            &mut pool,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"pool_alpha_fn","repo":"{}"}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(ra2.contains("src/a.rs"), "got: {ra2}");
+        assert_eq!(pool.active(&idx_a).unwrap().reloads, 1);
+        assert_eq!(pool.active(&idx_a).unwrap().queries, 2);
+        assert_eq!(pool.slots.last().unwrap().idx_path, idx_a);
+
+        // LRU eviction check with max_slots = 2: A is MRU, B is LRU -> loading C evicts B, keeps A.
+        let mut small_pool = RamPool {
+            slots: Vec::new(),
+            max_slots: 2,
+        };
+        assert_eq!(small_pool.get_or_load(&idx_a, 1).unwrap().reloads, 1);
+        assert_eq!(small_pool.get_or_load(&idx_b, 1).unwrap().reloads, 1);
+        assert_eq!(small_pool.get_or_load(&idx_a, 1).unwrap().reloads, 1); // touch A to MRU
+        assert_eq!(small_pool.get_or_load(&idx_c, 1).unwrap().reloads, 1); // evicts B (front)
+        assert!(small_pool.active(&idx_a).is_some());
+        assert!(small_pool.active(&idx_b).is_none());
+        assert!(small_pool.active(&idx_c).is_some());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_zincos_session_save_and_load_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!("zincos_mcp_session_save_load_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(
+            tmp.join("src/alpha.rs"),
+            "pub fn session_persist_probe(x: usize) -> usize { x + 1 }\n",
+        )
+        .unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+        let repo_key = repo_key_str(&tmp);
+
+        let mut ram1 = None;
+        let mut session1 = SessionState::new("save-session");
+
+        // Populate session1 ledger via delta=true query.
+        let loc1 = mcp_handle_line(
+            &mut ram1,
+            &mut session1,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"session_persist_probe","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(loc1.contains("src/alpha.rs") && loc1.contains("[delta: 1 new"), "got: {loc1}");
+        assert_eq!(session1.ledger.summary().entries, 1);
+
+        // Save with unsanitized session_id -> sanitized to `run_01.tsv` under `<idx_dir>/sessions/`.
+        let save_resp = mcp_handle_line(
+            &mut ram1,
+            &mut session1,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"save","session_id":"../run_01!"}}}"#,
+        )
+        .unwrap();
+        assert!(save_resp.contains("\"isError\":false") && save_resp.contains("SESSION saved id=run_01"), "got: {save_resp}");
+        let expected_tsv = tmp.join(".git/zincos/sessions/run_01.tsv");
+        assert!(expected_tsv.is_file(), "expected TSV at {}", expected_tsv.display());
+
+        // Load into a brand-new session2 and verify ledger entries & delta cache hit.
+        let mut ram2 = None;
+        let mut session2 = SessionState::new("load-session");
+        assert_eq!(session2.ledger.summary().entries, 0);
+
+        let load_resp = mcp_handle_line(
+            &mut ram2,
+            &mut session2,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"load","session_id":"../run_01!"}}}"#,
+        )
+        .unwrap();
+        assert!(load_resp.contains("\"isError\":false") && load_resp.contains("SESSION loaded id=run_01 loaded=1 entries=1"), "got: {load_resp}");
+        assert!(session2.ledger.has_path(&repo_key, "src/alpha.rs"));
+
+        let loc2 = mcp_handle_line(
+            &mut ram2,
+            &mut session2,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"session_persist_probe","repo":"{}","delta":true}}}}}}"#,
+                tmp.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            !loc2.contains("src/alpha.rs") && loc2.contains("[delta: 0 new, 1 cached, 0 stale"),
+            "expected restored ledger to cache src/alpha.rs: {loc2}"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

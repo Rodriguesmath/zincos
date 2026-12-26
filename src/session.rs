@@ -197,6 +197,134 @@ impl ContextLedger {
             queries_count: self.queries_count,
         }
     }
+
+    /// Atomically persists all ledger records to a TSV file.
+    #[allow(dead_code)]
+    pub fn save_to_tsv(&self, path: &Path) -> Result<(), String> {
+        let mut records: Vec<&EvidenceRecord> = self.records.values().collect();
+        records.sort_by(|a, b| {
+            a.repo
+                .cmp(&b.repo)
+                .then_with(|| a.path.cmp(&b.path))
+                .then_with(|| a.symbol.cmp(&b.symbol))
+                .then_with(|| a.line_range.cmp(&b.line_range))
+        });
+
+        let mut out = String::new();
+        for rec in records {
+            format_ledger_tsv_row(rec, &mut out);
+        }
+        atomic_write_tsv(path, out.as_bytes())
+    }
+
+    /// Loads ledger records from a TSV file, respecting [`MAX_LEDGER_ENTRIES`].
+    #[allow(dead_code)]
+    pub fn load_from_tsv(&mut self, path: &Path) -> Result<usize, String> {
+        let raw = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(format!("ledger read: {e}")),
+        };
+
+        let mut loaded = 0usize;
+        for line in raw.lines() {
+            let Some((key, rec)) = parse_ledger_tsv_row(line) else {
+                continue;
+            };
+            if !self.records.contains_key(&key) && self.records.len() >= MAX_LEDGER_ENTRIES {
+                continue;
+            }
+            if let Some(prev) = self.records.insert(key, rec.clone()) {
+                self.bytes_delivered = self.bytes_delivered.saturating_sub(prev.bytes_delivered);
+            }
+            self.bytes_delivered = self.bytes_delivered.saturating_add(rec.bytes_delivered);
+            loaded += 1;
+        }
+        Ok(loaded)
+    }
+}
+
+fn format_ledger_tsv_row(rec: &EvidenceRecord, out: &mut String) {
+    out.push_str(&sanitize_tsv_field(&rec.repo));
+    out.push('\t');
+    out.push_str(&sanitize_tsv_field(&rec.path));
+    out.push('\t');
+    match rec.symbol.as_deref() {
+        Some(sym) if !sym.is_empty() => out.push_str(&sanitize_tsv_field(sym)),
+        _ => out.push('-'),
+    }
+    out.push('\t');
+    match rec.line_range {
+        Some((a, b)) => {
+            out.push_str(&a.to_string());
+            out.push('-');
+            out.push_str(&b.to_string());
+        }
+        None => out.push('-'),
+    }
+    out.push('\t');
+    match rec.file_mtime_ns {
+        Some(ns) => out.push_str(&ns.to_string()),
+        None => out.push('-'),
+    }
+    out.push('\t');
+    out.push_str(&rec.index_gen.to_string());
+    out.push('\t');
+    out.push_str(&rec.bytes_delivered.to_string());
+    out.push('\t');
+    out.push_str(&rec.hits.to_string());
+    out.push('\n');
+}
+
+fn parse_ledger_tsv_row(line: &str) -> Option<(EvidenceKey, EvidenceRecord)> {
+    if line.trim().is_empty() {
+        return None;
+    }
+    let mut parts = line.split('\t');
+    let repo = parts.next()?.to_owned();
+    let path = parts.next()?.to_owned();
+    let sym_raw = parts.next()?;
+    let range_raw = parts.next()?;
+    let mtime_raw = parts.next()?;
+    let index_gen = parts.next()?.parse::<u64>().ok()?;
+    let bytes_delivered = parts.next()?.parse::<usize>().ok()?;
+    let hits = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+
+    let symbol = match sym_raw {
+        "" | "-" => None,
+        s => Some(s.to_owned()),
+    };
+    let line_range = if range_raw == "-" || range_raw.is_empty() {
+        None
+    } else {
+        let (a_str, b_str) = range_raw.split_once('-')?;
+        let a = a_str.parse::<usize>().ok()?;
+        let b = b_str.parse::<usize>().ok()?;
+        Some((a, b))
+    };
+    let file_mtime_ns = if mtime_raw == "-" || mtime_raw.is_empty() {
+        None
+    } else {
+        Some(mtime_raw.parse::<u128>().ok()?)
+    };
+
+    let id = format_evidence_id(&repo, &path, symbol.as_deref(), line_range);
+    let key: EvidenceKey = (repo.clone(), path.clone(), symbol.clone(), line_range);
+    let record = EvidenceRecord {
+        id,
+        repo,
+        path,
+        symbol,
+        line_range,
+        file_mtime_ns,
+        index_gen,
+        bytes_delivered,
+        hits,
+    };
+    Some((key, record))
 }
 
 /// Cached tool output fragment validated against index generation and source file mtimes.
@@ -1264,5 +1392,113 @@ mod tests {
         assert!(session.ledger.has_path("repo-a", "src/lib.rs"));
         assert!(!session.ledger.has_path("repo-b", "src/lib.rs"));
         assert!(!session.ledger.has_path("repo-a", "src/main.rs"));
+    }
+
+    #[test]
+    fn ledger_tsv_save_and_load_roundtrip_preserves_cached() {
+        let dir = make_temp_dir("ledger_tsv");
+        let tsv = dir.join("nested").join("ledger.tsv");
+
+        let mut ledger = ContextLedger::default();
+        assert_eq!(
+            ledger.check_and_record(
+                "repo-a",
+                "src/lib.rs",
+                Some("parse_token"),
+                Some((12, 48)),
+                Some(1_700_000_000_123),
+                3,
+                512,
+            ),
+            DeltaStatus::New
+        );
+        assert_eq!(
+            ledger.check_and_record(
+                "repo-a",
+                "src/lib.rs",
+                Some("parse_token"),
+                Some((12, 48)),
+                Some(1_700_000_000_123),
+                3,
+                512,
+            ),
+            DeltaStatus::Cached
+        );
+        assert_eq!(
+            ledger.check_and_record("repo-b", "src/main.rs", None, None, None, 1, 128),
+            DeltaStatus::New
+        );
+
+        ledger.save_to_tsv(&tsv).unwrap();
+
+        let leftover_tmp = fs::read_dir(tsv.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
+        assert!(!leftover_tmp);
+
+        let mut fresh = ContextLedger::default();
+        assert_eq!(
+            fresh.load_from_tsv(&dir.join("missing.tsv")).unwrap(),
+            0
+        );
+        let loaded = fresh.load_from_tsv(&tsv).unwrap();
+        assert_eq!(loaded, 2);
+        assert_eq!(fresh.summary().entries, 2);
+        assert_eq!(fresh.summary().bytes_delivered, 640);
+
+        assert_eq!(
+            fresh.check_and_record(
+                "repo-a",
+                "src/lib.rs",
+                Some("parse_token"),
+                Some((12, 48)),
+                Some(1_700_000_000_123),
+                3,
+                512,
+            ),
+            DeltaStatus::Cached
+        );
+        assert_eq!(
+            fresh.check_and_record("repo-b", "src/main.rs", None, None, None, 1, 128),
+            DeltaStatus::Cached
+        );
+        assert_eq!(
+            fresh.check_and_record(
+                "repo-a",
+                "src/lib.rs",
+                Some("parse_token"),
+                Some((12, 48)),
+                Some(1_700_000_000_999),
+                3,
+                512,
+            ),
+            DeltaStatus::StaleFileMtime
+        );
+        assert_eq!(
+            fresh.check_and_record("repo-b", "src/main.rs", None, None, None, 2, 128),
+            DeltaStatus::StaleIndexGen
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ledger_tsv_load_respects_max_entries_and_skips_malformed() {
+        let dir = make_temp_dir("ledger_cap");
+        let tsv = dir.join("cap.tsv");
+
+        let mut raw = String::from("malformed\trow\n\n");
+        for i in 0..(MAX_LEDGER_ENTRIES + 5) {
+            raw.push_str(&format!("r\tf_{i}.rs\t-\t-\t10\t1\t64\t0\n"));
+        }
+        fs::write(&tsv, raw).unwrap();
+
+        let mut ledger = ContextLedger::default();
+        let loaded = ledger.load_from_tsv(&tsv).unwrap();
+        assert_eq!(loaded, MAX_LEDGER_ENTRIES);
+        assert_eq!(ledger.summary().entries, MAX_LEDGER_ENTRIES);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

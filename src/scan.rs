@@ -24,6 +24,9 @@ const SKIP_DIRS: &[&str] = &[
     "doxygen",
     "CMSIS",
     "managed_components",
+    ".worktrees",
+    "worktrees",
+    "workspaces",
 ];
 
 const MAX_FILE_BYTES: u64 = 512 * 1024;
@@ -1080,6 +1083,23 @@ mod tests {
         assert!(g.nodes.iter().any(|n| n.name == "View"));
         let bytes = fs::read(&inv).unwrap();
         assert!(bytes.starts_with(b"ZINV3\0"), "expected ZINV3 magic");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scan_dir_with_inv_skips_worktrees_and_workspaces() {
+        let tmp = std::env::temp_dir().join(format!("zincos_scan_skip_wt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".worktrees/clone_a")).unwrap();
+        fs::create_dir_all(tmp.join("workspaces/ws_b")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join(".worktrees/clone_a/ignored.rs"), "pub fn shadow_fn_one() {}\n").unwrap();
+        fs::write(tmp.join("workspaces/ws_b/ignored.rs"), "pub fn shadow_fn_two() {}\n").unwrap();
+        fs::write(tmp.join("src/main.rs"), "pub fn real_src_fn() {}\n").unwrap();
+        let g = scan_dir_with_inv(&tmp, None);
+        assert!(g.nodes.iter().any(|n| n.name == "real_src_fn"));
+        assert!(!g.nodes.iter().any(|n| n.name == "shadow_fn_one"));
+        assert!(!g.nodes.iter().any(|n| n.name == "shadow_fn_two"));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

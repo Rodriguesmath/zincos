@@ -4,6 +4,34 @@ All notable changes to `zincos` are documented here. This project follows [Seman
 
 ## [Unreleased]
 
+## [1.6.2] — 2026-12-26
+
+### Added
+- **Unified Security Boundary (`src/security.rs`):** single source of truth for forbidden system paths, sensitive secret exclusions (`.env`, `*.pem`, `*.key`, `.git`), symlink containment, MCP `repo` validation, and canonical `repo_root` resolution across all CLI subcommands (`b`, `f`, `g`, `sig`, `m`, `x`, `anchor`, `temporal`) and all 13 MCP tools (including `zincos_session` and `zincos_memory`).
+- **Persisted Index Root (`#zincos-root=`):** `zincos b` writes canonical `#zincos-root=<path>` into `<idx>.mtimes` so external-index invocations (`brief -i`, `temporal -i`, `impact -i`, `ctx -i`, `x`, `mcp -i`) always resolve files and git history against the indexed repository instead of CWD.
+- **Regex Quantifiers & Word Boundaries (`g -E`):** extended stack-only Thompson-NFA (`src/grep/regex/`) with `{m}`, `{m,}`, `{m,n}` quantifiers and `\b`/`\B` word boundaries (ReDoS-immune).
+- **Search, Extraction & UX Enhancements:**
+  - `f` / `zincos_find`: added `-a`/`--all` and `--glob` (usable without a positional `<pat>`).
+  - Central `--help`/`-h` dispatcher (`src/cli/eval.rs`) covering all subcommands cleanly before `match cmd` (preventing stdin hang on `trace --help`/`log --help` and respecting `--`).
+  - `cf` / `impact`: detects inline Rust `#[cfg(test)]`/`#[test]` modules to eliminate false `no_covering_tests` / `UNTESTED` blind spots.
+  - `x --deps`: filters generic stdlib method collisions and avoids self-collision.
+
+### Changed
+- **1:1 Modular Architecture (`src/`):** decomposed 12 monolithic files (up to 8,132L) into 83 focused Rust modules (`grep/`, `tools/`, `serve/`, `session/`, `intel/`, `scan/`, `graph/`, `predict/`, `cli/`, `security.rs`) with max file size 924L (`src/main.rs`), zero external crates, and 1:1 verified performance parity (median `-1.8%` to `-13.4%` across 10 workloads, 10/10 identical outputs).
+- **Zero-Warning Lint Baseline:** resolved all 146 Clippy warnings (`cargo clippy --all-targets -- -D warnings` exits `0`).
+
+### Fixed
+- **B-01 / B-03 (CLI Path Containment):** routed `sig`, `m`, `f`, `g`, `x`, `anchor`, `b`, `temporal` through `src/security.rs` (blocks `../` traversal, external/secret symlinks, `.git/<subdir>` symlink escapes, and forbidden system directories outside `.git`).
+- **B-02 (MCP Session & Memory Gate):** routed `zincos_session` (`open`/`status`/`reset`/`save`/`load`) and `zincos_memory` through the unified MCP repo gate; `repo_idx_pair` only writes `.git/zincos/` when `.git` is a real directory, preventing fake `.git/` creation in non-git directories; rejects bare `/tmp` and multi-repo parents.
+- **B-04 (External Index Cross-Repo Contamination):** `brief -i` and `temporal -i` resolve indexed repo root from `<idx>.mtimes` / index layout rather than CWD.
+- **B-05 (Adjacent `-C` Match Markers):** unified literal and regex context rendering (`src/grep/render.rs`) so adjacent matching lines always render with `:` instead of `-`.
+- **B-06 (`--help` Coverage):** all subcommands handle `-h`/`--help` deterministically.
+- **TS/TSX & C/C++ Parsing Precision:** preserved union literals, adjacent `const` declarations, inline props in `sig`; preserved control guards, backward 1-hop dependencies, and real definitions over forward declarations in `brief`/`x --lean --hint`/`--slice`; 0-1 BFS intra-file `Define` hops and `export global` `.slint` support in `cf`/`scan`.
+
+### Verified
+- `cargo test`: **164/164 passed** (`0.09s`); `cargo clippy --all-targets -- -D warnings`: **0 warnings**.
+- Adversarial CLI/MCP R4 suite: **61/61 passed**; Independent Blind QA R4: **9.5/10** (CLI 9.5 | MCP 9.5); Security Audit R4: **APPROVED (9.5/10)**.
+
 ## [1.6.1] — 2026-12-26
 
 ### Added

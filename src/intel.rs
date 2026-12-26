@@ -85,8 +85,40 @@ fn save_seen(path: &Path, seen: &HashSet<String>) {
     let _ = fs::write(path, lines.join("\n"));
 }
 
-/// CoCoMIC-style cross-file callee signatures for an extracted file.
-pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize, use_seen: bool) -> Option<String> {
+fn snippet_calls_ident(snippet: &str, ident: &str) -> bool {
+    if ident.is_empty() {
+        return false;
+    }
+    let bytes = snippet.as_bytes();
+    let pat = ident.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = snippet[start..].find(ident) {
+        let abs = start + pos;
+        let prev_ok = abs == 0
+            || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        let end = abs + pat.len();
+        if prev_ok {
+            let mut j = end;
+            while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                return true;
+            }
+        }
+        start = abs + pat.len();
+    }
+    false
+}
+
+/// CoCoMIC-style cross-file callee signatures scoped to calls present in `snippet` (or whole file if None).
+pub fn deps_for_snippet(
+    file_path: &Path,
+    snippet: Option<&str>,
+    idx_path: &Path,
+    limit: usize,
+    use_seen: bool,
+) -> Option<String> {
     let g = Graph::load(idx_path).ok()?;
     let norm = file_path.to_string_lossy().replace('\\', "/");
     let fnode = g
@@ -104,6 +136,11 @@ pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize, use_seen: 
         let dn = &g.nodes[dst as usize];
         if dn.path == fnode.path || !seen.insert(dst) {
             continue;
+        }
+        if let Some(snip) = snippet {
+            if !snippet_calls_ident(snip, &dn.name) {
+                continue;
+            }
         }
         let skey = format!("{}:{}", dn.path, dn.name);
         if use_seen && !session_seen.insert(skey) {
@@ -127,6 +164,12 @@ pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize, use_seen: 
         return None;
     }
     Some(format!("DEPS:\n{}\n", lines.join("\n")))
+}
+
+/// CoCoMIC-style cross-file callee signatures for an extracted file.
+#[allow(dead_code)]
+pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize, use_seen: bool) -> Option<String> {
+    deps_for_snippet(file_path, None, idx_path, limit, use_seen)
 }
 
 /// Lost-in-the-Middle U-shape ordering: best item at top, #2 at bottom, rest in middle.

@@ -655,18 +655,47 @@ pub fn try_query_daemon(idx_path: &Path, goal: &str, limit: usize, coarse: bool,
     }
 }
 
+fn infer_repo_from_abs_hint(hint: &str) -> Option<PathBuf> {
+    let raw = hint.split(':').next().unwrap_or(hint).trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let p = Path::new(raw);
+    if !p.is_absolute() {
+        return None;
+    }
+    let mut cur = if p.is_file() { p.parent()? } else { p };
+    loop {
+        if cur.join(".git").exists() || cur.join(".zincos/idx").exists() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+fn repo_idx_pair(rp: PathBuf) -> (PathBuf, PathBuf) {
+    let git_idx = rp.join(".git/zincos/idx");
+    if git_idx.exists() {
+        return (git_idx, rp);
+    }
+    let dot_idx = rp.join(".zincos/idx");
+    if dot_idx.exists() {
+        return (dot_idx, rp);
+    }
+    (git_idx, rp)
+}
+
 fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> (PathBuf, PathBuf) {
     if let Some(repo) = args.get("repo").and_then(crate::json::Value::as_str) {
-        let rp = PathBuf::from(repo);
-        let git_idx = rp.join(".git/zincos/idx");
-        if git_idx.exists() {
-            return (git_idx, rp);
+        return repo_idx_pair(PathBuf::from(repo));
+    }
+    // Safe inference only from unambiguous absolute path/target/spec inside a repo root.
+    for key in ["path", "target", "spec"] {
+        if let Some(hint) = args.get(key).and_then(crate::json::Value::as_str) {
+            if let Some(inferred) = infer_repo_from_abs_hint(hint) {
+                return repo_idx_pair(inferred);
+            }
         }
-        let dot_idx = rp.join(".zincos/idx");
-        if dot_idx.exists() {
-            return (dot_idx, rp);
-        }
-        return (git_idx, rp);
     }
     let root = infer_repo_root(default_idx).unwrap_or_else(|| PathBuf::from("."));
     (default_idx.to_path_buf(), root)
@@ -710,7 +739,10 @@ fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
         return Err(format!("Index not ready at {}. Run `zincos b .` first.", idx_path.display()));
     };
     if !root.join(".git").exists() {
-        return Err(format!("No .git directory at {}. Run `zincos b <dir>` first.", root.display()));
+        return Err(format!(
+            "No .git directory at {}. Pass explicit `repo` parameter or run `zincos b <dir>` first.",
+            root.display()
+        ));
     }
     if let Some(parent) = idx_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;

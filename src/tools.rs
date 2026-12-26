@@ -1,6 +1,9 @@
 use crate::dsl::{bm25_scores, split_ident_tokens};
 use crate::graph::{from_b36, Graph, Kind};
-use crate::scan::{detect_lang_pub, extract_def_pub, load_simple_gitignore, Lang};
+use crate::scan::{
+    detect_lang_pub, extract_c_typedef_closing, extract_def_pub, load_simple_gitignore,
+    strip_comments_line, Lang,
+};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -303,7 +306,7 @@ fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<(usize, Str
 }
 
 /// LLMLingua-2 + Selective Context: collapse multi-line docstrings to 1st line and monotonous runs.
-fn lean_collapse(rows: Vec<(usize, String)>, lang: Option<Lang>) -> Vec<(usize, String)> {
+fn lean_collapse(rows: Vec<(usize, String)>, lang: Option<Lang>, collapse_runs: bool) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut in_doc = false;
     let mut doc_delim = "";
@@ -365,7 +368,7 @@ fn lean_collapse(rows: Vec<(usize, String)>, lang: Option<Lang>) -> Vec<(usize, 
         }
         let indent = text.bytes().take_while(|&b| b == b' ').count();
         let last_ch = t.chars().last().unwrap_or(' ');
-        let is_data_line = matches!(last_ch, ',' | ';') && !t.starts_with("return ");
+        let is_data_line = collapse_runs && matches!(last_ch, ',' | ';') && !t.starts_with("return ");
         let sig = if is_data_line { Some((indent, last_ch)) } else { None };
         if sig.is_some() && sig == run_sig {
             run_count += 1;
@@ -389,6 +392,9 @@ fn lean_collapse(rows: Vec<(usize, String)>, lang: Option<Lang>) -> Vec<(usize, 
     out
 }
 
+/// Minimum symbol length (in lines) before `--lean` elides internal lines.
+const LEAN_MIN_LINES: usize = 25;
+
 fn render_block(
     block: &[(usize, &str)],
     lang: Option<Lang>,
@@ -401,11 +407,14 @@ fn render_block(
     } else {
         block.iter().map(|&(ln, t)| (ln, t.to_string())).collect()
     };
+    let is_long = block.len() >= LEAN_MIN_LINES;
     if let Some(h) = hint {
-        rows = hint_filter_lines(rows, h);
+        if !lean || is_long {
+            rows = hint_filter_lines(rows, h);
+        }
     }
     if lean {
-        rows = lean_collapse(rows, lang);
+        rows = lean_collapse(rows, lang, is_long);
     }
     let mut out = String::new();
     let mut prev_text: Option<String> = None;
@@ -641,6 +650,9 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
     let mut i = 0;
     let mut brace_depth: usize = 0;
     let mut cur_impl: Option<(String, usize)> = None;
+    let mut in_block_comment = false;
+    let mut in_c_typedef = false;
+    let mut c_typedef_depth: usize = 0;
     let update_braces = |line: &str, depth: &mut usize, cur_impl: &mut Option<(String, usize)>| {
         for b in line.bytes() {
             if b == b'{' {
@@ -658,6 +670,59 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim();
+        let clean_owned = if matches!(lang, Lang::C | Lang::Js) {
+            strip_comments_line(line, lang, &mut in_block_comment)
+        } else {
+            String::new()
+        };
+        let eff_line = if matches!(lang, Lang::C | Lang::Js) {
+            clean_owned.as_str()
+        } else {
+            line
+        };
+        let eff_trim = eff_line.trim();
+        if matches!(lang, Lang::C | Lang::Js) && eff_trim.is_empty() {
+            i += 1;
+            continue;
+        }
+        if lang == Lang::C {
+            if in_c_typedef {
+                let prev_d = c_typedef_depth;
+                for b in eff_trim.bytes() {
+                    if b == b'{' {
+                        c_typedef_depth += 1;
+                    } else if b == b'}' {
+                        c_typedef_depth = c_typedef_depth.saturating_sub(1);
+                    }
+                }
+                if prev_d > 0 && c_typedef_depth == 0 {
+                    if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
+                        out.push_str(&format!("L{}:{}: typedef {name}\n", i + 1, kind.as_char()));
+                    }
+                    in_c_typedef = false;
+                } else if eff_trim.ends_with(';') && c_typedef_depth == 0 {
+                    in_c_typedef = false;
+                }
+                update_braces(eff_line, &mut brace_depth, &mut cur_impl);
+                i += 1;
+                continue;
+            }
+            if eff_trim.starts_with("typedef ")
+                && (eff_trim.contains("struct") || eff_trim.contains("enum") || eff_trim.contains("union"))
+                && !eff_trim.ends_with(';')
+            {
+                let mut opens = 0usize;
+                let mut closes = 0usize;
+                for b in eff_trim.bytes() {
+                    if b == b'{' { opens += 1; } else if b == b'}' { closes += 1; }
+                }
+                c_typedef_depth = opens.saturating_sub(closes);
+                in_c_typedef = true;
+                update_braces(eff_line, &mut brace_depth, &mut cur_impl);
+                i += 1;
+                continue;
+            }
+        }
         if lang == Lang::Rs && brace_depth == 0 && trimmed.starts_with("impl") {
             let after_impl = trimmed.strip_prefix("impl").unwrap_or("").trim_start();
             if after_impl.starts_with('<') || after_impl.starts_with(' ') || trimmed.starts_with("impl ") {
@@ -687,8 +752,8 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 }
             }
         }
-        if let Some((kind, _name, _exp)) = extract_def_pub(line, lang) {
-            let mut sig = trimmed.to_string();
+        if let Some((kind, _name, _exp)) = extract_def_pub(eff_line, lang) {
+            let mut sig = eff_trim.to_string();
             let mut j = i;
             let needs_close = match lang {
                 Lang::Py => !sig.ends_with(':'),
@@ -2717,6 +2782,56 @@ pub fn cmd_brief_from_loc(
     cmd_brief_from_loc_opts(goal, loc_out, repo_root, budget_tokens, false)
 }
 
+fn truncate_at_line_boundary(s: &str, cap: usize) -> &str {
+    if s.len() <= cap {
+        return s;
+    }
+    let safe = floor_char_boundary(s, cap);
+    let prefix = &s[..safe];
+    match prefix.rfind('\n') {
+        Some(nl) if nl > 0 => &s[..nl],
+        _ => prefix,
+    }
+}
+
+fn reorder_sig_by_targets(sig: &str, target_lines: &[usize]) -> String {
+    if target_lines.is_empty() {
+        return sig.to_string();
+    }
+    let mut lines = sig.lines();
+    let header = match lines.next() {
+        Some(h) => h,
+        None => return String::new(),
+    };
+    let mut prioritized = Vec::new();
+    let mut rest = Vec::new();
+    for line in lines {
+        let ln = line
+            .strip_prefix('L')
+            .and_then(|s| s.split(':').next())
+            .and_then(|n| n.parse::<usize>().ok());
+        if ln.map_or(false, |n| target_lines.contains(&n)) {
+            prioritized.push(line);
+        } else {
+            rest.push(line);
+        }
+    }
+    let mut out = String::with_capacity(sig.len() + 32);
+    out.push_str(header);
+    out.push('\n');
+    for line in prioritized {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !rest.is_empty() {
+        for line in rest {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn cmd_brief_from_loc_opts(
     goal: &str,
     loc_out: &str,
@@ -2746,6 +2861,10 @@ pub fn cmd_brief_from_loc_opts(
     if let Some(line) = first_line {
         let (file_s, syms_s) = line.split_once(" -> ").unwrap();
         let file_p = repo_root.join(file_s.trim());
+        let target_lines: Vec<usize> = syms_s
+            .split(',')
+            .filter_map(|s| s.trim().rsplit_once('@').and_then(|(_, ln)| ln.trim().parse::<usize>().ok()))
+            .collect();
         if file_p.is_file() && out.len() < max_bytes {
             let mut slice_emitted = false;
             // 1. Surgical lean slice around the top-ranked symbol line
@@ -2767,13 +2886,9 @@ pub fn cmd_brief_from_loc_opts(
                                 if slice.len() <= cap {
                                     out.push_str(&slice);
                                 } else {
-                                    let body_cap = if concise {
-                                        cap.saturating_sub(trunc.len())
-                                    } else {
-                                        cap
-                                    };
-                                    let cut = floor_char_boundary(&slice, body_cap);
-                                    out.push_str(&slice[..cut]);
+                                    let body_cap = cap.saturating_sub(trunc.len());
+                                    let cut = truncate_at_line_boundary(&slice, body_cap);
+                                    out.push_str(cut);
                                     out.push_str(trunc);
                                 }
                                 slice_emitted = true;
@@ -2782,19 +2897,22 @@ pub fn cmd_brief_from_loc_opts(
                     }
                 }
             }
-            // 2. Compact signatures of the top file if budget remains (fallback only in concise mode)
+            // 2. Compact signatures prioritized by LOC target lines if budget remains
             if (!concise || !slice_emitted) && out.len() + 120 < max_bytes {
-                if let Ok(sig) = cmd_sig_opts(&file_p, true) {
+                if let Ok(raw_sig) = cmd_sig_opts(&file_p, true) {
+                    let sig = reorder_sig_by_targets(&raw_sig, &target_lines);
                     let header = format!("\nSIG ({file_s}):\n");
+                    let trunc = "\n...[truncated]\n";
                     let rem = max_bytes.saturating_sub(out.len() + header.len());
                     if rem > 80 && !sig.is_empty() {
                         out.push_str(&header);
                         if sig.len() <= rem {
                             out.push_str(&sig);
                         } else {
-                            let cut = floor_char_boundary(&sig, rem);
-                            out.push_str(&sig[..cut]);
-                            out.push_str("\n...[truncated]\n");
+                            let body_cap = rem.saturating_sub(trunc.len());
+                            let cut = truncate_at_line_boundary(&sig, body_cap);
+                            out.push_str(cut);
+                            out.push_str(trunc);
                         }
                     }
                 }

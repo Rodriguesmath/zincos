@@ -173,7 +173,7 @@ fn main() -> ExitCode {
                     Ok(mut out) => {
                         if want_deps {
                             let file_part = spec.rsplit_once(':').map(|(f, _)| f).unwrap_or(spec);
-                            if let Some(d) = intel::deps_for_file(Path::new(file_part), &idx, 8, use_seen) {
+                            if let Some(d) = intel::deps_for_snippet(Path::new(file_part), Some(&out), &idx, 8, use_seen) {
                                 out.push_str(&d);
                             }
                         }
@@ -482,6 +482,9 @@ fn main() -> ExitCode {
                        --json      emit JSON object {{hits, output}}\n\
                        -C <n>      show n lines of context around each hit (max 5)\n\
                        --glob <p>  include glob (or !<p> to exclude), repeatable\n\
+                       --glob <p>  include glob (or !<p> to exclude), repeatable\n\
+                       -E, --regex opt-in safe regex (., [], *, +, ?, ^, $, |, \\d/\\w/\\s)\n\
+                       --no-trunc  do not truncate matching lines at 120 chars\n\
                        --          end flags\n\
                      Exit codes: 0 = hits, 1 = 0 hits, 2 = error."
                 );
@@ -495,20 +498,37 @@ fn main() -> ExitCode {
                     eprintln!("ERR: {e}");
                     ExitCode::from(2)
                 }
-                Ok((pat, root, opts)) => match tools::cmd_grep_opts(&pat, &root, &opts) {
-                    Ok(r) => {
-                        if json {
-                            println!("{{\"hits\":{},\"output\":\"{}\"}}", r.hits, json_esc(&r.out));
-                        } else {
-                            print!("{}", r.out);
+                Ok((pat, roots, opts)) => {
+                    let mut total_hits = 0usize;
+                    let mut combined = String::new();
+                    let mut had_err = false;
+                    let mut seen_roots = std::collections::HashSet::new();
+                    for root in &roots {
+                        let norm = root.to_string_lossy().replace('\\', "/");
+                        if !seen_roots.insert(norm) {
+                            continue;
                         }
-                        if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                        match tools::cmd_grep_opts(&pat, root, &opts) {
+                            Ok(r) => {
+                                total_hits += r.hits;
+                                combined.push_str(&r.out);
+                            }
+                            Err(e) => {
+                                eprintln!("ERR: {e}");
+                                had_err = true;
+                            }
+                        }
                     }
-                    Err(e) => {
-                        eprintln!("ERR: {e}");
-                        ExitCode::from(2)
+                    if had_err {
+                        return ExitCode::from(2);
                     }
-                },
+                    if json {
+                        println!("{{\"hits\":{},\"output\":\"{}\"}}", total_hits, json_esc(&combined));
+                    } else {
+                        print!("{combined}");
+                    }
+                    if total_hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                }
             }
         }
         "d" | "diff" => match tools::cmd_diff(&args[1..]) {
@@ -801,9 +821,9 @@ fn parse_build_args(rest: &[String]) -> (PathBuf, PathBuf) {
     (root, out)
 }
 
-/// `zincos g` argv: `[-l|-c|-w] [-C n] [--glob p] <pat> [dir|file]`. Unknown flags are rejected.
-fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts), String> {
-    const USAGE: &str = "usage: zincos g [-l|-c|-w] [-C n] [--glob pat] <pat> [dir|file]  (see `zincos g --help`)";
+/// `zincos g` argv: `[-l|-c|-w|-s|-E|--no-trunc] [-C n] [--glob p] <pat> [dir|file ...]`. Unknown flags are rejected.
+fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, tools::GrepOpts), String> {
+    const USAGE: &str = "usage: zincos g [-l|-c|-w|-s|-E|--no-trunc] [-C n] [--glob pat] <pat> [dir|file ...]  (see `zincos g --help`)";
     let mut opts = tools::GrepOpts::default();
     let mut pos: Vec<&String> = Vec::new();
     let mut flags_done = false;
@@ -822,6 +842,10 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
             opts.case_sensitive = true;
         } else if !flags_done && (a == "-a" || a == "--all") {
             opts.all_hits = true;
+        } else if !flags_done && a == "--no-trunc" {
+            opts.no_trunc = true;
+        } else if !flags_done && (a == "-E" || a == "--regex") {
+            opts.regex = true;
         } else if !flags_done
             && matches!(
                 a.as_str(),
@@ -856,9 +880,11 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
     }
     match pos.as_slice() {
         [] => Err(USAGE.to_string()),
-        [p] => Ok(((*p).clone(), PathBuf::from("."), opts)),
-        [p, d] => Ok(((*p).clone(), PathBuf::from(d), opts)),
-        _ => Err(format!("too many arguments; {USAGE}")),
+        [p] => Ok(((*p).clone(), vec![PathBuf::from(".")], opts)),
+        [p, rest_paths @ ..] => {
+            let roots = rest_paths.iter().map(|d| PathBuf::from(d.as_str())).collect();
+            Ok(((*p).clone(), roots, opts))
+        }
     }
 }
 
@@ -1386,7 +1412,7 @@ mod tests {
         // argv: unknown flag / extra args rejected, `--` allows dash-patterns, flags parsed
         let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(super::parse_grep_args(&v(&["foo", "-i", "idx"])).is_err());
-        assert!(super::parse_grep_args(&v(&["a", "b", "c"])).is_err());
+        assert_eq!(super::parse_grep_args(&v(&["a", "b", "c"])).unwrap().1, vec![std::path::PathBuf::from("b"), std::path::PathBuf::from("c")]);
         assert!(super::parse_grep_args(&v(&[])).is_err());
         let (p, _, o) = super::parse_grep_args(&v(&["-w", "-l", "-C", "2", "--glob", "!*test*", "foo"])).unwrap();
         assert_eq!(p, "foo");
@@ -1394,7 +1420,10 @@ mod tests {
         assert_eq!(super::parse_grep_args(&v(&["--", "-x", "d"])).unwrap().0, "-x");
         // rg/grep compatibility no-ops (-n, -rn, --line-number) work without error
         let (pn, dn, _) = super::parse_grep_args(&v(&["-n", "needle", "src"])).unwrap();
-        assert_eq!((pn.as_str(), dn.to_str()), ("needle", Some("src")));
+        assert_eq!(pn.as_str(), "needle");
+        assert_eq!(dn, vec![std::path::PathBuf::from("src")]);
+        assert!(super::parse_grep_args(&v(&["-E", "def .*\\("])).unwrap().2.regex);
+        assert!(super::parse_grep_args(&v(&["--no-trunc", "needle"])).unwrap().2.no_trunc);
         assert_eq!(super::parse_grep_args(&v(&["-rn", "--line-number", "needle"])).unwrap().0, "needle");
         assert!(super::parse_grep_args(&v(&["-a", "needle"])).unwrap().2.all_hits);
         assert!(super::parse_grep_args(&v(&["--all", "needle"])).unwrap().2.all_hits);

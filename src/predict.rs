@@ -314,8 +314,14 @@ fn match_target_nodes(fg: &OwnedFastLoc, target: &str) -> (Vec<usize>, FxHashSet
         return (nodes, matched_pids);
     }
 
-    // 4. Symbol name match (exact first, then substring), falling back to path_ids[node]
-    let target_bytes = t.as_bytes();
+    // 4. Symbol name match (supports qualified `Type::method` / `mod::Type::method`, exact then substring)
+    let (qual_opt, sym_query) = if let Some((q, s)) = t.rsplit_once("::") {
+        let q_last = q.rsplit("::").next().unwrap_or(q).trim();
+        (if q_last.is_empty() { None } else { Some(q_last) }, s.trim())
+    } else {
+        (None, t)
+    };
+    let target_bytes = sym_query.as_bytes();
     let mut exact_nodes = Vec::new();
     let mut sub_nodes = Vec::new();
     for u in 0..fg.n_nodes() {
@@ -326,17 +332,34 @@ fn match_target_nodes(fg: &OwnedFastLoc, target: &str) -> (Vec<usize>, FxHashSet
         if name == target_bytes {
             exact_nodes.push(u);
         } else if let Ok(ns) = std::str::from_utf8(name) {
-            if ns.contains(t) {
+            if !sym_query.is_empty() && ns.contains(sym_query) {
                 sub_nodes.push(u);
             }
         }
     }
 
-    let nodes = if !exact_nodes.is_empty() {
+    let mut nodes = if !exact_nodes.is_empty() {
         exact_nodes
     } else {
         sub_nodes
     };
+    if let Some(qual) = qual_opt {
+        if nodes.len() > 1 {
+            let qual_bytes = qual.as_bytes();
+            let qual_pids: FxHashSet<usize> = (0..fg.n_nodes())
+                .filter(|&u| fg.kinds[u] != heading_kind && fg.names[u] == qual_bytes)
+                .map(|u| fg.path_ids[u] as usize)
+                .collect();
+            let narrowed: Vec<usize> = nodes
+                .iter()
+                .copied()
+                .filter(|&u| qual_pids.contains(&(fg.path_ids[u] as usize)))
+                .collect();
+            if !narrowed.is_empty() {
+                nodes = narrowed;
+            }
+        }
+    }
     let mut pids = FxHashSet::default();
     for &u in &nodes {
         pids.insert(fg.path_ids[u] as usize);

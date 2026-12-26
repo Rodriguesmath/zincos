@@ -1,0 +1,14 @@
+{"id":"P01-01","req":"P01","repo":"nucleo_f767zi_bmp280_mpu6050","lang":"c","cmd":"zincos sig Core/Inc/bmp280.h","expect":"no comment banners classified as functions (Addresses/Formulas)"}
+{"id":"P02-01","req":"P02","repo":"nucleo_f767zi_bmp280_mpu6050","lang":"c","cmd":"zincos sig Core/Inc/bmp280.h","expect":"typedefs, structs, enums, and prototypes extracted"}
+{"id":"P02-02","req":"P02","repo":"nucleo_f767zi_bmp280_mpu6050","lang":"c","cmd":"zincos sig Core/Inc/Mpu6050.h","expect":"non-empty outline with Mpu6050_* prototypes and mpu6050Data_t"}
+{"id":"P03-01","req":"P03","repo":"mytrustyhealth","lang":"tsx","cmd":"zincos sig runtime/lightrag_webui/src/features/LoginPage.tsx","expect":"LoginPage arrow component and export default recognized"}
+{"id":"P04-01","req":"P04","repo":"ferrum-media-center","lang":"rust","cmd":"zincos brief 'media player stream decode audio video' -b 600","expect":"SIG prioritizes LOC-ranked symbols (L429/L1151/L1257) without mid-word truncation"}
+{"id":"P05-01","req":"P05","repo":"ferrum-media-center","lang":"rust","cmd":"zincos x app/src/actions.rs:PlayerControl --lean","expect":"14-line enum preserved in full without eliding body"}
+{"id":"P06-01","req":"P06","repo":"ferrum-media-center","lang":"rust","cmd":"zincos cf MpvPlayer::recover_video","expect":"qualified name resolves to MpvPlayer::recover_video in graph"}
+{"id":"P07-01","req":"P07","repo":"ferrum-media-center","lang":"rust","cmd":"zincos cf recover_video","expect":"caller in app/src/actions.rs:1275 reported or flagged with confidence label"}
+{"id":"P08-01","req":"P08","repo":"ferrum-media-center","lang":"rust","cmd":"zincos x crates/player-engine/src/lib.rs:recover_video --lean --deps","expect":"unrelated spawn@crates/input-manager/src/dispatcher.rs#79 excluded from DEPS"}
+{"id":"P09-01","req":"P09","repo":"mytrustyhealth","lang":"python","cmd":"zincos g -E 'def .*\\(' database/migrator.py","expect":"opt-in regex matches python def lines"}
+{"id":"P10-01","req":"P10","repo":"mytrustyhealth","lang":"multi","cmd":"zincos g 'auth' database/ runtime/lightrag/api/","expect":"multiple positional paths accepted deterministically"}
+{"id":"P11-01","req":"P11","repo":"mytrustyhealth","lang":"python","cmd":"zincos g --no-trunc 'auth' database/migrator.py","expect":"no 120-char truncation when --no-trunc is set"}
+{"id":"P12-01","req":"P12","repo":"parent-workspace","lang":"mcp","cmd":"zincos_counterfactual(target='recover_video')","expect":"structured error or safe repo inference without raw 'No .git directory at .'"}
+{"id":"P13-01","req":"P13","repo":"multi","lang":"meta","cmd":"coverage harness","expect":"separate fallback-free coverage, correctness, latency, bytes"}

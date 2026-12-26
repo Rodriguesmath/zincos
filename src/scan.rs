@@ -30,7 +30,7 @@ const SKIP_DIRS: &[&str] = &[
 ];
 
 const MAX_FILE_BYTES: u64 = 512 * 1024;
-const MAX_CALLS_PER_FILE: usize = 60;
+const MAX_CALLS_PER_FILE: usize = 240;
 
 const STOPWORDS: &[&str] = &[
     "get", "set", "new", "run", "len", "str", "int", "err", "log", "map", "key", "val", "var",
@@ -118,6 +118,117 @@ pub fn detect_lang_pub(path: &Path) -> Option<Lang> {
 
 pub fn extract_def_pub(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
     extract_def(line, lang)
+}
+
+/// Strip line/block comments and blank out string/char literal bodies for comment-safe scanning.
+/// Preserves `in_block` state across lines for `/* ... */` languages.
+pub fn strip_comments_line(line: &str, lang: Lang, in_block: &mut bool) -> String {
+    if matches!(lang, Lang::Md | Lang::Toml) {
+        return line.to_string();
+    }
+    if lang == Lang::Py {
+        let mut out = String::with_capacity(line.len());
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                out.push(' ');
+                if b == b'\\' && i + 1 < bytes.len() {
+                    out.push(' ');
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'#' {
+                break;
+            }
+            if b == b'"' || b == b'\'' {
+                quote = Some(b);
+                out.push(' ');
+                i += 1;
+                continue;
+            }
+            out.push(line[i..].chars().next().unwrap_or(' '));
+            i += line[i..].chars().next().map_or(1, char::len_utf8);
+        }
+        return out;
+    }
+
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if *in_block {
+            if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                *in_block = false;
+                out.push_str("  ");
+                i += 2;
+            } else {
+                let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+                out.push(' ');
+                i += ch_len;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                out.push_str("  ");
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+                out.push(' ');
+            } else {
+                let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
+                out.push(' ');
+                i += ch_len;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            *in_block = true;
+            out.push_str("  ");
+            i += 2;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Extract closing typedef alias name from `} alias_name;` (for multi-line `typedef struct/enum/union`).
+pub fn extract_c_typedef_closing(clean_trimmed: &str) -> Option<(Kind, String, bool)> {
+    let rest = clean_trimmed.strip_prefix('}')?.trim();
+    let rest = rest.strip_suffix(';')?.trim();
+    let name = take_ident(rest)?;
+    if rest[name.len()..].trim().is_empty() {
+        Some((Kind::Type, name, true))
+    } else {
+        None
+    }
 }
 
 fn detect_lang(path: &Path) -> Option<Lang> {
@@ -260,11 +371,13 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
     );
 
     // Pass 2: imports (relative + ts aliases first!), barrel re-exports, extends/impl, calls
+    let mut seen_call_targets: FxHashSet<u32> = FxHashSet::default();
     for fd in &files_data {
         if fd.lang == Lang::Md {
             continue;
         }
         let mut emitted = 0usize;
+        seen_call_targets.clear();
         for line in fd.content.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || is_comment(trimmed, fd.lang) {
@@ -322,8 +435,9 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                     if let Some(ids) = sym_by_name.get(ident) {
                         if ids.len() <= 2 {
                             for &tid in ids {
-                                if g.nodes[tid as usize].kind == Kind::Fn
-                                    || g.nodes[tid as usize].kind == Kind::Class
+                                if (g.nodes[tid as usize].kind == Kind::Fn
+                                    || g.nodes[tid as usize].kind == Kind::Class)
+                                    && seen_call_targets.insert(tid)
                                 {
                                     g.add_edge(fd.file_id, Op::Call, tid);
                                     emitted += 1;
@@ -452,8 +566,59 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
     let mut defs = Vec::new();
     let mut skip_next_rs_fn = false;
     let mut in_go_type_block = false;
+    let mut in_block_comment = false;
+    let mut c_typedef_depth: usize = 0;
+    let mut in_c_typedef = false;
     for (idx, line) in content.lines().enumerate() {
         let lt = line.trim();
+        let clean_owned = if matches!(lang, Lang::C | Lang::Js) {
+            strip_comments_line(line, lang, &mut in_block_comment)
+        } else {
+            String::new()
+        };
+        let eff_line = if matches!(lang, Lang::C | Lang::Js) {
+            clean_owned.as_str()
+        } else {
+            line
+        };
+        let eff_trim = eff_line.trim();
+        if matches!(lang, Lang::C | Lang::Js) && eff_trim.is_empty() {
+            continue;
+        }
+        if lang == Lang::C {
+            if in_c_typedef {
+                let prev_depth = c_typedef_depth;
+                for b in eff_trim.bytes() {
+                    if b == b'{' {
+                        c_typedef_depth += 1;
+                    } else if b == b'}' {
+                        c_typedef_depth = c_typedef_depth.saturating_sub(1);
+                    }
+                }
+                if prev_depth > 0 && c_typedef_depth == 0 {
+                    if let Some((k, n, exp)) = extract_c_typedef_closing(eff_trim) {
+                        defs.push(((idx + 1) as u32, k, n, exp));
+                    }
+                    in_c_typedef = false;
+                } else if eff_trim.ends_with(';') && c_typedef_depth == 0 {
+                    in_c_typedef = false;
+                }
+                continue;
+            }
+            if eff_trim.starts_with("typedef ")
+                && (eff_trim.contains("struct") || eff_trim.contains("enum") || eff_trim.contains("union"))
+                && !eff_trim.ends_with(';')
+            {
+                let mut opens = 0usize;
+                let mut closes = 0usize;
+                for b in eff_trim.bytes() {
+                    if b == b'{' { opens += 1; } else if b == b'}' { closes += 1; }
+                }
+                c_typedef_depth = opens.saturating_sub(closes);
+                in_c_typedef = true;
+                continue;
+            }
+        }
         if lang == Lang::Rs {
             if lt.starts_with("#[cfg(test)]") {
                 break;
@@ -486,7 +651,7 @@ fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Option<ParsedF
                 continue;
             }
         }
-        if let Some((kind, name, is_export)) = extract_def(line, lang) {
+        if let Some((kind, name, is_export)) = extract_def(eff_line, lang) {
             if skip_next_rs_fn && kind == Kind::Fn {
                 skip_next_rs_fn = false;
                 continue;
@@ -630,7 +795,20 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             let s = s.strip_prefix("abstract ").unwrap_or(s);
             let s = s.strip_prefix("async ").unwrap_or(s);
             if let Some(r) = s.strip_prefix("function ") {
-                return take_ident(r).map(|n| (Kind::Fn, n, is_exp));
+                if let Some(n) = take_ident(r) {
+                    return Some((Kind::Fn, n, is_exp));
+                }
+                if is_exp && t.starts_with("export default ") && r.trim_start().starts_with('(') {
+                    return Some((Kind::Fn, "default".to_string(), true));
+                }
+                return None;
+            }
+            if is_exp && t.starts_with("export default ") {
+                if let Some(r) = s.strip_prefix("function") {
+                    if r.trim_start().starts_with('(') {
+                        return Some((Kind::Fn, "default".to_string(), true));
+                    }
+                }
             }
             if let Some(r) = s.strip_prefix("class ") {
                 return take_ident(r).map(|n| (Kind::Class, n, is_exp));
@@ -650,6 +828,13 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
                         let k = if s.contains("=>") { Kind::Fn } else { Kind::Val };
                         (k, n, true)
                     });
+                }
+            } else if !line.starts_with(' ') && !line.starts_with('\t') {
+                // Top-level arrow function / React component: `const Comp = (...) =>` or `const fn = async (...) =>`
+                if let Some(r) = s.strip_prefix("const ") {
+                    if s.contains("=>") {
+                        return take_ident(r).map(|n| (Kind::Fn, n, false));
+                    }
                 }
             }
             None
@@ -716,26 +901,88 @@ fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
             None
         }
         Lang::C => {
+            if t.is_empty() || is_comment(t, Lang::C) || t.starts_with('#') {
+                return None;
+            }
+            // Function-pointer typedef: `typedef int8_t (*bmp280_read_fp)(...);`
+            if let Some(rest) = t.strip_prefix("typedef ") {
+                if let Some(fp_pos) = rest.find("(*") {
+                    let after_star = rest[fp_pos + 2..].trim_start();
+                    if let Some(name) = take_ident(after_star) {
+                        return Some((Kind::Type, name, true));
+                    }
+                }
+                // Single-line `typedef ... alias;` (no `{`, or `{ ... } alias;`).
+                if rest.ends_with(';') && !rest.contains('(') {
+                    let no_semi = rest.trim_end_matches(';').trim_end();
+                    let name = no_semi
+                        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .next()
+                        .unwrap_or("");
+                    if !name.is_empty()
+                        && name.bytes().next().map_or(false, |b| b.is_ascii_alphabetic() || b == b'_')
+                        && !matches!(name, "struct" | "enum" | "union")
+                    {
+                        return Some((Kind::Type, name.to_string(), true));
+                    }
+                }
+                return None;
+            }
             if let Some(r) = t.strip_prefix("struct ") {
-                if r.contains('{') {
+                if r.contains('{') || r.ends_with(';') {
                     return take_ident(r).map(|n| (Kind::Class, n, false));
+                }
+            }
+            if let Some(r) = t.strip_prefix("union ") {
+                if r.contains('{') || r.ends_with(';') {
+                    return take_ident(r).map(|n| (Kind::Type, n, false));
+                }
+            }
+            if let Some(r) = t.strip_prefix("enum ") {
+                if r.contains('{') || r.ends_with(';') {
+                    return take_ident(r).map(|n| (Kind::Type, n, false));
                 }
             }
             if let Some(r) = t.strip_prefix("class ") {
                 return take_ident(r).map(|n| (Kind::Class, n, false));
             }
-            // Top-level C/C++ function definition: `ret_type name(...) {` (not control flow).
-            if !line.starts_with(' ') && !line.starts_with('\t') && t.contains('(') && !t.ends_with(';') && !t.starts_with('#') {
+            // Top-level C/C++ function definition or prototype:
+            //   `ret_type name(...) {` or `ret_type name(...);` or multiline `ret_type name(`
+            if !line.starts_with(' ') && !line.starts_with('\t') && t.contains('(') {
                 if let Some(paren) = t.find('(') {
                     let before = t[..paren].trim_end();
-                    let name = before.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().unwrap_or("");
+                    let name = before
+                        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .next()
+                        .unwrap_or("");
                     if name.len() >= 2
-                        && !matches!(name, "if" | "for" | "while" | "switch" | "return" | "sizeof" | "else" | "catch")
-                        && name.bytes().next().map_or(false, |b| b.is_ascii_alphabetic() || b == b'_')
+                        && !matches!(
+                            name,
+                            "if" | "for" | "while" | "switch" | "return" | "sizeof" | "else" | "catch" | "defined"
+                        )
+                        && name
+                            .bytes()
+                            .next()
+                            .map_or(false, |b| b.is_ascii_alphabetic() || b == b'_')
                     {
                         let prefix = before[..before.len() - name.len()].trim();
-                        if !prefix.is_empty() && !prefix.ends_with('=') {
-                            return Some((Kind::Fn, name.to_string(), !prefix.starts_with("static ")));
+                        let valid_prefix = !prefix.is_empty()
+                            && !prefix.bytes().any(|b| {
+                                matches!(
+                                    b,
+                                    b'=' | b',' | b';' | b'?' | b':' | b'!' | b'{' | b'}' | b'(' | b')' | b'"' | b'\''
+                                )
+                            })
+                            && !prefix.contains("->")
+                            && !prefix.contains("&&")
+                            && !prefix.contains("||");
+                        let after_paren = &t[paren..];
+                        // Ignore calls like `foo(a);` that happen to have weird prefix; prototypes have valid type prefix.
+                        // Reject assignments/macros ending with `=` or `,` after parens.
+                        let ok_tail = !after_paren.ends_with(',') || after_paren.contains('(');
+                        if valid_prefix && ok_tail {
+                            let is_exp = !prefix.starts_with("static ");
+                            return Some((Kind::Fn, name.to_string(), is_exp));
                         }
                     }
                 }
@@ -1026,7 +1273,7 @@ mod tests {
         assert_eq!(extract_def("int parse_packet(const char *buf) {", Lang::C), Some((Kind::Fn, "parse_packet".into(), true)));
         assert_eq!(extract_def("static void reset_state(void) {", Lang::C), Some((Kind::Fn, "reset_state".into(), false)));
         assert_eq!(extract_def("    if (ok) {", Lang::C), None);
-        assert_eq!(extract_def("int forward_decl(int x);", Lang::C), None);
+        assert_eq!(extract_def("int forward_decl(int x);", Lang::C), Some((Kind::Fn, "forward_decl".into(), true)));
     }
 
     #[test]
@@ -1100,6 +1347,52 @@ mod tests {
         assert!(g.nodes.iter().any(|n| n.name == "real_src_fn"));
         assert!(!g.nodes.iter().any(|n| n.name == "shadow_fn_one"));
         assert!(!g.nodes.iter().any(|n| n.name == "shadow_fn_two"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn c_header_ignores_comments_and_extracts_typedefs_and_prototypes() {
+        let content = fs::read_to_string("docs/v1.6/fixtures/c_header_sample.h").unwrap();
+        let tmp = std::env::temp_dir().join(format!("zincos_c_hdr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let hdr = tmp.join("sample.h");
+        fs::write(&hdr, &content).unwrap();
+        let g = scan_dir_with_inv(&tmp, None);
+        let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+        // Negative cases: comment banners and function-like macros must not appear.
+        assert!(!names.contains(&"Addresses"), "banner comment leaked: {names:?}");
+        assert!(!names.contains(&"Formulas"), "banner comment leaked: {names:?}");
+        assert!(!names.contains(&"BMP280_IS_ERR"), "macro leaked: {names:?}");
+        // Positive cases: typedefs, function pointer typedef, prototypes.
+        assert!(names.contains(&"bmp280_status_t"), "missing enum typedef: {names:?}");
+        assert!(names.contains(&"bmp280_t"), "missing struct typedef: {names:?}");
+        assert!(names.contains(&"bmp280_read_fp"), "missing fp typedef: {names:?}");
+        assert!(names.contains(&"bmp280_init"), "missing prototype: {names:?}");
+        assert!(names.contains(&"bmp280_read_data"), "missing multiline prototype: {names:?}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tsx_arrow_and_default_export_parser() {
+        let content = fs::read_to_string("docs/v1.6/fixtures/LoginPage_sample.tsx").unwrap();
+        let tmp = std::env::temp_dir().join(format!("zincos_tsx_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("LoginPage.tsx"), &content).unwrap();
+        let g = scan_dir_with_inv(&tmp, None);
+        let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+        // Negative cases: comments, strings, nested callbacks must not leak.
+        assert!(!names.contains(&"FakeCommentedOut"), "comment leaked: {names:?}");
+        assert!(!names.contains(&"AlsoCommented"), "block comment leaked: {names:?}");
+        assert!(!names.contains(&"notASymbol"), "string literal leaked: {names:?}");
+        assert!(!names.contains(&"handleSubmit"), "nested callback leaked: {names:?}");
+        // Positive cases: interface, top-level arrow component, exported arrow component.
+        assert!(names.contains(&"LoginProps"), "missing interface: {names:?}");
+        assert!(names.contains(&"LoginPage"), "missing arrow component: {names:?}");
+        assert!(names.contains(&"HelperBadge"), "missing exported arrow component: {names:?}");
+        // Anonymous default export.
+        assert_eq!(extract_def("export default function() {", Lang::Js), Some((Kind::Fn, "default".into(), true)));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -30,10 +30,348 @@ pub struct GrepOpts {
     pub code_only: bool,
     pub case_sensitive: bool,
     pub all_hits: bool,
+    pub no_trunc: bool,
+    pub regex: bool,
     pub context: usize,
     pub globs: Vec<String>,
     pub rank: bool,
     pub per_file: usize,
+}
+
+#[derive(Debug, Clone)]
+enum RxAtom {
+    Lit(char),
+    Any,
+    Class { neg: bool, ranges: Vec<(char, char)> },
+}
+
+#[derive(Debug, Clone)]
+struct RxTerm {
+    atom: RxAtom,
+    min: usize,
+    max: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct RxBranch {
+    anchor_start: bool,
+    anchor_end: bool,
+    terms: Vec<RxTerm>,
+}
+
+/// Compact Thompson-NFA regex subset (O(n*m) worst-case, immune to ReDoS).
+/// Supports: literals, `\x` escapes, `\d`/`\w`/`\s`, `.`, `[abc]`, `[a-z]`, `[^...]`, `*`, `+`, `?`, `^`, `$`, top-level `|`.
+#[derive(Debug, Clone)]
+pub(crate) struct SimpleRegex {
+    branches: Vec<RxBranch>,
+    ci: bool,
+}
+
+impl SimpleRegex {
+    pub(crate) fn compile(pat: &str, case_sensitive: bool) -> Result<Self, String> {
+        if pat.is_empty() {
+            return Err("empty regex pattern".to_string());
+        }
+        let ci = !case_sensitive;
+        let mut raw_branches = Vec::new();
+        let mut start = 0usize;
+        let bytes = pat.as_bytes();
+        let mut i = 0usize;
+        let mut in_cls = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\\' {
+                if i + 1 >= bytes.len() {
+                    return Err("trailing backslash in regex".to_string());
+                }
+                i += 2;
+                continue;
+            }
+            if b == b'[' && !in_cls {
+                in_cls = true;
+            } else if b == b']' && in_cls {
+                in_cls = false;
+            } else if b == b'|' && !in_cls {
+                raw_branches.push(&pat[start..i]);
+                start = i + 1;
+            }
+            i += 1;
+        }
+        if in_cls {
+            return Err("unclosed character class '[' in regex".to_string());
+        }
+        raw_branches.push(&pat[start..]);
+
+        let mut branches = Vec::with_capacity(raw_branches.len());
+        for rb in raw_branches {
+            let mut chars = rb.chars().peekable();
+            let mut anchor_start = false;
+            let mut anchor_end = false;
+            if chars.peek() == Some(&'^') {
+                anchor_start = true;
+                chars.next();
+            }
+            let mut terms = Vec::new();
+            while let Some(c) = chars.next() {
+                if c == '$' && chars.peek().is_none() {
+                    anchor_end = true;
+                    break;
+                }
+                let atom = match c {
+                    '.' => RxAtom::Any,
+                    '\\' => {
+                        let esc = chars.next().ok_or_else(|| "trailing backslash in regex".to_string())?;
+                        match esc {
+                            'd' => RxAtom::Class { neg: false, ranges: vec![('0', '9')] },
+                            'w' => RxAtom::Class {
+                                neg: false,
+                                ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')],
+                            },
+                            's' => RxAtom::Class {
+                                neg: false,
+                                ranges: vec![(' ', ' '), ('\t', '\t'), ('\r', '\r')],
+                            },
+                            't' => RxAtom::Lit('\t'),
+                            other => RxAtom::Lit(if ci { other.to_ascii_lowercase() } else { other }),
+                        }
+                    }
+                    '[' => {
+                        let mut neg = false;
+                        if chars.peek() == Some(&'^') {
+                            neg = true;
+                            chars.next();
+                        }
+                        let mut ranges = Vec::new();
+                        let mut closed = false;
+                        while let Some(cc) = chars.next() {
+                            if cc == ']' && !ranges.is_empty() {
+                                closed = true;
+                                break;
+                            }
+                            let lo = if cc == '\\' {
+                                chars.next().ok_or_else(|| "trailing backslash in class".to_string())?
+                            } else {
+                                cc
+                            };
+                            let lo = if ci { lo.to_ascii_lowercase() } else { lo };
+                            if chars.peek() == Some(&'-') {
+                                chars.next();
+                                if let Some(&next_c) = chars.peek() {
+                                    if next_c != ']' {
+                                        let hi = chars.next().unwrap();
+                                        let hi = if hi == '\\' {
+                                            chars.next().ok_or_else(|| "trailing backslash in class".to_string())?
+                                        } else {
+                                            hi
+                                        };
+                                        let hi = if ci { hi.to_ascii_lowercase() } else { hi };
+                                        ranges.push((lo, hi));
+                                        continue;
+                                    }
+                                    ranges.push((lo, lo));
+                                    ranges.push(('-', '-'));
+                                    continue;
+                                }
+                            }
+                            ranges.push((lo, lo));
+                        }
+                        if !closed {
+                            return Err("unclosed character class '[' in regex".to_string());
+                        }
+                        RxAtom::Class { neg, ranges }
+                    }
+                    '(' | ')' => {
+                        return Err("unsupported regex grouping '()' (use top-level alternation `a|b`)".to_string());
+                    }
+                    other => RxAtom::Lit(if ci { other.to_ascii_lowercase() } else { other }),
+                };
+                let (min, max) = match chars.peek() {
+                    Some('*') => {
+                        chars.next();
+                        (0, None)
+                    }
+                    Some('+') => {
+                        chars.next();
+                        (1, None)
+                    }
+                    Some('?') => {
+                        chars.next();
+                        (0, Some(1))
+                    }
+                    _ => (1, Some(1)),
+                };
+                terms.push(RxTerm { atom, min, max });
+            }
+            branches.push(RxBranch { anchor_start, anchor_end, terms });
+        }
+        Ok(Self { branches, ci })
+    }
+
+    #[inline]
+    fn atom_matches(atom: &RxAtom, c: char, ci: bool) -> bool {
+        let ch = if ci { c.to_ascii_lowercase() } else { c };
+        match atom {
+            RxAtom::Lit(l) => ch == *l,
+            RxAtom::Any => ch != '\n',
+            RxAtom::Class { neg, ranges } => {
+                let hit = ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
+                if *neg { !hit } else { hit }
+            }
+        }
+    }
+
+    fn branch_matches(br: &RxBranch, chars: &[char], ci: bool) -> bool {
+        let n = chars.len();
+        let m = br.terms.len();
+        let mut active = vec![false; m + 1];
+        let mut next = vec![false; m + 1];
+        let close_eps = |states: &mut [bool]| {
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for i in 0..m {
+                    if states[i] && br.terms[i].min == 0 && !states[i + 1] {
+                        states[i + 1] = true;
+                        changed = true;
+                    }
+                }
+            }
+        };
+        active[0] = true;
+        close_eps(&mut active);
+        if active[m] && (!br.anchor_end || n == 0) {
+            return true;
+        }
+        for (pos, &c) in chars.iter().enumerate() {
+            next.fill(false);
+            if !br.anchor_start {
+                next[0] = true;
+            }
+            for i in 0..m {
+                if !active[i] {
+                    continue;
+                }
+                let term = &br.terms[i];
+                if Self::atom_matches(&term.atom, c, ci) {
+                    if term.max.is_none() {
+                        next[i] = true;
+                    }
+                    next[i + 1] = true;
+                }
+            }
+            close_eps(&mut next);
+            if next[m] && (!br.anchor_end || pos + 1 == n) {
+                return true;
+            }
+            std::mem::swap(&mut active, &mut next);
+        }
+        if br.anchor_end { active[m] } else { false }
+    }
+
+    pub(crate) fn is_match(&self, line: &str) -> bool {
+        let chars: Vec<char> = line.chars().collect();
+        self.branches.iter().any(|br| Self::branch_matches(br, &chars, self.ci))
+    }
+}
+
+fn format_snippet(t: &str, no_trunc: bool) -> (String, bool) {
+    if no_trunc {
+        return (t.to_string(), false);
+    }
+    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
+    if t.chars().count() > GREP_SNIPPET_CHARS {
+        snip.push('…');
+        (snip, true)
+    } else {
+        (snip, false)
+    }
+}
+
+fn cmd_grep_regex(rx: &SimpleRegex, root: &Path, opts: &GrepOpts) -> Result<GrepOut, String> {
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    if root.is_file() {
+        let rel = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        files.push((rel, root.to_path_buf()));
+    } else if root.is_dir() {
+        let ignored = load_simple_gitignore(root);
+        collect_code_files(root, root, &ignored, &mut files, MAX_GREP_FILES);
+        files.retain(|(rel, _)| {
+            (!opts.code_only || !Graph::is_noise_path(rel))
+                && (opts.globs.is_empty() || path_allowed_by_globs(rel, &opts.globs))
+        });
+    } else {
+        return Err(format!("not found: {}", root.display()));
+    }
+    let scanned = files.len();
+    let hit_cap = if root.is_file() || opts.all_hits {
+        usize::MAX
+    } else if opts.per_file > 0 {
+        opts.per_file
+    } else {
+        MAX_GREP_HITS_PER_FILE
+    };
+    let mut out = String::new();
+    let mut total_hits = 0usize;
+    let mut matched_files = 0usize;
+    let mut snip_trunc = 0usize;
+    let mut hit_trunc = false;
+    for (rel, full) in &files {
+        let Ok(content) = fs::read_to_string(full) else {
+            continue;
+        };
+        let mut f_hits = 0usize;
+        let mut buf = String::new();
+        for (idx, line) in content.lines().enumerate() {
+            if rx.is_match(line) {
+                f_hits += 1;
+                if !opts.files_only && !opts.count_only && f_hits <= hit_cap {
+                    if buf.is_empty() {
+                        buf.push_str(rel);
+                        buf.push('\n');
+                    }
+                    let (snip, cut) = format_snippet(line.trim(), opts.no_trunc);
+                    if cut {
+                        snip_trunc += 1;
+                    }
+                    buf.push_str(&format!("  {}:{snip}\n", idx + 1));
+                }
+            }
+        }
+        if f_hits == 0 {
+            continue;
+        }
+        matched_files += 1;
+        total_hits += f_hits;
+        if opts.files_only {
+            out.push_str(&format!("{rel}\n"));
+        } else if opts.count_only {
+            out.push_str(&format!("{rel}: {f_hits}\n"));
+        } else {
+            out.push_str(&buf);
+            if f_hits > hit_cap {
+                out.push_str(&format!("  +{}h\n", f_hits - hit_cap));
+                hit_trunc = true;
+            }
+        }
+    }
+    if !opts.files_only {
+        let mut notes = Vec::new();
+        if snip_trunc > 0 {
+            notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
+        }
+        if hit_trunc {
+            notes.push(format!("capped at {hit_cap} hits/file (+Nh; -a for all)"));
+        }
+        if notes.is_empty() {
+            out.push_str(&format!("-- {total_hits} hits in {matched_files} / {scanned} files\n"));
+        } else {
+            out.push_str(&format!(
+                "-- {total_hits} hits in {matched_files} / {scanned} files; {}\n",
+                notes.join("; ")
+            ));
+        }
+    }
+    Ok(GrepOut { out, hits: total_hits })
 }
 
 fn is_non_code_or_doc(p: &str) -> bool {
@@ -421,10 +759,8 @@ fn grep_one_file(
                     buf.push('\n');
                 }
                 let ls = String::from_utf8_lossy(lb);
-                let t = ls.trim();
-                let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
-                if t.chars().count() > GREP_SNIPPET_CHARS {
-                    snip.push('…');
+                let (snip, cut) = format_snippet(ls.trim(), opts.no_trunc);
+                if cut {
                     snip_trunc += 1;
                 }
                 buf.push_str(&format!("  {}:{snip}\n", cur_line_no));
@@ -491,10 +827,8 @@ fn grep_one_file(
                         buf.push('\n');
                     }
                     let ls = String::from_utf8_lossy(lb);
-                    let t = ls.trim();
-                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
-                    if t.chars().count() > GREP_SNIPPET_CHARS {
-                        snip.push('…');
+                    let (snip, cut) = format_snippet(ls.trim(), opts.no_trunc);
+                    if cut {
                         snip_trunc += 1;
                     }
                     buf.push_str(&format!("  {}:{snip}\n", idx + 1));
@@ -607,10 +941,8 @@ fn grep_one_file(
                     if !emitted_lines.insert(li) {
                         continue;
                     }
-                    let t = lines[li].trim();
-                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
-                    if t.chars().count() > GREP_SNIPPET_CHARS {
-                        snip.push('…');
+                    let (snip, cut) = format_snippet(lines[li].trim(), opts.no_trunc);
+                    if cut {
                         snip_trunc += 1;
                     }
                     let sep = if li == midx { ':' } else { '-' };
@@ -624,10 +956,8 @@ fn grep_one_file(
                     break;
                 }
                 if match_idxs[cur_take] == idx {
-                    let t = line.trim();
-                    let mut snip = t.chars().take(GREP_SNIPPET_CHARS).collect::<String>();
-                    if t.chars().count() > GREP_SNIPPET_CHARS {
-                        snip.push('…');
+                    let (snip, cut) = format_snippet(line.trim(), opts.no_trunc);
+                    if cut {
                         snip_trunc += 1;
                     }
                     buf.push_str(&format!("  {}:{snip}\n", idx + 1));
@@ -663,6 +993,10 @@ pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
 pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<GrepOut, String> {
     if pattern.is_empty() {
         return Err("empty pattern".to_string());
+    }
+    if opts.regex {
+        let rx = SimpleRegex::compile(pattern, opts.case_sensitive)?;
+        return cmd_grep_regex(&rx, root, opts);
     }
     let needles: Vec<String> = pattern
         .split('|')

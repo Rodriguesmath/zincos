@@ -691,7 +691,7 @@ fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
 fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
-        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
@@ -916,18 +916,6 @@ fn ram_loc_with_rebuild_opts(
         sync_session_from_ram(session, active_ram);
     }
     loc_res
-}
-
-fn ram_loc_with_rebuild(
-    ram: &mut Option<RamIndex>,
-    session: &mut SessionState,
-    target_idx: &Path,
-    repo_key: &str,
-    q: &str,
-    n: usize,
-    (coarse, conf): (bool, bool),
-) -> Result<String, String> {
-    ram_loc_with_rebuild_opts(ram, session, target_idx, repo_key, q, n, (coarse, conf, false))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1522,6 +1510,10 @@ fn mcp_handle_line(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let exact = match opt_bool(args, "exact", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     let mtime_before = file_mtime_ns(&target_idx);
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
@@ -1540,7 +1532,11 @@ fn mcp_handle_line(
                             sync_session_from_ram(session, r);
                         }
                     }
-                    let norm_key = format!("{n}:{budget}:{}", normalized_cache_key(q));
+                    let norm_key = if exact {
+                        format!("{n}:{budget}:exact:{}", normalized_cache_key(q))
+                    } else {
+                        format!("{n}:{budget}:{}", normalized_cache_key(q))
+                    };
                     let current_gen = session.repo_generation(&repo_key);
                     let raw_res = if let Some(cached) = session.comp_cache.get_if_fresh(
                         &repo_key,
@@ -1552,14 +1548,14 @@ fn mcp_handle_line(
                         Ok(cached)
                     } else {
                         let out = match ensure_ram_loaded(ram, session, &target_idx, &repo_key) {
-                            Ok(true) => ram_loc_with_rebuild(
+                            Ok(true) => ram_loc_with_rebuild_opts(
                                 ram,
                                 session,
                                 &target_idx,
                                 &repo_key,
                                 q,
                                 n.max(1),
-                                (false, false),
+                                (false, false, exact),
                             )
                             .and_then(|loc_out| {
                                 tools::cmd_brief_from_loc(q, &loc_out, &repo_root, budget)

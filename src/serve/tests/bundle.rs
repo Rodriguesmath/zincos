@@ -2,8 +2,7 @@ use super::*;
 
 #[test]
 fn zbnd1_mmap_and_ram_index_work() {
-    let tmp = std::env::temp_dir().join(format!("zincos_srv_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_srv_{}", std::process::id())));
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/auth.rs"), "pub fn check_token(tok: &str) -> bool { !tok.is_empty() }\n").unwrap();
     let idx = tmp.join("idx");
@@ -33,8 +32,7 @@ fn zbnd1_mmap_and_ram_index_work() {
 
 #[test]
 fn zbnd1_atomic_rewrite_keeps_live_mmap_valid() {
-    let tmp = std::env::temp_dir().join(format!("zincos_atomic_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_atomic_{}", std::process::id())));
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn first_fn() {}\n").unwrap();
     let idx = tmp.join("idx");
@@ -56,8 +54,7 @@ fn zbnd1_atomic_rewrite_keeps_live_mmap_valid() {
 
 #[test]
 fn ram_index_generation_increments_on_reload_and_rebuild() {
-    let tmp = std::env::temp_dir().join(format!("zincos_ram_gen_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_ram_gen_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn first_token() -> u32 { 1 }\n").unwrap();
@@ -123,8 +120,7 @@ fn infer_repo_root_handles_relative_paths() {
 
 #[test]
 fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
-    let base = std::env::temp_dir().join(format!("zincos_mcp_rampool_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_rampool_{}", std::process::id())));
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     let repo_c = base.join("repo_c");
@@ -213,8 +209,7 @@ fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
 
 #[test]
 fn ram_index_idempotent_reload_preserves_generation_and_cache() {
-    let tmp = std::env::temp_dir().join(format!("zincos_idem_reload_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_idem_reload_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn idem_alpha() -> u32 { 1 }\n").unwrap();
@@ -262,8 +257,7 @@ fn ram_index_idempotent_reload_preserves_generation_and_cache() {
 
 #[test]
 fn ram_index_failed_reload_preserves_previous_snapshot() {
-    let tmp = std::env::temp_dir().join(format!("zincos_fail_reload_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_fail_reload_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn stable_token() -> u32 { 42 }\n").unwrap();
@@ -327,8 +321,7 @@ fn ram_index_failed_reload_preserves_previous_snapshot() {
 
 #[test]
 fn ram_pool_cross_repo_index_identity_isolation() {
-    let base = std::env::temp_dir().join(format!("zincos_pool_identity_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_pool_identity_{}", std::process::id())));
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     for (repo, file, sym) in [
@@ -417,8 +410,7 @@ fn ram_pool_cross_repo_index_identity_isolation() {
 
 #[test]
 fn mcp_ensure_idx_auto_upgrades_legacy_index_without_bnd() {
-    let base = std::env::temp_dir().join(format!("zincos_legacy_upgrade_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_legacy_upgrade_{}", std::process::id())));
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(base.join("src/engine.rs"), "pub fn legacy_upgrade_probe() -> u32 { 7 }\n").unwrap();

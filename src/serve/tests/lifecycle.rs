@@ -2,11 +2,10 @@ use super::*;
 
 #[test]
 fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
-    let base = std::env::temp_dir().join(format!(
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_secret_metrics_repo_{}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&base);
+    )));
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     let secret_file = "src/confidential_vault.rs";
@@ -214,11 +213,10 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
 
 #[test]
 fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
-    let base = std::env::temp_dir().join(format!(
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_mcp_e2e_lifecycle_{}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&base);
+    )));
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -415,11 +413,10 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
 
 #[test]
 fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
-    let base = std::env::temp_dir().join(format!(
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_gate2_adv_{}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&base);
+    )));
     fs::create_dir_all(base.join(".zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(

@@ -8,6 +8,12 @@ mod sessions_invalidation;
 mod lifecycle;
 mod security;
 
+pub(super) fn fresh_canon_dir(p: PathBuf) -> PathBuf {
+    let _ = fs::remove_dir_all(&p);
+    let _ = fs::create_dir_all(&p);
+    crate::security::canonicalize_clean(&p).unwrap_or(p)
+}
+
 pub(super) fn jpath(p: &std::path::Path) -> String {
     crate::json::escape_str(&p.to_string_lossy())
 }

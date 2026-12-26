@@ -2,8 +2,7 @@ use super::*;
 
 #[test]
 fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_comp_plan_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_comp_plan_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     let auth_file = tmp.join("src/auth.rs");
@@ -138,8 +137,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
 
 #[test]
 fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_prefetch_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_prefetch_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -233,8 +231,7 @@ fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
 
 #[test]
 fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_streak_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_streak_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -326,8 +323,7 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
 
 #[test]
 fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_sig_cache_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_sig_cache_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     let peer_file = tmp.join("src/peer.rs");
@@ -435,8 +431,7 @@ fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
 
 #[test]
 fn mcp_zincos_brief_executes_via_ram_index() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_brief_ram_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_brief_ram_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -489,8 +484,7 @@ fn mcp_zincos_brief_executes_via_ram_index() {
 
 #[test]
 fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_brief_concise_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_brief_concise_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -591,8 +585,7 @@ fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
 
 #[test]
 fn mcp_auto_exact_activates_on_exact_symbol_query() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_auto_exact_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_auto_exact_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::create_dir_all(tmp.join("tests")).unwrap();
@@ -676,8 +669,7 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
 fn mcp_ctx_and_impact_execute_via_ram_index() {
     use std::process::Command;
 
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_ctx_impact_ram_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_ctx_impact_ram_{}", std::process::id())));
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::create_dir_all(tmp.join("tests")).unwrap();
 

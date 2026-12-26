@@ -3,11 +3,10 @@ use super::*;
 #[test]
 fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
 
-    let base = std::env::temp_dir().join(format!(
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_mcp_context_delta_envelope_{}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&base);
+    )));
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -259,11 +258,10 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
 
 #[test]
 fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
-    let base = std::env::temp_dir().join(format!(
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_mcp_reload_resync_{}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&base);
+    )));
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -367,11 +365,10 @@ fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
 
 #[test]
 fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
-    let base = std::env::temp_dir().join(format!(
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_mcp_corrupt_resync_{}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&base);
+    )));
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -466,11 +463,10 @@ fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
 
 #[test]
 fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministically() {
-    let base = std::env::temp_dir().join(format!(
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_mcp_file_invalidation_{}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&base);
+    )));
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     let alpha_path = base.join("src/alpha.rs");

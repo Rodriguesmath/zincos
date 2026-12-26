@@ -520,7 +520,8 @@ pub(super) fn handle_graph_tool<S: RamStore>(
             ));
         }
         if repo_root.join(p_obj).symlink_metadata().is_ok() {
-            let canon_root = fs::canonicalize(&repo_root).unwrap_or_else(|_| repo_root.clone());
+            let canon_root = crate::security::canonicalize_clean(repo_root)
+                .unwrap_or_else(|_| repo_root.clone());
             if let Err(e) =
                 crate::security::resolve_contained_target(&canon_root, &canon_root, p_obj)
             {

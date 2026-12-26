@@ -4,8 +4,7 @@ use super::*;
 fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
     let mut ram = None;
     let mut session = SessionState::new("mcp-test");
-    let work_dir = std::env::temp_dir().join(format!("zincos_mcp_proto_dir_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&work_dir);
+    let work_dir = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_proto_dir_{}", std::process::id())));
     fs::create_dir_all(&work_dir).unwrap();
     let fake_idx_buf = work_dir.join(".zincos/idx");
     let fake_idx = fake_idx_buf.as_path();
@@ -98,8 +97,7 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
     let _ = fs::remove_file(&ex_tmp);
 
     // Stale RamIndex auto-rebuild in zincos_loc when a brand-new symbol is added to a git repo
-    let stale_tmp = std::env::temp_dir().join(format!("zincos_mcp_stale_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&stale_tmp);
+    let stale_tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_stale_{}", std::process::id())));
     fs::create_dir_all(stale_tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(stale_tmp.join("src")).unwrap();
     fs::write(stale_tmp.join("src/old.rs"), "pub fn old_marker() {}\n").unwrap();
@@ -123,8 +121,7 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
 
 #[test]
 fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_delta_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_delta_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     let auth_file = tmp.join("src/auth.rs");
@@ -293,8 +290,7 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
 
 #[test]
 fn mcp_delta_loc_rebuild_bumps_generation_and_invalidates_cached() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_delta_gen_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_delta_gen_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn stable_alpha_fn() -> u32 { 1 }\n").unwrap();
@@ -368,8 +364,7 @@ fn mcp_delta_loc_rebuild_bumps_generation_and_invalidates_cached() {
 
 #[test]
 fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
-    let base = std::env::temp_dir().join(format!("zincos_mcp_mem_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_mem_{}", std::process::id())));
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     fs::create_dir_all(repo_a.join(".git/zincos")).unwrap();
@@ -504,8 +499,7 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
 
 #[test]
 fn mcp_counterfactual_and_temporal_via_handle_line() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_cf_temp_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_cf_temp_{}", std::process::id())));
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::create_dir_all(tmp.join("tests")).unwrap();
     fs::write(
@@ -633,8 +627,7 @@ fn mcp_counterfactual_and_temporal_via_handle_line() {
 
 #[test]
 fn mcp_session_status_and_reset_work() {
-    let base = std::env::temp_dir().join(format!("zincos_mcp_session_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_session_{}", std::process::id())));
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     fs::create_dir_all(repo_a.join(".git/zincos")).unwrap();
@@ -824,8 +817,7 @@ fn mcp_session_status_and_reset_work() {
 
 #[test]
 fn mcp_zincos_session_save_and_load_roundtrip() {
-    let tmp = std::env::temp_dir().join(format!("zincos_mcp_session_save_load_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_session_save_load_{}", std::process::id())));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(

@@ -75,7 +75,7 @@ pub(super) fn parse_explicit_repo_arg(args: &crate::json::Value) -> Result<Optio
         None | Some(crate::json::Value::Null) => Ok(None),
         Some(crate::json::Value::Str(s)) if !s.trim().is_empty() => {
             let p = PathBuf::from(s.trim());
-            let canon = fs::canonicalize(&p)
+            let canon = crate::security::canonicalize_clean(&p)
                 .map_err(|_| (false, format!("repo root not found: {}", p.display())))?;
             if !canon.is_dir() {
                 return Err((false, format!("repo root is not a directory: {}", p.display())));
@@ -105,7 +105,7 @@ pub(super) fn resolve_mcp_repo_for_tool(
     for hint in abs_hints {
         if hint.is_absolute() {
             if let Some(inferred) = crate::grep::find_repo_root_ancestry(hint) {
-                let canon = fs::canonicalize(&inferred).unwrap_or(inferred);
+                let canon = crate::security::canonicalize_clean(&inferred).unwrap_or(inferred);
                 validate_mcp_repo_dir(&canon)?;
                 return Ok(repo_idx_pair(canon));
             }
@@ -120,11 +120,12 @@ pub(super) fn resolve_mcp_repo_for_tool(
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        let canon = fs::canonicalize(&root).unwrap_or(root);
+        let canon = crate::security::canonicalize_clean(&root).unwrap_or(root);
         return Ok((default_idx.to_path_buf(), canon));
     }
     let default_root = inferred_default.unwrap_or_else(|| PathBuf::from("."));
-    let canon_default = fs::canonicalize(&default_root).unwrap_or(default_root.clone());
+    let canon_default =
+        crate::security::canonicalize_clean(&default_root).unwrap_or(default_root.clone());
     if is_parent_multi_repo_workspace(&canon_default) {
         return Err(format!(
             "missing repository context: pass explicit 'repo' parameter (workspace '{}' is not a repository)",

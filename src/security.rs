@@ -88,9 +88,46 @@ pub(crate) fn is_forbidden_system_path(canon: &Path) -> bool {
     false
 }
 
+/// Canonicalize a path, stripping the Windows verbatim prefix (`\\?\`) unless it is a UNC path (`\\?\UNC\`).
+/// Resolves symlinks and 8.3 short names (e.g. `RUNNER~1` -> `runneradmin`) while keeping clean paths.
+pub(crate) fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
+    let canon = fs::canonicalize(p)?;
+    #[cfg(windows)]
+    {
+        if let Some(s) = canon.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                let is_unc = rest
+                    .get(..4)
+                    .is_some_and(|h| h.eq_ignore_ascii_case(r"UNC\"));
+                if !is_unc {
+                    return Ok(PathBuf::from(rest));
+                }
+            }
+        }
+    }
+    Ok(canon)
+}
+
+/// Normalize a path for use as an in-memory map/slot key.
+/// Canonicalizes via `canonicalize_clean` if it exists; otherwise canonicalizes its existing parent
+/// and joins `file_name` (falling back to `p.to_path_buf()`).
+pub(crate) fn normalize_path_key(p: &Path) -> PathBuf {
+    if let Ok(c) = canonicalize_clean(p) {
+        return c;
+    }
+    if let (Some(parent), Some(name)) = (p.parent(), p.file_name()) {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(cparent) = canonicalize_clean(parent) {
+                return cparent.join(name);
+            }
+        }
+    }
+    p.to_path_buf()
+}
+
 /// Walk up ancestors of `start` looking for a repository marker (`.git` or `.zincos/idx`).
 pub(crate) fn find_repo_root_ancestry(start: &Path) -> Option<PathBuf> {
-    let seed = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let seed = canonicalize_clean(start).unwrap_or_else(|_| start.to_path_buf());
     let mut cur = if seed.is_file() {
         seed.parent()?
     } else {
@@ -140,7 +177,7 @@ pub(crate) fn repo_idx_pair(rp: PathBuf) -> (PathBuf, PathBuf) {
 
 /// Format the `.mtimes` manifest header recording both schema version and canonical `repo_root`.
 pub(crate) fn format_mtimes_header(root: &Path, schema_ver: &str) -> String {
-    let canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon = canonicalize_clean(root).unwrap_or_else(|_| root.to_path_buf());
     format!(
         "#zincos-schema={schema_ver}\n#zincos-root={}\n",
         canon.display()
@@ -192,7 +229,7 @@ pub(crate) fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
         }
     }
     if let Some(root) = read_mtimes_repo_root(idx_path) {
-        if let Ok(canon) = fs::canonicalize(&root) {
+        if let Ok(canon) = canonicalize_clean(&root) {
             if canon.is_dir() && !is_forbidden_system_path(&canon) {
                 return Some(canon);
             }
@@ -239,7 +276,7 @@ pub(crate) fn validate_mcp_repo_dir(canon: &Path) -> Result<(), String> {
             canon.display()
         ));
     }
-    let tmp = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    let tmp = canonicalize_clean(std::env::temp_dir().as_path()).unwrap_or_else(|_| std::env::temp_dir());
     if canon != tmp && canon.starts_with(&tmp) {
         return Ok(());
     }
@@ -252,7 +289,7 @@ pub(crate) fn validate_mcp_repo_dir(canon: &Path) -> Result<(), String> {
 /// Resolve an index-supplied relative path safely inside `repo_root` (rejecting traversal,
 /// symlinks escaping `repo_root`, forbidden system dirs, `.git` internals, and secrets).
 pub(crate) fn resolve_contained_index_path(repo_root: &Path, raw_rel: &str) -> Option<PathBuf> {
-    let canon_root = fs::canonicalize(repo_root).ok()?;
+    let canon_root = canonicalize_clean(repo_root).ok()?;
     if is_forbidden_system_path(&canon_root) {
         return None;
     }
@@ -290,7 +327,7 @@ pub(crate) fn resolve_contained_target(
     } else {
         base_dir.join(raw_target)
     };
-    let canon = fs::canonicalize(&joined)
+    let canon = canonicalize_clean(&joined)
         .map_err(|_| format!("path not found: {}", raw_target.display()))?;
     if is_forbidden_system_path(&canon) {
         return Err(format!(
@@ -338,7 +375,7 @@ pub fn resolve_search_repo_root(
     targets: &[PathBuf],
 ) -> Result<PathBuf, String> {
     let resolved = if let Some(repo) = explicit_repo {
-        let canon = fs::canonicalize(repo)
+        let canon = canonicalize_clean(repo)
             .map_err(|_| format!("path not found: {}", repo.display()))?;
         if is_forbidden_system_path(&canon) {
             return Err(format!(
@@ -357,19 +394,19 @@ pub fn resolve_search_repo_root(
     } else if !targets.is_empty() && targets.iter().all(|t| t.is_absolute()) {
         let first = &targets[0];
         if let Some(found) = find_repo_root_ancestry(first) {
-            fs::canonicalize(&found).unwrap_or(found)
+            canonicalize_clean(&found).unwrap_or(found)
         } else if let Some(cwd_repo) = find_repo_root_ancestry(base_dir) {
             // Keep caller's repo root so `resolve_contained_target` enforces containment.
-            fs::canonicalize(&cwd_repo).unwrap_or(cwd_repo)
-        } else if let Ok(canon_base) = fs::canonicalize(base_dir) {
+            canonicalize_clean(&cwd_repo).unwrap_or(cwd_repo)
+        } else if let Ok(canon_base) = canonicalize_clean(base_dir) {
             if targets.iter().all(|t| {
-                fs::canonicalize(t)
+                canonicalize_clean(t)
                     .map(|c| !is_forbidden_system_path(&c) && c.starts_with(&canon_base))
                     .unwrap_or(false)
             }) {
                 canon_base
             } else {
-                let canon = fs::canonicalize(first)
+                let canon = canonicalize_clean(first)
                     .map_err(|_| format!("path not found: {}", first.display()))?;
                 if is_forbidden_system_path(&canon) {
                     return Err(format!(
@@ -387,7 +424,7 @@ pub fn resolve_search_repo_root(
                 }
             }
         } else {
-            let canon = fs::canonicalize(first)
+            let canon = canonicalize_clean(first)
                 .map_err(|_| format!("path not found: {}", first.display()))?;
             if is_forbidden_system_path(&canon) {
                 return Err(format!(
@@ -405,9 +442,9 @@ pub fn resolve_search_repo_root(
             }
         }
     } else if let Some(found) = find_repo_root_ancestry(base_dir) {
-        fs::canonicalize(&found).unwrap_or(found)
+        canonicalize_clean(&found).unwrap_or(found)
     } else {
-        fs::canonicalize(base_dir).map_err(|_| format!("path not found: {}", base_dir.display()))?
+        canonicalize_clean(base_dir).map_err(|_| format!("path not found: {}", base_dir.display()))?
     };
 
     if is_forbidden_system_path(&resolved) {
@@ -446,7 +483,7 @@ pub fn validate_cli_path(cwd: &Path, raw_target: &Path) -> Result<PathBuf, Strin
     } else {
         cwd.join(raw_target)
     };
-    let canon = fs::canonicalize(&joined)
+    let canon = canonicalize_clean(&joined)
         .map_err(|_| format!("path not found: {}", raw_target.display()))?;
     if is_forbidden_system_path(&canon) {
         return Err(format!(
@@ -470,10 +507,10 @@ pub fn validate_cli_path(cwd: &Path, raw_target: &Path) -> Result<PathBuf, Strin
         }
     }
     if let Some(repo_root) = find_repo_root_ancestry(cwd) {
-        let canon_root = fs::canonicalize(&repo_root).unwrap_or(repo_root);
+        let canon_root = canonicalize_clean(&repo_root).unwrap_or(repo_root);
         let effective_root = if raw_target.is_absolute() {
             find_repo_root_ancestry(&canon)
-                .map(|r| fs::canonicalize(&r).unwrap_or(r))
+                .map(|r| canonicalize_clean(&r).unwrap_or(r))
                 .unwrap_or(canon_root)
         } else {
             canon_root
@@ -616,7 +653,7 @@ mod tests {
         );
         fs::write(&mt_path, manifest).unwrap();
 
-        let canon_repo = fs::canonicalize(&repo).unwrap();
+        let canon_repo = canonicalize_clean(&repo).unwrap();
         assert_eq!(infer_repo_root(&ext_idx).as_deref(), Some(canon_repo.as_path()));
 
         let brief = crate::tools::cmd_brief(
@@ -694,9 +731,9 @@ mod tests {
         );
 
         // 3. Bare /tmp and /tmp/<multi_repo_ws> MUST be rejected by validate_mcp_repo_dir.
-        let canon_tmp = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let canon_tmp = canonicalize_clean(std::env::temp_dir().as_path()).unwrap();
         assert!(validate_mcp_repo_dir(&canon_tmp).is_err(), "bare /tmp must be rejected");
-        let canon_base = fs::canonicalize(&base).unwrap();
+        let canon_base = canonicalize_clean(&base).unwrap();
         assert!(
             validate_mcp_repo_dir(&canon_base).is_err(),
             "/tmp multi-repo workspace must be rejected"

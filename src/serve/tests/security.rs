@@ -2,8 +2,7 @@ use super::*;
 
 #[test]
 fn mcp_grep_supports_regex_paths_glob_context_and_no_trunc() {
-    let base = std::env::temp_dir().join(format!("zincos_mcp_grep_v16_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
+    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_grep_v16_{}", std::process::id())));
     fs::create_dir_all(base.join("a")).unwrap();
     fs::create_dir_all(base.join("b")).unwrap();
     let long_line = format!("pub fn match_42_target() {{ /* {} */ }}\n", "x".repeat(160));
@@ -37,8 +36,7 @@ fn mcp_r01_find_and_grep_repo_relative_roundtrip_and_root_escape() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let parent = std::env::temp_dir().join(format!("zincos_mcp_r01_{}_{}", std::process::id(), nanos));
-    let _ = fs::remove_dir_all(&parent);
+    let parent = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_r01_{}_{}", std::process::id(), nanos)));
     let repo = parent.join("repo");
     let outside = parent.join("outside");
     fs::create_dir_all(repo.join(".git")).unwrap();
@@ -97,8 +95,7 @@ fn mcp_r02_r03_extract_qualified_and_ambiguous_symbols() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!("zincos_mcp_r02_{}_{}", std::process::id(), nanos));
-    let _ = fs::remove_dir_all(&repo);
+    let repo = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_r02_{}_{}", std::process::id(), nanos)));
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join("src")).unwrap();
     fs::write(
@@ -182,8 +179,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let parent = std::env::temp_dir().join(format!("zincos_mcp_r07_{}_{}", std::process::id(), nanos));
-    let _ = fs::remove_dir_all(&parent);
+    let parent = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_r07_{}_{}", std::process::id(), nanos)));
     let repo_a = parent.join("repo_a");
     let repo_b = parent.join("repo_b");
     fs::create_dir_all(repo_a.join(".git")).unwrap();
@@ -359,8 +355,7 @@ fn mcp_r06_r09_hidden_and_regex_grouping_parity() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!("zincos_mcp_r06_{}_{}", std::process::id(), nanos));
-    let _ = fs::remove_dir_all(&repo);
+    let repo = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_r06_{}_{}", std::process::id(), nanos)));
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join(".github/workflows")).unwrap();
     fs::create_dir_all(repo.join(".custom_hidden")).unwrap();
@@ -415,8 +410,7 @@ fn mcp_r06_r09_hidden_and_regex_grouping_parity() {
 
 #[test]
 fn mcp_extract_anchor_block_traversal_and_secrets_and_session_propagates_to_graph_tools() {
-    let parent = std::env::temp_dir().join(format!("zincos_sec_sess_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&parent);
+    let parent = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_sec_sess_{}", std::process::id())));
     let repo_a = parent.join("repo_a");
     let repo_b = parent.join("repo_b");
     fs::create_dir_all(repo_a.join(".git")).unwrap();
@@ -543,11 +537,10 @@ fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() 
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let parent = std::env::temp_dir().join(format!(
+    let parent = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_b02_mcp_{}_{nanos}",
         std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&parent);
+    )));
     let repo_a = parent.join("repo_a");
     let nongit = parent.join("non_git_dir");
     fs::create_dir_all(repo_a.join(".git")).unwrap();

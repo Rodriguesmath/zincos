@@ -4,7 +4,6 @@ use super::super::mcp_repo::*;
 use super::{McpToolCtx, ToolDispatch};
 use crate::session::{file_mtime_ns, PendingEvidence};
 use crate::tools;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(super) fn handle_file_tool<S: RamStore>(
@@ -187,7 +186,7 @@ pub(super) fn handle_file_tool<S: RamStore>(
         session.ledger.record_query();
 
         let canon_extract_root =
-            fs::canonicalize(&repo_root).unwrap_or_else(|_| repo_root.clone());
+            crate::security::canonicalize_clean(repo_root).unwrap_or_else(|_| repo_root.clone());
         let mut combined = String::new();
         let mut ok_count = 0usize;
         let mut errors: Vec<String> = Vec::new();

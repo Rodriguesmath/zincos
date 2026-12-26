@@ -217,9 +217,10 @@ impl RamIndex {
     }
 
     pub fn load_with_generation(idx_path: &Path, gen: u64) -> Result<Self, String> {
+        let norm_idx = crate::security::normalize_path_key(idx_path);
         let mut s = Self {
-            idx_path: idx_path.to_path_buf(),
-            bnd_path: bundle_path_for(idx_path),
+            idx_path: norm_idx.clone(),
+            bnd_path: bundle_path_for(&norm_idx),
             mtime: None,
             bundle: None,
             ram_fg: None,
@@ -474,18 +475,20 @@ impl Default for RamPool {
 
 impl RamPool {
     pub(super) fn active(&mut self, idx_path: &Path) -> Option<&mut RamIndex> {
-        self.slots.iter_mut().find(|r| r.idx_path == idx_path)
+        let key = crate::security::normalize_path_key(idx_path);
+        self.slots.iter_mut().find(|r| r.idx_path == key)
     }
 
     pub(super) fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String> {
-        if let Some(pos) = self.slots.iter().position(|r| r.idx_path == idx_path) {
+        let key = crate::security::normalize_path_key(idx_path);
+        if let Some(pos) = self.slots.iter().position(|r| r.idx_path == key) {
             if pos + 1 < self.slots.len() {
                 let item = self.slots.remove(pos);
                 self.slots.push(item);
             }
             return Ok(self.slots.last_mut().unwrap());
         }
-        let fresh = RamIndex::load_with_generation(idx_path, initial_gen)?;
+        let fresh = RamIndex::load_with_generation(&key, initial_gen)?;
         if self.max_slots > 0 && self.slots.len() >= self.max_slots {
             self.slots.remove(0);
         }
@@ -504,14 +507,16 @@ pub(super) trait RamStore {
 
 impl RamStore for Option<RamIndex> {
     fn active(&mut self, idx_path: &Path) -> Option<&mut RamIndex> {
-        self.as_mut().filter(|r| r.idx_path == idx_path)
+        let key = crate::security::normalize_path_key(idx_path);
+        self.as_mut().filter(|r| r.idx_path == key)
     }
 
     fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String> {
-        if self.as_ref().is_some_and(|r| r.idx_path == idx_path) {
+        let key = crate::security::normalize_path_key(idx_path);
+        if self.as_ref().is_some_and(|r| r.idx_path == key) {
             return Ok(self.as_mut().unwrap());
         }
-        let fresh = RamIndex::load_with_generation(idx_path, initial_gen)?;
+        let fresh = RamIndex::load_with_generation(&key, initial_gen)?;
         *self = Some(fresh);
         Ok(self.as_mut().unwrap())
     }
@@ -521,7 +526,8 @@ impl RamStore for Option<RamIndex> {
     }
 
     fn drop_slot(&mut self, idx_path: &Path) {
-        if self.as_ref().is_some_and(|r| r.idx_path == idx_path) {
+        let key = crate::security::normalize_path_key(idx_path);
+        if self.as_ref().is_some_and(|r| r.idx_path == key) {
             *self = None;
         }
     }
@@ -541,7 +547,8 @@ impl RamStore for RamPool {
     }
 
     fn replace_slot(&mut self, idx_path: &Path, fresh: RamIndex) {
-        if let Some(pos) = self.slots.iter().position(|r| r.idx_path == idx_path) {
+        let key = crate::security::normalize_path_key(idx_path);
+        if let Some(pos) = self.slots.iter().position(|r| r.idx_path == key) {
             self.slots.remove(pos);
         } else if self.max_slots > 0 && self.slots.len() >= self.max_slots {
             self.slots.remove(0);
@@ -550,7 +557,8 @@ impl RamStore for RamPool {
     }
 
     fn drop_slot(&mut self, idx_path: &Path) {
-        self.slots.retain(|r| r.idx_path != idx_path);
+        let key = crate::security::normalize_path_key(idx_path);
+        self.slots.retain(|r| r.idx_path != key);
     }
 
     fn slot_count(&self) -> usize {

@@ -444,9 +444,10 @@ pub(super) fn handle_graph_tool<S: RamStore>(
         session.ledger.record_query();
         if let Some(report) = ram.active(target_idx).and_then(|r| {
             r.fast_loc().map(|fg| {
-                crate::predict::simulate_counterfactual(
+                crate::predict::simulate_counterfactual_in_repo(
                     fg,
                     r.hist_str(),
+                    Some(repo_root.as_path()),
                     target,
                     depth,
                 )
@@ -461,9 +462,10 @@ pub(super) fn handle_graph_tool<S: RamStore>(
                         let hist = fs::read_to_string(format!("{}.hist", target_idx.display()))
                             .ok()
                             .filter(|s| !s.is_empty());
-                        Ok(crate::predict::simulate_counterfactual(
+                        Ok(crate::predict::simulate_counterfactual_in_repo(
                             &fg,
                             hist.as_deref(),
+                            Some(repo_root.as_path()),
                             target,
                             depth,
                         )

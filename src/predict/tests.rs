@@ -315,3 +315,51 @@ fn counterfactual_zero_cost_define_hop_and_indirect_module_blind_spot() {
     assert_eq!(file_sym_rep.matched_files, 1);
     assert_eq!(file_sym_rep.direct_callers, vec!["src/api.py"]);
 }
+
+#[test]
+fn m03_counterfactual_detects_inline_rust_cfg_test_module() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let repo = std::env::temp_dir().join(format!(
+        "zincos_m03_cf_{}_{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(
+        repo.join("src/core.rs"),
+        "pub fn compute() -> u32 { 7 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn it_works() { assert_eq!(super::compute(), 7); }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("src/main.rs"),
+        "fn main() { let _ = compute(); }\n",
+    )
+    .unwrap();
+
+    let fg = build_fast_loc(|g| {
+        let f_core = g.add_node(Kind::File, "core".into(), "src/core.rs".into(), 1);
+        let fn_compute = g.add_node(Kind::Fn, "compute".into(), "src/core.rs".into(), 1);
+        let f_main = g.add_node(Kind::File, "main".into(), "src/main.rs".into(), 1);
+        g.add_edge(f_core, Op::Define, fn_compute);
+        g.add_edge(f_main, Op::Call, fn_compute);
+    });
+
+    let rep = simulate_counterfactual_in_repo(&fg, None, Some(&repo), "compute", 2);
+    assert_eq!(rep.direct_callers, vec!["src/main.rs"]);
+    assert!(
+        rep.tests
+            .iter()
+            .any(|t| t == "src/core.rs (inline #[cfg(test)])"),
+        "expected inline Rust test coverage, got: {:?}",
+        rep.tests
+    );
+    let formatted = rep.format_report();
+    assert!(
+        !formatted.contains("no_covering_tests"),
+        "must not emit false no_covering_tests:\n{formatted}"
+    );
+    let _ = std::fs::remove_dir_all(&repo);
+}

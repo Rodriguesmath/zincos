@@ -4,6 +4,24 @@ use super::{
 };
 use crate::graph::{FxHashMap, FxHashSet, Kind, OwnedFastLoc};
 use std::collections::VecDeque;
+use std::path::Path;
+
+/// Detects inline Rust unit tests (`#[cfg(test)]` / `#[test]` / `#[tokio::test...]`) inside a `.rs` file.
+pub(crate) fn has_inline_rust_tests(path: &Path) -> bool {
+    if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        let t = line.trim();
+        t.starts_with("#[cfg(test)]")
+            || t.starts_with("#[test]")
+            || t.starts_with("#[tokio::test")
+            || t.starts_with("#[async_std::test")
+    })
+}
 
 fn match_target_nodes(fg: &OwnedFastLoc, target: &str) -> (Vec<usize>, FxHashSet<usize>) {
     let t = normalize_rel(target);
@@ -156,6 +174,17 @@ pub fn simulate_counterfactual(
     target: &str,
     max_depth: usize,
 ) -> CounterfactualReport {
+    simulate_counterfactual_in_repo(fg, hist, None, target, max_depth)
+}
+
+/// Repository-aware counterfactual simulation that also recognizes inline Rust `#[cfg(test)]` tests.
+pub fn simulate_counterfactual_in_repo(
+    fg: &OwnedFastLoc,
+    hist: Option<&str>,
+    repo_root: Option<&Path>,
+    target: &str,
+    max_depth: usize,
+) -> CounterfactualReport {
     let depth_cap = max_depth.clamp(1, 4);
     let (seed_nodes, seed_pids) = match_target_nodes(fg, target);
     let matched_files = seed_pids.len();
@@ -293,6 +322,24 @@ pub fn simulate_counterfactual(
         indirect_module_callers = ind_set.into_iter().collect();
         indirect_module_callers.sort();
         indirect_module_callers.truncate(5);
+    }
+
+    if let Some(root) = repo_root {
+        let mut inline_added = false;
+        for &pid in &seed_pids {
+            if let Some(rel) = fg.paths.get(pid) {
+                if has_inline_rust_tests(&root.join(rel)) {
+                    let entry = format!("{rel} (inline #[cfg(test)])");
+                    if !tests.contains(&entry) {
+                        tests.push(entry);
+                        inline_added = true;
+                    }
+                }
+            }
+        }
+        if inline_added {
+            tests.sort();
+        }
     }
 
     let cochange_peers = if let Some(h) = hist {

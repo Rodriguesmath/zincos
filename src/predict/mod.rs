@@ -273,7 +273,10 @@ mod temporal;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use cf::has_inline_rust_tests;
+#[cfg(test)]
 pub use cf::simulate_counterfactual;
+pub use cf::simulate_counterfactual_in_repo;
 pub use temporal::{adapt_plan, temporal_profile};
 #[cfg(test)]
 use crate::planner::QueryStrategy;

@@ -7,7 +7,7 @@ pub(crate) use args::{
     find_flag, infer_repo_root, json_esc, parse_build_args, parse_extract_args,
     parse_grep_args, parse_positional_arg, read_hist,
 };
-pub(crate) use eval::{cmd_eval, cmd_init, print_help};
+pub(crate) use eval::{cmd_eval, cmd_init, print_help, subcommand_help};
 #[cfg(test)]
 use eval::{extract_json_arr, extract_json_str};
 #[cfg(test)]

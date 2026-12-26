@@ -76,3 +76,48 @@ fn deps_for_snippet_includes_same_file_helper_callees_outside_snippet() {
     assert!(!deps.contains("read_data@sensor.c#5"), "snippet should not list itself:\n{deps}");
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn m02_deps_for_snippet_filters_unrelated_stdlib_method_collisions() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!(
+        "zincos_m02_deps_{}_{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join(".zincos")).unwrap();
+    fs::create_dir_all(tmp.join("src")).unwrap();
+    fs::write(
+        tmp.join("src/cache.rs"),
+        "pub struct Cache;\nimpl Cache {\n    pub fn insert(&mut self, k: &str) { let _ = k; }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/helper.rs"),
+        "pub fn custom_domain_helper() -> u32 { 42 }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/grep.rs"),
+        "use std::collections::HashSet;\npub fn run() -> u32 {\n    let mut seen_rel = HashSet::new();\n    seen_rel.insert(\"a\");\n    custom_domain_helper()\n}\n",
+    )
+    .unwrap();
+    let idx = tmp.join(".zincos/idx");
+    let g = crate::scan::scan_dir_with_inv(&tmp, None);
+    g.save(&idx).unwrap();
+
+    let snip = "src/grep.rs#2-6 (run)\n2|pub fn run() -> u32 {\n3|    let mut seen_rel = HashSet::new();\n4|    seen_rel.insert(\"a\");\n5|    custom_domain_helper()\n6|}\n";
+    let deps = deps_for_snippet(Path::new("src/grep.rs"), Some(snip), &idx, 8, false).unwrap();
+    assert!(
+        deps.contains("custom_domain_helper@src/helper.rs"),
+        "real custom callee should stay in DEPS:\n{deps}"
+    );
+    assert!(
+        !deps.contains("insert@src/cache.rs"),
+        "stdlib HashSet::insert must not collide with unrelated Cache::insert:\n{deps}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -85,13 +85,25 @@ pub(super) fn save_seen(path: &Path, seen: &HashSet<String>) {
     let _ = fs::write(path, lines.join("\n"));
 }
 
-pub(super) fn snippet_calls_ident(snippet: &str, ident: &str) -> bool {
+const GENERIC_STDLIB_METHODS: &[&str] = &[
+    "new", "default", "clone", "fmt", "from", "into", "drop",
+    "get", "set", "insert", "remove", "delete", "clear", "push", "pop",
+    "len", "is_empty", "contains", "contains_key", "entry", "extend", "append",
+    "iter", "into_iter", "next", "map", "filter", "collect", "fold",
+    "keys", "values", "items", "sort", "sort_by", "retain", "truncate",
+    "read", "write", "flush", "open", "close", "seek",
+    "parse", "format", "to_string", "as_str", "as_ref", "as_mut",
+    "split", "join", "trim", "replace", "find", "count", "add", "update",
+];
+
+fn snippet_calls_ident_kind(snippet: &str, ident: &str) -> (bool, bool) {
     if ident.is_empty() {
-        return false;
+        return (false, false);
     }
     let bytes = snippet.as_bytes();
     let pat = ident.as_bytes();
     let mut start = 0usize;
+    let mut any_call = false;
     while let Some(pos) = snippet[start..].find(ident) {
         let abs = start + pos;
         let prev_ok = abs == 0
@@ -103,6 +115,7 @@ pub(super) fn snippet_calls_ident(snippet: &str, ident: &str) -> bool {
             while p > 0 && (bytes[p - 1] == b' ' || bytes[p - 1] == b'\t') {
                 p -= 1;
             }
+            let preceded_by_dot = p > 0 && bytes[p - 1] == b'.';
             let kw_end = p;
             while p > 0 && (bytes[p - 1].is_ascii_alphanumeric() || bytes[p - 1] == b'_') {
                 p -= 1;
@@ -115,13 +128,20 @@ pub(super) fn snippet_calls_ident(snippet: &str, ident: &str) -> bool {
                     j += 1;
                 }
                 if j < bytes.len() && bytes[j] == b'(' {
-                    return true;
+                    any_call = true;
+                    if !preceded_by_dot {
+                        return (true, true);
+                    }
                 }
             }
         }
         start = abs + pat.len();
     }
-    false
+    (any_call, false)
+}
+
+pub(super) fn snippet_calls_ident(snippet: &str, ident: &str) -> bool {
+    snippet_calls_ident_kind(snippet, ident).0
 }
 
 pub(super) fn snippet_line_range(snippet: &str) -> Option<(u32, u32)> {
@@ -175,6 +195,11 @@ pub fn deps_for_snippet(
     let snip_body = snippet.map(|s| s.split_once('\n').map(|(_, rest)| rest).unwrap_or(s));
     let seen_path = idx_path.parent().unwrap_or(Path::new(".zincos")).join("seen.txt");
     let mut session_seen = if use_seen { load_seen(&seen_path) } else { HashSet::new() };
+    let imported_paths: HashSet<&str> = g.out_adj[fnode.id as usize]
+        .iter()
+        .filter(|&&(op, _)| op == Op::Import)
+        .map(|&(_, dst)| g.nodes[dst as usize].path.as_str())
+        .collect();
     let mut lines = Vec::new();
     let mut seen = HashSet::new();
     for &(op, dst) in &g.out_adj[fnode.id as usize] {
@@ -193,6 +218,24 @@ pub fn deps_for_snippet(
             }
             if let Some((s, e)) = snip_range {
                 if dn.line >= s && dn.line <= e {
+                    continue;
+                }
+            }
+        } else if op == Op::Call {
+            // Avoid heuristic cross-file collisions on short or ubiquitous stdlib/collection methods
+            // (e.g. `seen_rel.insert(...)` colliding with `insert@session/cache.rs`).
+            if dn.name.len() <= 2 {
+                continue;
+            }
+            if GENERIC_STDLIB_METHODS.contains(&dn.name.as_str())
+                && !imported_paths.contains(dn.path.as_str())
+            {
+                if let Some(body) = snip_body {
+                    let (_, non_dot) = snippet_calls_ident_kind(body, &dn.name);
+                    if !non_dot {
+                        continue;
+                    }
+                } else {
                     continue;
                 }
             }

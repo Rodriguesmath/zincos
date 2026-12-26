@@ -192,7 +192,7 @@ pub fn cmd_find_in_repo_with_opts(
     targets: &[PathBuf],
     opts: &FindOpts,
 ) -> Result<GrepOut, String> {
-    if pattern.is_empty() {
+    if pattern.is_empty() && opts.globs.is_empty() {
         return Err("empty pattern".to_string());
     }
     let canon_root = fs::canonicalize(repo_root)
@@ -202,7 +202,7 @@ pub fn cmd_find_in_repo_with_opts(
         .map(|s| s.to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    if needles.is_empty() {
+    if needles.is_empty() && opts.globs.is_empty() {
         return Err("empty pattern".to_string());
     }
     let effective_targets: Vec<PathBuf> = if targets.is_empty() {
@@ -256,7 +256,7 @@ pub fn cmd_find_in_repo_with_opts(
             continue;
         }
         let low = rel.to_lowercase();
-        if needles.iter().any(|n| low.contains(n.as_str())) {
+        if needles.is_empty() || needles.iter().any(|n| low.contains(n.as_str())) {
             hits.push(rel);
         }
     }

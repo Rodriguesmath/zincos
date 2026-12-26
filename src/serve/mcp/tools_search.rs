@@ -200,8 +200,9 @@ pub(super) fn handle_search_tool<S: RamStore>(
             .map(|g| g.out)
     }
     "zincos_find" => {
-        let pat = match req_str(args, "pattern") {
-            Ok(s) => s,
+        let pat = match opt_str(args, "pattern") {
+            Ok(Some(s)) => s,
+            Ok(None) => "",
             Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
         };
         let mut targets: Vec<PathBuf> = Vec::new();
@@ -283,6 +284,13 @@ pub(super) fn handle_search_tool<S: RamStore>(
                     ));
                 }
             }
+        }
+        if pat.is_empty() && globs.is_empty() {
+            return ToolDispatch::Early(mcp_error(
+                id,
+                -32602,
+                "missing required param 'pattern' (or supply 'glob'/'globs')",
+            ));
         }
         let explicit_repo = match parse_explicit_repo_arg(args) {
             Ok(r) => r,

@@ -577,3 +577,90 @@ fn regex_braced_quantifiers_and_find_all_glob() {
     assert!(all_no_vendor.out.contains("src/f54.rs"));
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn b05_context_marks_adjacent_matches_with_colon_in_literal_and_regex_and_m01_find_glob_only() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let repo = std::env::temp_dir().join(format!(
+        "zincos_b05_m01_{}_{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(repo.join("app/ui")).unwrap();
+    fs::create_dir_all(repo.join("db")).unwrap();
+    fs::write(
+        repo.join("app/ui/app.slint"),
+        "// header\nexport struct FirstRow { x: int }\nexport struct HistoryRow { y: int }\n// trailer\n",
+    )
+    .unwrap();
+    fs::write(repo.join("db/001_init.sql"), "CREATE TABLE users (id INT);\n").unwrap();
+
+    // B-05: adjacent matches L2 and L3 with -C 1 MUST BOTH render with `:` (never `-`) in regex AND literal modes.
+    let rx_out = cmd_grep_opts(
+        r"export (struct|component) \w+",
+        &repo.join("app/ui/app.slint"),
+        &GrepOpts {
+            regex: true,
+            context: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        rx_out.out.contains("1-// header")
+            && rx_out.out.contains("2:export struct FirstRow")
+            && rx_out.out.contains("3:export struct HistoryRow")
+            && rx_out.out.contains("4-// trailer"),
+        "regex -C 1 downgraded adjacent match:\n{}",
+        rx_out.out
+    );
+
+    let lit_out = cmd_grep_opts(
+        "export struct",
+        &repo.join("app/ui/app.slint"),
+        &GrepOpts {
+            context: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        lit_out.out.contains("1-// header")
+            && lit_out.out.contains("2:export struct FirstRow")
+            && lit_out.out.contains("3:export struct HistoryRow")
+            && lit_out.out.contains("4-// trailer"),
+        "literal -C 1 downgraded adjacent match:\n{}",
+        lit_out.out
+    );
+
+    // M-01: find with empty pattern + --glob "*.sql" succeeds and matches only .sql files.
+    let glob_only = cmd_find_in_repo_with_opts(
+        &repo,
+        &repo,
+        "",
+        &[PathBuf::from(".")],
+        &FindOpts {
+            globs: vec!["*.sql".to_string()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(glob_only.hits, 1);
+    assert!(glob_only.out.contains("db/001_init.sql"));
+    assert!(!glob_only.out.contains("app.slint"));
+
+    // Empty pattern without globs still fails.
+    assert!(cmd_find_in_repo_with_opts(
+        &repo,
+        &repo,
+        "",
+        &[PathBuf::from(".")],
+        &FindOpts::default()
+    )
+    .is_err());
+
+    let _ = fs::remove_dir_all(&repo);
+}

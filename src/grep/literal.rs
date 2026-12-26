@@ -1,5 +1,4 @@
 use super::{format_snippet, GrepMatch, GrepOpts, MAX_GREP_HITS_PER_FILE};
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -507,9 +506,8 @@ pub(super) fn grep_one_file(
     let mut match_idxs = Vec::new();
     let mut matches = Vec::new();
     let mut raw_est = 0usize;
-    let mut line_count = 0usize;
-    for (idx, line) in content.lines().enumerate() {
-        line_count = idx + 1;
+    let lines: Vec<&str> = content.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
         if line_matches_needles(line, needles, needle_bytes, all_ascii, opts.word) {
             match_idxs.push(idx);
             raw_est += rel.len() + line.len() + 6;
@@ -534,49 +532,16 @@ pub(super) fn grep_one_file(
     } else if opts.count_only {
         format!("{rel}: {file_hits}\n")
     } else {
-        let lines: Vec<&str> = if opts.context > 0 {
-            content.lines().collect()
-        } else {
-            Vec::new()
-        };
-        let mut buf = format!("{rel}\n");
-        let mut emitted_lines = HashSet::new();
-        if opts.context > 0 {
-            for &midx in match_idxs.iter().take(hit_cap) {
-                let lo = midx.saturating_sub(opts.context);
-                let hi = (midx + opts.context + 1).min(line_count);
-                for (li, line) in lines.iter().enumerate().take(hi).skip(lo) {
-                    if !emitted_lines.insert(li) {
-                        continue;
-                    }
-                    let (snip, cut) = format_snippet(line.trim(), opts.no_trunc);
-                    if cut {
-                        snip_trunc += 1;
-                    }
-                    let sep = if li == midx { ':' } else { '-' };
-                    buf.push_str(&format!("  {}{sep}{snip}\n", li + 1));
-                }
-            }
-        } else {
-            let mut cur_take = 0usize;
-            for (idx, line) in content.lines().enumerate() {
-                if cur_take >= hit_cap.min(file_hits) {
-                    break;
-                }
-                if match_idxs[cur_take] == idx {
-                    let (snip, cut) = format_snippet(line.trim(), opts.no_trunc);
-                    if cut {
-                        snip_trunc += 1;
-                    }
-                    buf.push_str(&format!("  {}:{snip}\n", idx + 1));
-                    cur_take += 1;
-                }
-            }
-        }
-        if file_hits > hit_cap {
-            buf.push_str(&format!("  +{}h\n", file_hits - hit_cap));
-            hit_trunc = true;
-        }
+        let (buf, st, ht) = super::render::render_hits_with_context(
+            rel,
+            &lines,
+            &match_idxs,
+            hit_cap,
+            opts.context,
+            opts.no_trunc,
+        );
+        snip_trunc = st;
+        hit_trunc = ht;
         buf
     };
     FileGrepRes {

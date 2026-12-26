@@ -118,6 +118,160 @@ pub(crate) fn cmd_eval(cases_path: &Path, idx_path: &Path) -> Result<String, Str
     ))
 }
 
+pub(crate) fn subcommand_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "b" | "build" => {
+            "usage: zincos b [dir] [-o idx] [-f|--force]\n\
+             \n\
+             Build or incrementally update the Z2C/ZINV3/ZBND1 index.\n\
+             Flags:\n\
+               -o <idx>    explicit output index path\n\
+               -f, --force force full rebuild even if mtimes match"
+        }
+        "q" | "query" => {
+            "usage: zincos q \"<dsl>\" [-i idx]\n\
+             \n\
+             Query the code graph DSL (e.g. a~b~c, *symbol, @file)."
+        }
+        "m" | "map" => {
+            "usage: zincos m [file|dir] [limit] [-b tokens]\n\
+             \n\
+             Skeleton / knapsack repository map."
+        }
+        "x" | "extract" => {
+            "usage: zincos x <file:sym|file:a-b|id> [--file p --sym s] [--lean] [--slice var] [--hint goal] [--deps] [-i idx]\n\
+             \n\
+             Extract exact symbol definitions, line ranges, or base36 IDs."
+        }
+        "ctx" => {
+            "usage: zincos ctx \"<task>\" | --from-stdin [-i idx] [-b tokens] [--depth 1|2|3] [--seen file]\n\
+             \n\
+             Build U-shape token-budgeted context pack with dependencies and signatures."
+        }
+        "sim" => {
+            "usage: zincos sim <symbol_or_term> [-i idx] [-n limit]\n\
+             \n\
+             RepoFuse analogy finder for similar symbols or modules."
+        }
+        "trace" => {
+            "usage: zincos trace [file] [-i idx]\n\
+             \n\
+             Map a stacktrace (from file or stdin) onto indexed graph symbols."
+        }
+        "log" => {
+            "usage: zincos log [file] [-n lines]\n\
+             \n\
+             Prune repetitive build/test logs (from file or stdin)."
+        }
+        "sig" => {
+            "usage: zincos sig <file...> [-b tokens] [--compact]\n\
+             \n\
+             Extract file signatures and types without function bodies."
+        }
+        "loc" => {
+            "usage: zincos loc \"<goal>\" [-i idx] [-n limit] [--coarse] [--json] [--exact] [--conf] [--seen file]\n\
+             \n\
+             Localize relevant files, ranked symbols, and line numbers."
+        }
+        "impact" => {
+            "usage: zincos impact [-i idx] [--topo] [git-diff-args...]\n\
+             \n\
+             Show change impact, callers, co-changed peers, and untested files for git diff."
+        }
+        "f" | "find" => {
+            "usage: zincos f [--json] [--hidden] [-a|--all] [--glob pat] [<pat>] [dir ...]\n\
+             \n\
+             Fast repo-relative file path search (case-insensitive substring, supports a|b and --glob without <pat>)."
+        }
+        "g" | "grep" => {
+            "usage: zincos g [-l|-c|-w|-s|-a|-E|--no-trunc] [--code] [--hidden] [--json] [-C n] [--glob pat] <pat> [dir|file ...]\n\
+             \n\
+             Compact literal search (case-insensitive substring by default; supports a|b alternation).\n\
+             Flags:\n\
+               -l          file paths only\n\
+               -c          hit counts per file\n\
+               -w          whole-word match ([A-Za-z0-9_] boundaries)\n\
+               -s          case-sensitive match (case-insensitive is default)\n\
+               -a, --all   disable per-file 6-hit cap (auto-on for single file)\n\
+               --code      exclude docs, *.md, tests, benchmarks, fixtures\n\
+               --hidden    include hidden files/dirs (still excludes .git, .gitignore, and secrets)\n\
+               --json      emit JSON object {hits, matches, output}\n\
+               -C <n>      show n lines of context around each hit (max 5)\n\
+               --glob <p>  include glob (or !<p> to exclude), repeatable\n\
+               -E, --regex opt-in safe regex (., [], *, +, ?, {m,n}, ^, $, \\b/\\B, |, (...), (?:...), \\d/\\w/\\s)\n\
+               --no-trunc  do not truncate matching lines at 120 chars\n\
+               --          end flags\n\
+             Exit codes: 0 = hits, 1 = 0 hits, 2 = error."
+        }
+        "d" | "diff" => {
+            "usage: zincos d [git-diff-args...]\n\
+             \n\
+             Compact token-budgeted git diff."
+        }
+        "anchor" => {
+            "usage: zincos anchor <file:line|file:sym>\n\
+             \n\
+             Return minimal unique edit anchor for file:line or file:symbol."
+        }
+        "mem" => {
+            "usage: zincos mem [add <err> <fix> | clear | <query>] [-f file]\n\
+             \n\
+             Episodic error->fix memory store."
+        }
+        "check" => {
+            "usage: zincos check [-i idx] -- <cmd...>\n\
+             \n\
+             Run a verification command and emit OK or compact log + stacktrace map."
+        }
+        "s" | "stats" => {
+            "usage: zincos s [-i idx] [--json]\n\
+             \n\
+             Print node/edge/file/size statistics for the index."
+        }
+        "init" => {
+            "usage: zincos init claude|gemini [--print]\n\
+             \n\
+             Append (or print) Zincos agent instructions for CLAUDE.md or GEMINI.md."
+        }
+        "serve" => {
+            "usage: zincos serve [-i idx] [--stdio | --sock <path> [--idle-sec n] | --batch <file> [--threads n]]\n\
+             \n\
+             Run RAM-resident JSONL query daemon."
+        }
+        "brief" => {
+            "usage: zincos brief \"<goal>\" [-i idx] [-n limit] [-b tokens]\n\
+             \n\
+             One-shot briefing combining loc + lean slice + compact signatures within budget."
+        }
+        "mcp" => {
+            "usage: zincos mcp [-i idx]\n\
+             \n\
+             Run RAM-resident MCP JSON-RPC 2.0 server over stdio."
+        }
+        "eval" => {
+            "usage: zincos eval <cases.jsonl> [-i idx]\n\
+             \n\
+             Evaluate local localization recall (Any@1/5/10, MRR) on JSONL cases."
+        }
+        "cf" => {
+            "usage: zincos cf <target> [-d depth] [-i idx]\n\
+             \n\
+             Simulate reverse-dependency blast radius, tests, co-change peers, and blind spots."
+        }
+        "temporal" => {
+            "usage: zincos temporal <path> [-n limit] [-i idx]\n\
+             \n\
+             Show co-change peers, commit message tokens, and recent git commits for a file."
+        }
+        "gain" => {
+            "usage: zincos gain\n\
+             \n\
+             Display cumulative token/byte savings logged by Zincos commands."
+        }
+        _ => return None,
+    })
+}
+
 pub(crate) fn print_help() {
     println!(
         "zincos b [dir] [-o idx] [-f|--force]                   build (incremental mtime)\n\

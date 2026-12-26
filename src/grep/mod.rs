@@ -54,6 +54,7 @@ mod find;
 mod literal;
 mod policy;
 mod regex;
+mod render;
 #[cfg(test)]
 mod tests;
 
@@ -150,17 +151,11 @@ fn cmd_grep_regex_in_repo(
         let Ok(content) = fs::read_to_string(full) else {
             continue;
         };
-        let lines: Vec<&str> = if opts.context > 0 {
-            content.lines().collect()
-        } else {
-            Vec::new()
-        };
-        let mut f_hits = 0usize;
-        let mut buf = String::new();
-        let mut last_emitted_line: Option<usize> = None;
-        for (idx, line) in content.lines().enumerate() {
+        let lines: Vec<&str> = content.lines().collect();
+        let mut match_idxs: Vec<usize> = Vec::new();
+        for (idx, line) in lines.iter().enumerate() {
             if rx.is_match(line) {
-                f_hits += 1;
+                match_idxs.push(idx);
                 if opts.collect_matches {
                     let column = rx.find_first_col(line).unwrap_or(1);
                     matches.push(GrepMatch {
@@ -169,37 +164,9 @@ fn cmd_grep_regex_in_repo(
                         column,
                     });
                 }
-                if !opts.files_only && !opts.count_only && f_hits <= hit_cap {
-                    if buf.is_empty() {
-                        buf.push_str(rel);
-                        buf.push('\n');
-                    }
-                    if opts.context > 0 {
-                        let start = idx.saturating_sub(opts.context);
-                        let end = (idx + opts.context + 1).min(lines.len());
-                        let from = match last_emitted_line {
-                            Some(prev) => start.max(prev + 1),
-                            None => start,
-                        };
-                        for (ci, ctx_line) in lines.iter().enumerate().take(end).skip(from) {
-                            let sep = if ci == idx { ':' } else { '-' };
-                            let (snip, cut) = format_snippet(ctx_line.trim(), opts.no_trunc);
-                            if cut {
-                                snip_trunc += 1;
-                            }
-                            buf.push_str(&format!("  {}{sep}{snip}\n", ci + 1));
-                            last_emitted_line = Some(ci);
-                        }
-                    } else {
-                        let (snip, cut) = format_snippet(line.trim(), opts.no_trunc);
-                        if cut {
-                            snip_trunc += 1;
-                        }
-                        buf.push_str(&format!("  {}:{snip}\n", idx + 1));
-                    }
-                }
             }
         }
+        let f_hits = match_idxs.len();
         if f_hits == 0 {
             continue;
         }
@@ -210,11 +177,17 @@ fn cmd_grep_regex_in_repo(
         } else if opts.count_only {
             out.push_str(&format!("{rel}: {f_hits}\n"));
         } else {
+            let (buf, st, ht) = render::render_hits_with_context(
+                rel,
+                &lines,
+                &match_idxs,
+                hit_cap,
+                opts.context,
+                opts.no_trunc,
+            );
+            snip_trunc += st;
+            hit_trunc |= ht;
             out.push_str(&buf);
-            if f_hits > hit_cap {
-                out.push_str(&format!("  +{}h\n", f_hits - hit_cap));
-                hit_trunc = true;
-            }
         }
     }
     let mut notes = Vec::new();

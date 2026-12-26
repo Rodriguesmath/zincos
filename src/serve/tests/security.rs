@@ -610,5 +610,28 @@ fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() 
         "memory add MUST NOT create fake .git directory in non-git dir"
     );
 
+    // 4. M-01: zincos_find with glob only (no pattern) works; missing both pattern and glob returns -32602.
+    fs::write(repo_a.join("schema.sql"), "SELECT 1;\n").unwrap();
+    let req_glob = format!(
+        r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"glob":"*.sql","repo":"{}"}}}}}}"#,
+        repo_a.display()
+    );
+    let resp_glob =
+        mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_glob).unwrap();
+    assert!(
+        resp_glob.contains("\"isError\":false") && resp_glob.contains("schema.sql"),
+        "find glob-only should succeed: {resp_glob}"
+    );
+    let req_empty_find = format!(
+        r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"repo":"{}"}}}}}}"#,
+        repo_a.display()
+    );
+    let resp_empty_find =
+        mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_empty_find).unwrap();
+    assert!(
+        resp_empty_find.contains("-32602"),
+        "find without pattern or glob must return -32602: {resp_empty_find}"
+    );
+
     let _ = fs::remove_dir_all(&parent);
 }

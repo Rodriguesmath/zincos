@@ -350,3 +350,16 @@ fn parse_build_args_supports_force_and_rejects_unknown_flags() {
     assert!(super::parse_build_args(&v(&["--bogus"])).is_err());
     assert!(super::parse_build_args(&v(&["-o"])).is_err());
 }
+
+#[test]
+fn b06_subcommand_help_covers_all_cli_commands() {
+    for cmd in [
+        "b", "build", "q", "query", "m", "map", "x", "extract", "ctx", "sim", "trace", "log",
+        "sig", "loc", "impact", "f", "find", "g", "grep", "d", "diff", "anchor", "mem", "check",
+        "s", "stats", "init", "serve", "brief", "mcp", "eval", "cf", "temporal", "gain",
+    ] {
+        let help = super::subcommand_help(cmd).unwrap_or_else(|| panic!("missing help for {cmd}"));
+        assert!(help.starts_with("usage: zincos "), "bad help header for {cmd}: {help}");
+    }
+    assert!(super::subcommand_help("nonexistent_cmd").is_none());
+}

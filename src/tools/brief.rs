@@ -106,8 +106,9 @@ pub fn cmd_impact_from_bytes(
     topo: bool,
 ) -> Result<String, String> {
     let g = Graph::load_from_bytes(idx_bytes).map_err(|e| format!("load:{e}"))?;
+    let inferred_root = crate::security::infer_repo_root(idx_path).filter(|p| p.is_dir());
     let mut cmd = Command::new("git");
-    if let Some(root) = crate::security::infer_repo_root(idx_path).filter(|p| p.is_dir()) {
+    if let Some(ref root) = inferred_root {
         cmd.current_dir(root);
     }
     cmd.arg("diff").arg("--name-only").args(git_args);
@@ -151,6 +152,16 @@ pub fn cmd_impact_from_bytes(
                     if pos < *entry {
                         *entry = pos;
                     }
+                }
+            }
+            if !has_test {
+                let full_p = inferred_root
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(&node.path);
+                if crate::predict::has_inline_rust_tests(&full_p) {
+                    tests.insert(format!("{} (inline #[cfg(test)])", node.path));
+                    has_test = true;
                 }
             }
             if !has_test && !g.is_noise_node(node.id) {

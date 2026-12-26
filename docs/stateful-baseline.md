@@ -1,50 +1,99 @@
-# Zincos — Stateful Context: Baseline e Auditoria (Etapa 00)
+# Zincos Stateful Context — Gate 0: Baseline e Reconciliação Arquitetural
 
 **Data:** 2026-12-25  
-**HEAD:** `6eb36e6f050d22d97f68a529a861c16c1a492f39` (`perf(mcp): run zincos_ctx and zincos_impact from RamIndex in-memory bytes`)  
-**Árvore de trabalho:** limpa (`git status -s` vazio)  
+**HEAD congelado:** `37f36a68c45ca2a5c79191d7e4755524aba990b3`  
+**Branch:** `main` (`git status -s` limpo antes da atualização deste documento)  
 **Toolchain:** `rustc 1.99.1 (58cf8f9c3 2026-10-13)` | `cargo 1.99.1 (5f94df478 2026-08-27)`  
-**Dependências:** 0 crates externas (`Cargo.toml`, Rust `std` puro); 19.032 LOC em `src/*.rs`.
+**Dependências externas:** `0` (`Cargo.toml` e `Cargo.lock` sem crates externas nem transitivas)
 
 ---
 
-## 1. Comandos Reproduzíveis e Testes Existentes
+## 1. Estado do Repositório e Commits Relacionados
 
-- `git rev-parse HEAD` → `6eb36e6f050d22d97f68a529a861c16c1a492f39`
-- `cargo test` → **91 passed; 0 failed; 0 ignored** (`0.05s`)
-  - 1 aviso de compilação pré-existente (`dead_code` em `src/intel.rs:1987`, `pub fn query_hist_boost`).
-- Nenhuma mudança semântica realizada nesta etapa.
-
----
-
-## 2. Mapeamento do Estado Atual no HEAD (`6eb36e6`)
-
-| Subsistema | Arquivos / Símbolos Reais | Comportamento Atual |
-| :--- | :--- | :--- |
-| **Indexação & Publicação** | `src/scan.rs` (`scan_dir_with_inv`), `src/graph.rs` (`Graph::save`, `atomic_write`, `load_from_bytes`), `src/serve.rs` (`write_bundle`) | Gera `Z2C`, `.inv` (`ZINV3`), `.ninv`, `.hist` e `ZBND1` atômico (`.tmp.<pid>.<ns>` + `rename`). |
-| **Recuperação & Ranking** | `src/tools.rs` (`cmd_loc`, `cmd_loc_ram`, `cmd_loc_mem`, `cmd_brief_from_loc_opts`, `cmd_extract`, `cmd_impact_from_bytes`), `src/intel.rs` (`cmd_ctx_from_bytes`), `src/grep.rs` | BM25F + PPR + `.hist`, `exact: bool`, `concise: bool`, `rank`/`per_file` no `grep`, `test_intent`. |
-| **Cache & Pool em RAM** | `src/serve.rs` (`RamIndex`, `RamPool`, `MappedBuf`), `src/session.rs` (`CompositionalCache`) | `RamPool` LRU até 4 repos em RAM (`mmap` `ZBND1`); `RamIndex::cache` (256 queries); `CompositionalCache` (512 entradas / 4 MiB, invalida por `index_gen` e `file_mtime_ns`). |
-| **Reload & Geração** | `src/serve.rs` (`RamIndex::check_reload`, `load_with_generation`, `sync_session_from_ram`), `src/session.rs` (`SessionState::repo_gens`, `IndexState`) | `RamIndex::generation: u64` em memória e `repo_gens: FxHashMap<String, u64>` no `SessionState`; formatos `Z2C`/`ZBND1` em disco não armazenam `generation`. |
-| **Sessão, Ledger & Delta** | `src/session.rs` (`SessionState`, `ContextLedger`, `EvidenceRecord`, `DeltaStatus`), `src/serve.rs` (`mcp_handle_line_pooled`) | Sessão única implícita no processo `serve_mcp`; `ContextLedger` (cap `4096` entradas) rastreia `(repo, path, symbol, line_range)` por `file_mtime_ns` e `index_gen`, devolvendo texto filtrado + rodapé `[delta: ...]` quando `delta=true`. |
-| **MCP & Planejamento** | `src/serve.rs` (`serve_mcp`, `mcp_tools_list_json`, `zincos_session`), `src/planner.rs`, `src/predict.rs` | JSON-RPC 2.0 sobre stdio; `zincos_session` (`status`/`reset`/`save`/`load`); `plan`, `prefetch`, `zincos_counterfactual`, `zincos_temporal`, `zincos_memory`. |
-
----
-
-## 3. Estados Implícitos e Lacunas para a Spec Stateful (Etapas 01–08)
-
-Reconciliando o `HEAD` real com a especificação normativa (`zincos-stateful-context-spec.md`):
-
-1. **Identidade de Geração (Etapa 01):** `generation` existe apenas em RAM (`RamIndex::generation` / `SessionState::repo_gens`), sendo perdida entre processos e não persistida no cabeçalho de `Z2C`/`ZBND1` nem derivada de revisão verificável do índice.
-2. **Ciclo de Vida de Sessão & Sequência (Etapa 02):** `serve_mcp` usa uma única instância `SessionState::new("mcp-stdio")` sem abertura/fechamento explícito de múltiplas sessões isoladas, sem `SessionId(u64)` múltiplo, sem TTL/expiração, sem erro explícito para sessão desconhecida/expirada e sem `ResponseSeq(u64)` monotônico por sessão.
-3. **Session Ledger & Orçamento (Etapa 03):** `ContextLedger` atual limita apenas número de entradas (`MAX_LEDGER_ENTRIES = 4096`), **não** possui orçamento em bytes (`accounted_bytes` / `max_bytes` com eviction), registra antes/durante a montagem de linhas sem atomicidade de entrega confirmada, e `check_and_record` muta o ledger durante a filtragem.
-4. **Context Delta & Protocolo (Etapa 04):** não existe diff estruturado (`added`, `updated`, `removed`, `unchanged_count`, `mode: full|delta`, `sequence`, `requires_resync`), nem confirmação por sequência anterior (`ack_seq` / `client_seq`) ou resync automático quando há perda/descompasso.
-5. **Invalidação & Revisão Determinística (Etapa 05):** hoje a revisão de conteúdo depende apenas de `file_mtime_ns` (granularidade de filesystem) + `index_gen` em RAM; não há hash/revisão de conteúdo verificável nem gatilho de `requires_resync` obrigatório quando a continuidade falha.
-6. **Limites, Concorrência & Observabilidade (Etapa 06):** não há limites configuráveis de número de sessões simultâneas / bytes totais nem métricas agregadas dedicadas de protocolo stateful (resyncs, expirations, bytes evicted).
+- **Commit-base pré-runtime:** `6712320` (`feat(grep): add -a/--all flag and auto-uncap single-file searches`)
+- **Commits relacionados (11 commits sobre `6712320`):**
+  - `e5dff21` — Fase 1: `src/session.rs` (`SessionState`, `ContextLedger`, `IndexState`), geração monotônica, `atomic_write`, MCP `delta`.
+  - `b692fce` — Fase 2: `src/planner.rs`, `CompositionalCache`, `TaskMemoryStore`, MCP `plan` e `zincos_memory`.
+  - `f9268ce` — Fase 3: `src/predict.rs` (`prefetch`, `simulate_counterfactual`, `temporal_profile`, `adapt_plan`).
+  - `e73b837` — Fase 4: CLI `cf`/`temporal`, MCP `zincos_session`, `docs/CONTEXT_RUNTIME.md`.
+  - `fd2822f` — Fix de escopo por query em `apply_delta_loc`.
+  - `9b6d440` — `zincos_brief` em `RamIndex`, `zincos_sig` em `CompositionalCache`, `is_non_test_noise`.
+  - `432aabd` — Flags opt-in `exact` (`loc`) e `rank`/`per_file` (`grep`).
+  - `5cced16` — Flag opt-in `exact` em `zincos_brief`.
+  - `cee3660` — `concise` em `brief`, auto-`exact` via `Planner`, `SKIP_DIRS` worktrees, `RamPool` LRU (4 repos), TSV `save_to_tsv`/`load_from_tsv`.
+  - `6eb36e6` — `zincos_ctx` e `zincos_impact` via `RamIndex::idx_bytes` + `hist_str`.
+  - `37f36a6` — Etapas 00–08 Stateful Context (`IndexIdentity`, `SessionManager`, `inspect_delta`/`commit_delivered` + `MAX_LEDGER_BYTES`, `DeltaEnvelope` + `ack_seq`, `file_content_revision` + `resync_required`, `SessionLimits` + `metrics`, docs).
+- **Documentação vs. Implementação:**
+  - `docs/stateful-context-roadmap.md` **não existe** no repositório (`docs/` contém `CONTEXT_RUNTIME.md`, `stateful-baseline.md`, `stateful-benchmark.md`, `hypotheses_150.md`, `figures/`). A especificação usada foi `/home/rodrigues/Downloads/zincos-stateful-context-spec.md`.
+  - Implementação efetiva reside em `src/session.rs` (3.395L diff líquido), `src/serve.rs`, `src/planner.rs`, `src/predict.rs`, `src/tools.rs`, `src/graph.rs`, `src/intel.rs`, `src/grep.rs`, `src/scan.rs`, `src/main.rs`.
 
 ---
 
-## 4. Decisões a Validar antes das Próximas Etapas
+## 2. Inventário do Runtime Residente & Reload Transacional (`src/serve.rs`)
 
-1. Manter o formato texto atual quando `delta=true` para compatibilidade retroativa, introduzindo envelope/modo stateful estruturado (`protocol_version: 1`, `session_id`, `sequence`, `mode`) via parâmetro/tool opt-in (ou `session_id` explícito).
-2. `removed` só deve ser emitido quando o escopo da consulta for explicitamente delimitado (nunca inferido globalmente entre consultas distintas).
-3. Evitar `HashMap` com `RandomState` como identidade entre processos; chaves e revisões determinísticas usam strings canônicas / FNV-1a / tamanho+mtime+hash de conteúdo.
+- **`RamIndex` (`src/serve.rs:201`):** mantém `idx_path`, `bnd_path`, `mtime`, `bundle: Option<(MappedBuf, BundleSpans)>`, `ram_fg: Option<OwnedFastLoc>`, `ram_inv: Option<FlatInv3>`, `ram_scratch: Option<RamScratch>`, buffers fallback (`idx_fallback`, `inv_fallback`, `ninv_fallback`, `hist_fallback`), `cache: FxHashMap<String, String>` (256 entradas), `reloads`, `generation: u64` e `fingerprint: u64`.
+- **`RamPool` (`src/serve.rs:952`):** pool LRU de até `4` `RamIndex` simultâneos (`RamStore` trait), evitando descarte ao alternar repositórios no `serve_mcp`.
+- **`MappedBuf` (`src/serve.rs:128-195`):** `mmap` read-only (`MAP_PRIVATE`) sobre `ZBND1` (únicos `unsafe` de `serve.rs`, pré-existentes desde `6712320`).
+- **Publicação do bundle (`write_bundle`, `src/serve.rs:31`) e `Graph::save` (`src/graph.rs`):** escrita atômica via `OpenOptions::create_new(true)` (`.tmp.<pid>.<ns>`) + `rename` + limpeza em erro.
+- **Reload transacional (`RamIndex::reload`, `src/serve.rs:269` & `check_reload`, `L259`):**
+  - Valida `OwnedFastLoc::from_bytes` e `FlatInv3::from_zinv3_bytes` e calcula `fingerprint` FNV-1a em variáveis locais **antes** de mutar `self`.
+  - Em falha de leitura/parsing, retorna `Err(...)` preservando integralmente `generation`, `fingerprint`, `bundle`, `ram_fg`, `ram_inv` e `cache` anteriores, e `serve.rs` marca `session.mark_resync_required(&repo_key)`.
+  - Em reload com bytes idênticos (`new_fingerprint == self.fingerprint`), apenas atualiza `mtime` sem incrementar `generation` nem limpar `cache` (idempotente).
+  - `mtime` atua apenas como gatilho de verificação; a identidade é `(IndexGeneration, content_fingerprint)`.
+
+---
+
+## 3. Mapa das Ferramentas MCP (`mcp_tools_list_json`, `src/serve.rs:730`)
+
+| Tool | Usa `RamIndex`/`RamPool` | Abre/Reconstrói Índice | Acesso Direto a Disco | Usa Cache | Saída | Participa do Ledger |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `zincos_brief` | Sim (`RamIndex::loc_with_opts`) | Sim (`ensure_mcp_idx` + auto-rebuild) | Sim (`SLICE`/`SIG` + `file_content_revision`) | `RamIndex::cache` + `CompositionalCache` | Texto ou `DeltaEnvelope` JSON | Sim (`delta`/`envelope`) |
+| `zincos_loc` | Sim (`RamIndex::loc_with_opts`) | Sim (`ensure_mcp_idx` + auto-rebuild) | `file_mtime_ns` / `file_content_revision` | `RamIndex::cache` | Texto ou `DeltaEnvelope` JSON | Sim (`delta`/`envelope`) |
+| `zincos_ctx` | Sim (`idx_bytes` + `hist_str`) | Sim (`ensure_mcp_idx`) | `file_mtime_ns` / `file_content_revision` | `CompositionalCache` | Texto ou `DeltaEnvelope` JSON | Sim (`delta`/`envelope`) |
+| `zincos_extract` | Não (lê arquivo alvo; `b36` via `Graph::load`) | Não | Sim (`tools::cmd_extract`) | Não (pula se `Cached` em `delta=true`) | Texto ou `DeltaEnvelope` JSON | Sim (`delta`/`envelope`) |
+| `zincos_sig` | Não | Não | Sim (`tools::cmd_sig_opts`) | `CompositionalCache` (`compact=true`) | Texto | Não |
+| `zincos_impact` | Sim (`idx_bytes` + `hist_str`) | Não | Sim (`git diff`) | Não | Estrutural | Não |
+| `zincos_counterfactual` | Sim (`fast_loc` + `hist_str`) | Fallback `load_fast_loc` | Não (em RAM) | Não | Estrutural | Não |
+| `zincos_temporal` | Sim (`hist_str`) | Fallback `.hist` | Sim (`git log -- <path>`) | Não | Temporal | Não |
+| `zincos_memory` | Não | Não | Sim (`task_mem.tsv` atômico) | Memória em RAM | Texto | Não (memória isolada) |
+| `zincos_session` | Consulta `slot_count` | Não | Opcional (`save`/`load` TSV) | Não | Ciclo de vida / métricas | Gerencia sessão/ledger |
+| `zincos_grep` | Não | Não | Sim (`cmd_grep_opts`) | Não | Texto | Não |
+| `zincos_find` | Não | Não | Sim (`cmd_find`) | Não | Texto | Não |
+| `zincos_anchor` | Não | Não | Sim (`cmd_anchor`) | Não | Estrutural | Não |
+
+- **Troca de repositórios (`mcp_handle_line_managed`, `src/serve.rs:1963`):** utiliza `RamPool` (LRU até 4 repos), sem sobrescrever o `RamIndex` anterior ao alternar entre até 4 projetos.
+
+---
+
+## 4. Máquinas de Estado e Equivalentes Stateful (`src/session.rs`, `src/serve.rs`)
+
+- **Identidade & Geração:** `IndexGeneration(u64)`, `IndexIdentity { repo_key, generation, content_fingerprint }`, `IndexState::{Empty, Loading, Ready, Failed}`.
+- **Sessão & Ciclo de Vida:** `SessionId(u64)`, `ResponseSeq(u64)`, `SessionState`, `SessionManager` (`open`, `get_mut`, `close`, TTL, `SessionLimits`, `SessionManagerMetrics`, `SessionLookupError::{Unknown, Expired}`).
+- **Ledger & Revisão:** `ContextLedger` (orçamento duplo `max_entries=4096`, `max_bytes=16 MiB`, `accounted_bytes`, `evictions`), `EvidenceRecord` (`content_revision: u64`, `file_mtime_ns`, `index_gen`, `scope`), registro em duas fases (`inspect_delta` + `commit_delivered`).
+- **Context Delta:** `DeltaMode::{Full, Delta}`, `DeltaEnvelope` (`protocol_version: 1`, `generation`, `sequence`, `mode`, `scope`, `added`, `updated`, `removed`, `unchanged_count`, `requires_resync`), validação de `ack_seq` e `resync_required`.
+
+---
+
+## 5. Restrições Arquiteturais e Divergências com a SPEC
+
+- **0 crates externas e 0 dependências transitivas** (`Cargo.toml` / `Cargo.lock`).
+- **0 novos blocos `unsafe`** em relação a `6712320` (apenas os pré-existentes em `main.rs:29`, `serve.rs:128,130,158,181,192`, `grep.rs:88,138,182,206,1184,1186`).
+- **Stateless, ranking e CLI preservados** (todos os recursos stateful são opt-in via `sid` / `delta` / `envelope`).
+- **Divergências residuais encontradas na auditoria:**
+  1. `docs/stateful-context-roadmap.md` não existe no repositório (apenas o arquivo externo `/home/rodrigues/Downloads/zincos-stateful-context-spec.md`).
+  2. `initialize` do MCP não anuncia negociação formal de capacidade stateful (`capabilities.experimental`).
+  3. `IndexGeneration` não é gravado nos cabeçalhos binários `Z2C`/`ZBND1` em disco (vive em `RamIndex`/`SessionManager` + TSV opcional).
+  4. `zincos_extract` (no modo `b36` sem caminho) ainda usa `Graph::load` do disco em `tools::cmd_extract`.
+  5. 1 aviso pré-existente de `dead_code` em `src/intel.rs:1987` (`query_hist_boost`).
+
+---
+
+## 6. Baseline Executável (Resultados Reais)
+
+| Comando | Resultado Real |
+| :--- | :--- |
+| `cargo check --all-targets` | Exit `0` (1 aviso `dead_code` em `src/intel.rs:1987`) |
+| `cargo test` | **121 passed; 0 failed; 0 ignored** (`0.10s`) |
+| `cargo clippy --all-targets` | Exit `0` (53 warnings bin + 2 test-only; **0** em `serve.rs` e `session.rs`) |
+
+**Recomendação:** Como o `HEAD` (`37f36a6`) já contém a implementação completa das Etapas 01–08, nenhuma reimplementação básica da Etapa 01 é necessária; eventuais próximos ajustes devem focar apenas nas divergências residuais listadas na Seção 5 (negociação de capacidade em `initialize`, persistência opcional de geração em `ZBND1`, ou remoção do `dead_code` em `src/intel.rs:1987`).

@@ -183,6 +183,8 @@ fn format_evidence_id(
 #[derive(Debug)]
 pub struct ContextLedger {
     records: FxHashMap<EvidenceKey, EvidenceRecord>,
+    scope_members: FxHashMap<(String, String), FxHashSet<EvidenceKey>>,
+    record_scopes: FxHashMap<EvidenceKey, FxHashSet<String>>,
     bytes_delivered: usize,
     bytes_saved: usize,
     queries_count: u64,
@@ -204,6 +206,8 @@ impl ContextLedger {
     pub fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             records: FxHashMap::default(),
+            scope_members: FxHashMap::default(),
+            record_scopes: FxHashMap::default(),
             bytes_delivered: 0,
             bytes_saved: 0,
             queries_count: 0,
@@ -211,6 +215,54 @@ impl ContextLedger {
             max_bytes,
             accounted_bytes: 0,
             evictions: 0,
+        }
+    }
+
+    fn detach_key_from_all_scopes(&mut self, key: &EvidenceKey) {
+        if let Some(scopes) = self.record_scopes.remove(key) {
+            for sc in scopes {
+                let scope_key = (key.0.clone(), sc);
+                if let Some(members) = self.scope_members.get_mut(&scope_key) {
+                    members.remove(key);
+                    if members.is_empty() {
+                        self.scope_members.remove(&scope_key);
+                    }
+                }
+            }
+        }
+    }
+
+    fn scope_count_for_key(&self, key: &EvidenceKey) -> usize {
+        self.record_scopes.get(key).map_or(0, FxHashSet::len)
+    }
+
+    fn replace_scope_membership(
+        &mut self,
+        repo: &str,
+        scope: &str,
+        next_keys: FxHashSet<EvidenceKey>,
+    ) {
+        let scope_key = (repo.to_owned(), scope.to_owned());
+        if let Some(prev_keys) = self.scope_members.remove(&scope_key) {
+            for old_key in prev_keys {
+                if !next_keys.contains(&old_key) {
+                    if let Some(scopes) = self.record_scopes.get_mut(&old_key) {
+                        scopes.remove(scope);
+                        if scopes.is_empty() {
+                            self.record_scopes.remove(&old_key);
+                        }
+                    }
+                }
+            }
+        }
+        if !next_keys.is_empty() {
+            for key in &next_keys {
+                self.record_scopes
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(scope.to_owned());
+            }
+            self.scope_members.insert(scope_key, next_keys);
         }
     }
 
@@ -227,6 +279,7 @@ impl ContextLedger {
                     .accounted_bytes
                     .saturating_sub(removed.bytes_delivered);
                 self.evictions = self.evictions.saturating_add(1);
+                self.detach_key_from_all_scopes(&k);
                 return true;
             }
         }
@@ -284,7 +337,17 @@ impl ContextLedger {
     /// Commits previously inspected evidence deliveries, updating accounting and enforcing caps.
     #[allow(dead_code)]
     pub fn commit_delivered(&mut self, items: Vec<PendingEvidence>) {
+        let mut scoped_batches: FxHashMap<(String, String), FxHashSet<EvidenceKey>> =
+            FxHashMap::default();
+
         for item in items {
+            if let Some(sc) = item.scope.as_ref() {
+                scoped_batches
+                    .entry((item.key.0.clone(), sc.clone()))
+                    .or_default()
+                    .insert(item.key.clone());
+            }
+
             if item.status == DeltaStatus::Cached {
                 self.bytes_saved = self.bytes_saved.saturating_add(item.bytes);
                 if let Some(rec) = self.records.get_mut(&item.key) {
@@ -302,6 +365,7 @@ impl ContextLedger {
                 if let Some(old) = self.records.remove(&item.key) {
                     self.accounted_bytes =
                         self.accounted_bytes.saturating_sub(old.bytes_delivered);
+                    self.detach_key_from_all_scopes(&item.key);
                 }
                 continue;
             }
@@ -361,6 +425,14 @@ impl ContextLedger {
                 },
             );
         }
+
+        for ((repo, scope), keys) in scoped_batches {
+            let retained: FxHashSet<EvidenceKey> = keys
+                .into_iter()
+                .filter(|k| self.records.contains_key(k))
+                .collect();
+            self.replace_scope_membership(&repo, &scope, retained);
+        }
     }
 
     /// Checks whether an evidence slice is fresh, stale, or unseen, updating ledger accounting.
@@ -400,19 +472,26 @@ impl ContextLedger {
                 true
             }
         });
+        self.scope_members.retain(|(r, _), _| r != repo);
+        self.record_scopes.retain(|k, _| k.0 != repo);
     }
 
     /// Removes all recorded evidence entries matching `(repo, path)` and updates `accounted_bytes`.
     #[allow(dead_code)]
     pub fn invalidate_path(&mut self, repo: &str, path: &str) {
+        let mut removed_keys = Vec::new();
         self.records.retain(|k, rec| {
             if k.0 == repo && k.1 == path {
                 self.accounted_bytes = self.accounted_bytes.saturating_sub(rec.bytes_delivered);
+                removed_keys.push(k.clone());
                 false
             } else {
                 true
             }
         });
+        for key in &removed_keys {
+            self.detach_key_from_all_scopes(key);
+        }
     }
 
     /// Removes recorded evidence entries matching `keys` and updates `accounted_bytes`.
@@ -424,17 +503,19 @@ impl ContextLedger {
                     .accounted_bytes
                     .saturating_sub(removed.bytes_delivered);
             }
+            self.detach_key_from_all_scopes(key);
         }
     }
 
     /// Returns deterministically sorted `(id, EvidenceKey)` pairs for `repo` tagged with `scope`.
     #[allow(dead_code)]
     pub fn scoped_ids_for_repo(&self, repo: &str, scope: &str) -> Vec<(String, EvidenceKey)> {
-        let mut out: Vec<(String, EvidenceKey)> = self
-            .records
+        let Some(members) = self.scope_members.get(&(repo.to_owned(), scope.to_owned())) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, EvidenceKey)> = members
             .iter()
-            .filter(|(_, rec)| rec.repo == repo && rec.scope.as_deref() == Some(scope))
-            .map(|(k, rec)| (rec.id.clone(), k.clone()))
+            .filter_map(|k| self.records.get(k).map(|rec| (rec.id.clone(), k.clone())))
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
@@ -1683,7 +1764,9 @@ pub fn compute_context_delta_checked(
         for (id, key) in ledger.scoped_ids_for_repo(repo, sc) {
             if !current_ids.contains(&id) {
                 removed.push(id);
-                removed_keys.push(key);
+                if ledger.scope_count_for_key(&key) <= 1 {
+                    removed_keys.push(key);
+                }
             }
         }
     }
@@ -3391,5 +3474,191 @@ mod tests {
             m2.active_sessions as u64 + m2.total_closed + m2.total_expired + m2.total_evicted
         );
         assert!(m2.total_evicted > 0);
+    }
+
+    #[test]
+    fn gate2_adversarial_eviction_replay_and_overlapping_scopes() {
+        let make_item = |path: &str, mtime: u128, payload: &str| ScopedEvidenceInput {
+            path: path.to_owned(),
+            symbol: None,
+            line_range: None,
+            file_mtime_ns: Some(mtime),
+            content_revision: 1,
+            payload: payload.to_owned(),
+        };
+
+        // 1. Evicted evidence never yields false unchanged.
+        let mut ledger = ContextLedger::with_limits(2, 1024);
+        let item_a = make_item("a.rs", 10, "fn a() {}");
+        let item_b = make_item("b.rs", 20, "fn b() {}");
+        let item_c = make_item("c.rs", 30, "fn c() {}");
+
+        let (env1, p1, r1) = compute_context_delta_checked(
+            &ledger,
+            "repo",
+            1,
+            0,
+            None,
+            false,
+            false,
+            None,
+            &[item_a.clone(), item_b.clone()],
+        );
+        assert_eq!(env1.added.len(), 2);
+        ledger.commit_delivered(p1);
+        ledger.remove_keys(&r1);
+
+        // Bump item_b hits so item_a is deterministically evicted when item_c arrives.
+        let (env2, p2, r2) = compute_context_delta_checked(
+            &ledger,
+            "repo",
+            1,
+            1,
+            Some(1),
+            false,
+            false,
+            None,
+            std::slice::from_ref(&item_b),
+        );
+        assert_eq!(env2.unchanged_count, 1);
+        ledger.commit_delivered(p2);
+        ledger.remove_keys(&r2);
+
+        let (env3, p3, r3) = compute_context_delta_checked(
+            &ledger,
+            "repo",
+            1,
+            2,
+            Some(2),
+            false,
+            false,
+            None,
+            std::slice::from_ref(&item_c),
+        );
+        assert_eq!(env3.added.len(), 1);
+        ledger.commit_delivered(p3);
+        ledger.remove_keys(&r3);
+
+        assert_eq!(ledger.summary().entries, 2);
+        assert_eq!(ledger.summary().evictions, 1);
+        assert!(!ledger.has_path("repo", "a.rs"));
+        assert!(ledger.has_path("repo", "b.rs"));
+        assert!(ledger.has_path("repo", "c.rs"));
+
+        let (env_evicted, _, _) = compute_context_delta_checked(
+            &ledger,
+            "repo",
+            1,
+            3,
+            Some(3),
+            false,
+            false,
+            None,
+            std::slice::from_ref(&item_a),
+        );
+        assert_eq!(env_evicted.mode, DeltaMode::Delta);
+        assert!(!env_evicted.requires_resync);
+        assert_eq!(env_evicted.unchanged_count, 0);
+        assert!(env_evicted.updated.is_empty());
+        assert_eq!(env_evicted.added.len(), 1);
+        assert_eq!(env_evicted.added[0].path, "a.rs");
+
+        // 2. Overlapping scopes ("s1" vs "s2"): zero cross-scope deletion.
+        let mut scoped_ledger = ContextLedger::default();
+        let (_, p_s1, r_s1) = compute_context_delta_checked(
+            &scoped_ledger,
+            "repo",
+            1,
+            0,
+            None,
+            false,
+            false,
+            Some("s1"),
+            std::slice::from_ref(&item_a),
+        );
+        scoped_ledger.commit_delivered(p_s1);
+        scoped_ledger.remove_keys(&r_s1);
+
+        let (_, p_s2, r_s2) = compute_context_delta_checked(
+            &scoped_ledger,
+            "repo",
+            1,
+            1,
+            Some(1),
+            false,
+            false,
+            Some("s2"),
+            std::slice::from_ref(&item_a),
+        );
+        scoped_ledger.commit_delivered(p_s2);
+        scoped_ledger.remove_keys(&r_s2);
+
+        let (env_s1_upd, p_s1_upd, r_s1_upd) = compute_context_delta_checked(
+            &scoped_ledger,
+            "repo",
+            1,
+            2,
+            Some(2),
+            false,
+            false,
+            Some("s1"),
+            std::slice::from_ref(&item_b),
+        );
+        assert_eq!(env_s1_upd.removed, vec!["repo::a.rs".to_owned()]);
+        assert_eq!(env_s1_upd.added.len(), 1);
+        assert_eq!(env_s1_upd.added[0].path, "b.rs");
+        scoped_ledger.commit_delivered(p_s1_upd);
+        scoped_ledger.remove_keys(&r_s1_upd);
+
+        let (env_s2_after, _, _) = compute_context_delta_checked(
+            &scoped_ledger,
+            "repo",
+            1,
+            3,
+            Some(3),
+            false,
+            false,
+            Some("s2"),
+            std::slice::from_ref(&item_a),
+        );
+        assert_eq!(env_s2_after.mode, DeltaMode::Delta);
+        assert!(!env_s2_after.requires_resync);
+        assert_eq!(env_s2_after.unchanged_count, 1);
+        assert!(env_s2_after.removed.is_empty());
+        assert!(env_s2_after.added.is_empty());
+
+        let (env_s1_next, _, _) = compute_context_delta_checked(
+            &scoped_ledger,
+            "repo",
+            1,
+            4,
+            Some(4),
+            false,
+            false,
+            Some("s1"),
+            std::slice::from_ref(&item_b),
+        );
+        assert!(env_s1_next.removed.is_empty());
+        assert_eq!(env_s1_next.unchanged_count, 1);
+
+        // 3. ACK variants (absent, delayed/replay, future/invalid) at current_seq == 2.
+        for ack in [None, Some(1), Some(99)] {
+            let (env_ack, _, _) = compute_context_delta_checked(
+                &scoped_ledger,
+                "repo",
+                1,
+                2,
+                ack,
+                false,
+                false,
+                None,
+                std::slice::from_ref(&item_a),
+            );
+            assert!(env_ack.requires_resync);
+            assert_eq!(env_ack.mode, DeltaMode::Full);
+            assert_eq!(env_ack.sequence, 3);
+            assert_eq!(env_ack.unchanged_count, 0);
+            assert_eq!(env_ack.added.len(), 1);
+        }
     }
 }

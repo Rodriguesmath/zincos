@@ -1998,7 +1998,7 @@ fn mcp_handle_line_store<S: RamStore>(
 
     match method {
         "initialize" => Some(format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"zincos","version":"{}"}}}}}}"#,
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}},"experimental":{{"statefulContext":{{"protocolVersion":1,"sessionTool":"zincos_session","envelopeParams":["sid","envelope","ack_seq","mode","scope"]}}}}}},"serverInfo":{{"name":"zincos","version":"{}"}}}}}}"#,
             env!("CARGO_PKG_VERSION")
         )),
         "ping" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)),
@@ -3185,7 +3185,7 @@ mod tests {
             fake_idx,
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
         ).unwrap();
-        assert!(init.contains("\"protocolVersion\":\"2024-11-05\"") && init.contains("\"id\":1"));
+        assert!(init.contains("\"protocolVersion\":\"2024-11-05\"") && init.contains("\"statefulContext\"") && init.contains("\"id\":1"));
         assert!(mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let list = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"#).unwrap();
         assert!(list.contains("zincos_loc") && list.contains("zincos_sig") && list.contains("zincos_extract") && list.contains("\"delta\"") && list.contains("\"id\":\"abc\""));
@@ -6709,6 +6709,216 @@ mod tests {
                 && !stateless_after.contains("protocol_version"),
             "got: {stateless_after}"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
+        let base = std::env::temp_dir().join(format!(
+            "zincos_gate2_adv_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("src/alpha.rs"),
+            "pub fn gate2_alpha_probe(x: usize) -> usize {\n    x + 11\n}\n",
+        )
+        .unwrap();
+
+        // Build valid index under .zincos/idx WITHOUT .git so rebuild_mcp_idx fails.
+        let idx = base.join(".zincos/idx");
+        let inv = PathBuf::from(format!("{}.inv", idx.display()));
+        let g = crate::scan::scan_dir_with_inv(&base, Some(&inv));
+        g.save(&idx).unwrap();
+        let hist = PathBuf::from(format!("{}.hist", idx.display()));
+        crate::intel::build_hist_index(&base, &hist);
+        write_bundle(&idx).unwrap();
+        assert!(!base.join(".git").exists());
+
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut default_session = SessionState::new("gate2-stateless");
+
+        // 1. Load valid RamIndex via valid query, then trigger 0hit auto-rebuild failure.
+        let valid_resp1 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}"}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            valid_resp1.contains("\"isError\":false") && valid_resp1.contains("src/alpha.rs"),
+            "got: {valid_resp1}"
+        );
+        let (orig_gen, orig_fp) = {
+            let r = pool.active(&idx).expect("RamIndex should be loaded");
+            (r.generation, r.fingerprint)
+        };
+        assert!(orig_gen >= 1);
+
+        // 0hit query invokes rebuild_mcp_idx, which fails because .git does not exist.
+        let miss_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"zzzzqqqqnonexistent","repo":"{}"}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            miss_resp.contains("\"isError\":false") && miss_resp.contains("0hit"),
+            "got: {miss_resp}"
+        );
+
+        let after_fail = pool
+            .active(&idx)
+            .expect("RamIndex snapshot must be preserved on rebuild failure");
+        assert_eq!(after_fail.generation, orig_gen);
+        assert_eq!(after_fail.fingerprint, orig_fp);
+
+        // Subsequent valid query still succeeds using the preserved snapshot.
+        let valid_resp2 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}"}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            valid_resp2.contains("\"isError\":false") && valid_resp2.contains("src/alpha.rs"),
+            "got: {valid_resp2}"
+        );
+
+        // 2. ACK absent / delayed / future / replay in MCP envelope: true.
+        let open_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            open_resp.contains("\"isError\":false") && open_resp.contains("sid=1"),
+            "got: {open_resp}"
+        );
+
+        // Turn 1: initial full delivery -> sequence: 1
+        let turn1 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env1 = parse_envelope_from_mcp(&turn1);
+        assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env1.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+
+        // Turn 2: valid ack_seq: 1 -> sequence: 2, mode: "delta"
+        let turn2 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env2 = parse_envelope_from_mcp(&turn2);
+        assert_eq!(env2.get("sequence").and_then(|v| v.as_usize()), Some(2));
+        assert_eq!(env2.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(env2.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+
+        // Turn 3: absent ack_seq -> requires_resync: true, mode: "full", sequence: 3
+        let turn3 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env3 = parse_envelope_from_mcp(&turn3);
+        assert_eq!(env3.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env3.get("sequence").and_then(|v| v.as_usize()), Some(3));
+
+        // Turn 4: future ack_seq: 99 -> requires_resync: true, mode: "full", sequence: 4
+        let turn4 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":99}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env4 = parse_envelope_from_mcp(&turn4);
+        assert_eq!(env4.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(env4.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env4.get("sequence").and_then(|v| v.as_usize()), Some(4));
+
+        // Turn 5: delayed/replay ack_seq: 3 -> requires_resync: true, mode: "full", sequence: 5
+        let turn5 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":3}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env5 = parse_envelope_from_mcp(&turn5);
+        assert_eq!(env5.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(env5.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env5.get("sequence").and_then(|v| v.as_usize()), Some(5));
+
+        // Turn 6: valid ack_seq: 5 -> requires_resync: false, mode: "delta", sequence: 6
+        let turn6 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":5}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env6 = parse_envelope_from_mcp(&turn6);
+        assert_eq!(env6.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(env6.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(env6.get("sequence").and_then(|v| v.as_usize()), Some(6));
 
         let _ = fs::remove_dir_all(&base);
     }

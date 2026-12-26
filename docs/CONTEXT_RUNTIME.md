@@ -30,6 +30,19 @@ Stateless calls (no `sid`, `envelope: false`) remain plain text and backward com
   - `scope` (`string`): optional scope label; `removed` IDs are emitted only within explicit scoped contexts.
   - **Response JSON**: `{ protocol_version, generation, sequence, mode, scope, added, updated, removed, unchanged_count, requires_resync }`. Mismatched `ack_seq` or continuity breaks set `requires_resync: true` and force `mode: "full"`.
 
+## Capability Discovery & Formal Semantics
+
+- **Discovery (`initialize`):** MCP `initialize` advertises `capabilities.experimental.statefulContext` (`protocolVersion: 1`, `sessionTool: "zincos_session"`, `envelopeParams: ["sid","envelope","ack_seq","mode","scope"]`) alongside standard `capabilities.tools`.
+- **Repository & Generation Identity:** Each repository resolves to a canonical `repo_key` (`repo_key_str`) and `IndexIdentity { repo_key, generation: IndexGeneration(u64), content_fingerprint: u64 }` (FNV-1a over index bytes). Transactional reload preserves previous snapshot/generation on failure and is idempotent on identical bytes.
+- **Session Lifecycle, Sequence & Confirmation:** `zincos_session` `"open"` issues monotonic non-reusable `SessionId(u64)` (`sid`) with TTL; `ResponseSeq(u64)` advances by 1 only after successful delivery; `ack_seq` must match `session.next_seq` (`0` on initial turn), else `requires_resync: true` forces `mode: "full"`.
+- **Scope, `removed` & Eviction:** `removed` IDs are emitted only within an explicit `scope` string (never inferred globally across distinct queries). `ContextLedger` enforces `max_entries` (`4096`) and `max_bytes` (`16 MiB`) via lowest-hit eviction; `SessionManager` enforces `max_sessions` (`64`) by evicting expired then oldest-active sessions.
+
+## Tool Responsibility Classification
+
+- **Ledger-participating (opt-in `delta`/`envelope` + `sid`):** `zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_extract`.
+- **Session & Memory management:** `zincos_session` (lifecycle/metrics/persistence), `zincos_memory` (per-repo episodic memory).
+- **Stateless (do not mutate `ContextLedger`):** `zincos_sig` (uses `CompositionalCache`), `zincos_impact`, `zincos_counterfactual`, `zincos_temporal`, `zincos_grep`, `zincos_find`, `zincos_anchor`.
+
 ## Opt-in Search & Intelligence Flags
 
 - `exact` (`boolean`; `zincos_brief`, `zincos_loc`): restricts symbol matching to exact case-sensitive identifier hits (auto-detected by `plan_retrieval` when omitted).

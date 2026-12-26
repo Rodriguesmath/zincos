@@ -1,7 +1,5 @@
 use super::find::is_searchable_file;
 use crate::scan::is_skipped_dir;
-#[cfg(test)]
-use std::fs;
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
@@ -58,10 +56,10 @@ pub(crate) fn should_include_file(p: &Path, name: &str, hidden: bool) -> bool {
 
 #[cfg(test)]
 pub(super) fn canonical_root_for_standalone(target: &Path) -> Result<PathBuf, String> {
-    let canon = fs::canonicalize(target)
+    let canon = crate::security::canonicalize_clean(target)
         .map_err(|_| format!("path not found: {}", target.display()))?;
     if let Some(found) = find_repo_root_ancestry(&canon) {
-        return fs::canonicalize(&found).or(Ok(found));
+        return crate::security::canonicalize_clean(&found).or(Ok(found));
     }
     if canon.is_file() {
         canon

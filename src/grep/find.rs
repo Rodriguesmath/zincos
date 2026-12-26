@@ -81,7 +81,7 @@ pub(super) fn collect_search_files(
         let p = e.path();
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
         if ft.is_symlink() {
-            let Ok(canon_p) = fs::canonicalize(&p) else { continue };
+            let Ok(canon_p) = crate::security::canonicalize_clean(&p) else { continue };
             if !canon_p.starts_with(canon_root) {
                 continue;
             }
@@ -200,7 +200,7 @@ pub fn cmd_find_in_repo_with_opts(
     if pattern.is_empty() && opts.globs.is_empty() {
         return Err("empty pattern".to_string());
     }
-    let canon_root = fs::canonicalize(repo_root)
+    let canon_root = crate::security::canonicalize_clean(repo_root)
         .map_err(|_| format!("path not found: {}", repo_root.display()))?;
     let needles: Vec<String> = pattern
         .split('|')
@@ -296,8 +296,8 @@ pub(crate) fn collect_code_files(
     out: &mut Vec<(String, PathBuf)>,
     max: usize,
 ) {
-    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let canon_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let canon_root = crate::security::canonicalize_clean(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_dir = crate::security::canonicalize_clean(dir).unwrap_or_else(|_| dir.to_path_buf());
     if !canon_dir.starts_with(&canon_root) {
         return;
     }
@@ -331,7 +331,7 @@ fn collect_code_files_visited(
         }
         let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
         if ft.is_symlink() {
-            let Ok(canon_p) = fs::canonicalize(&p) else { continue };
+            let Ok(canon_p) = crate::security::canonicalize_clean(&p) else { continue };
             if !canon_p.starts_with(canon_root) {
                 continue;
             }

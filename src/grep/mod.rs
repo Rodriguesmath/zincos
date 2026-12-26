@@ -274,7 +274,7 @@ pub fn cmd_grep_in_repo(
     if pattern.is_empty() {
         return Err("empty pattern".to_string());
     }
-    let canon_root = fs::canonicalize(repo_root)
+    let canon_root = crate::security::canonicalize_clean(repo_root)
         .map_err(|_| format!("path not found: {}", repo_root.display()))?;
     let effective_targets: Vec<PathBuf> = if targets.is_empty() {
         vec![canon_root.clone()]
@@ -409,7 +409,7 @@ pub fn cmd_grep_in_repo(
                                     let p = e.path();
                                     let Some(name) = p.file_name().and_then(|x| x.to_str()) else { continue };
                                     if ft.is_symlink() {
-                                        let Ok(canon_p) = fs::canonicalize(&p) else { continue };
+                                        let Ok(canon_p) = crate::security::canonicalize_clean(&p) else { continue };
                                         if !canon_p.starts_with(root_ref) {
                                             continue;
                                         }

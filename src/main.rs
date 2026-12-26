@@ -889,7 +889,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             if repo_root.join(tp_obj).symlink_metadata().is_ok() {
-                if let Ok(canon_root) = fs::canonicalize(&repo_root) {
+                if let Ok(canon_root) = security::canonicalize_clean(&repo_root) {
                     if let Err(e) =
                         security::resolve_contained_target(&canon_root, &canon_root, tp_obj)
                     {

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" width="1200" height="400" role="img" aria-label="zincos — Deterministic Graph-Lexical Code Localization">
-  <title>zincos v1.5.0 — Deterministic Graph-Lexical Code Localization</title>
+  <title>zincos v1.6.3 — Deterministic Graph-Lexical Code Localization</title>
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0b1120"/>
@@ -85,7 +85,7 @@
     <!-- Pill tag -->
     <rect x="56" y="46" width="298" height="26" rx="13" fill="#1e293b" stroke="#334155" stroke-width="1"/>
     <circle cx="72" cy="59" r="4" fill="#2dd4bf"/>
-    <text x="84" y="63.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#cbd5e1">v1.5.0 · Pure Rust std · 0 external crates</text>
+    <text x="84" y="63.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#cbd5e1">v1.6.3 · Pure Rust std · 0 external crates</text>
 
     <!-- Wordmark -->
     <text x="54" y="142" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="78" font-weight="800" letter-spacing="-2.5" fill="#f8fafc">zincos</text>

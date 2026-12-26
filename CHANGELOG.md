@@ -4,6 +4,20 @@ All notable changes to `zincos` are documented here. This project follows [Seman
 
 ## [Unreleased]
 
+## [1.6.3] — 2026-12-26
+
+### Fixed
+- **Windows Build & Lint Parity (`src/serve/{mod,bundle,daemon}.rs`):** gated Unix-only daemon re-exports (`serve_unix`, `try_query_daemon`, `sock_path_for`) and imports (`File`, `BufReader`, `Read`) behind `#[cfg(unix)]`, resolving `E0432` and Windows `unused_imports`/`dead_code` warnings under `cargo clippy --all-targets -- -D warnings`.
+
+### Added
+- **Reproducible Consolidation & Audit Suite:**
+  - `scripts/audit_adversarial.py`: zero-dep stdlib adversarial CLI/MCP security & boundary harness (`301/301 PASS`, `0.21s`).
+  - `scripts/bench_agent_tasks.py`: symmetric 9-task multi-step agent economy benchmark (`tiktoken:cl100k_base`, Arm A `rg+slice` vs Arm B `zincos` CLI vs Arm B-Stateful MCP `DeltaEnvelope`: `+27.1%` tokens saved, `+34.9%` bytes saved, `-8` calls, `100%` coverage; `+96.0%` median same-query MCP delta savings).
+  - `docs/audit/v1.6.2-consolidation.md`, `docs/audit/v1.6.2-consolidation-and-v1.7-roadmap.md`, `docs/audit/v1.6.2-execution-plan-by-model.md`.
+
+### Changed
+- **Documentation & Citation Sync:** updated `README.md` (fixed 14 broken pre-modularization links, synced 83 modules / 13 MCP tools / 164 tests / `unsafe` disclosure paths), `CITATION.cff`, and `docs/figures/hero_banner.svg` to `1.6.3`.
+
 ## [1.6.2] — 2026-12-26
 
 ### Added

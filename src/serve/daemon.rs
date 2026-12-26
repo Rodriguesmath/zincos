@@ -1,7 +1,11 @@
-use super::bundle::{sock_path_for, RamIndex};
+use super::bundle::RamIndex;
+#[cfg(unix)]
+use super::bundle::sock_path_for;
 use crate::tools;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, Write};
+#[cfg(unix)]
+use std::io::{BufReader, Read};
 use std::path::Path;
 use std::time::Instant;
 

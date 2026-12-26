@@ -1,6 +1,8 @@
 use crate::graph::FxHashMap;
 use crate::tools::{self, LocOpts};
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +15,7 @@ pub fn bundle_path_for(idx_path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.bnd", idx_path.display()))
 }
 
+#[cfg(unix)]
 pub fn sock_path_for(idx_path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.sock", idx_path.display()))
 }

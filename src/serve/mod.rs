@@ -12,11 +12,16 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use bundle::{
-    bundle_path_for, parse_bundle_spans, sock_path_for, write_bundle, BundleSpans, MappedBuf,
-    RamIndex,
+    bundle_path_for, parse_bundle_spans, write_bundle, BundleSpans, MappedBuf, RamIndex,
 };
+#[cfg(unix)]
 #[allow(unused_imports)]
-pub use daemon::{handle_line, serve_batch_file, serve_stdio, serve_unix, try_query_daemon};
+pub use bundle::sock_path_for;
+#[allow(unused_imports)]
+pub use daemon::{handle_line, serve_batch_file, serve_stdio};
+#[cfg(unix)]
+#[allow(unused_imports)]
+pub use daemon::{serve_unix, try_query_daemon};
 pub use mcp::serve_mcp;
 #[cfg(test)]
 use bundle::{RamPool, BND_MAGIC};

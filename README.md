@@ -280,6 +280,11 @@ To avoid conflating **retrieval-phase token savings (`18.8×`)** with **end-to-e
 - **Construct Validity:** The `rg` baseline executes a single automated OR query rather than an interactive multi-turn LLM agent refining queries; conversely, `zincos` is also evaluated in a single shot. Token cost `$/1k tasks` assumes an illustrative `$3.00 / 1M` input-token rate.
 - **External Validity:** Primary benchmarks skew toward Python (`SWE-bench`, 12 repos). Fresh `DeepSWE-113` evaluation (`v1.5.1`, `ZINV3`) verifies generalization across 92 unseen repos in 5 languages (`94.7% Any@10`, `46.3% Rec@10`), though Go (`@1 44.1%`, `@10 85.3%`) lags Python/TS/JS. Notice that `Any@1` on `DeepSWE-113` is lower under fresh `ZINV3` (`61.9%`) than an earlier cached `ZINV2` run (`66.4%`), reflecting the trade-off of dropping the coordination factor (`coord`) for SWE-bench Full gains while still improving `DeepSWE` `Any@10` (`+1.8pp`) and `Rec@10` (`+3.0pp`).
 - **Safety Disclosure (`unsafe` Rust):** This branch does **not** claim `0 unsafe`. Isolated `unsafe` blocks exist in [`src/serve.rs`](src/serve.rs) (`MappedBuf` Unix RO `mmap`/`munmap`; `write_bundle` uses atomic `tmp + fs::rename()`), [`src/tools.rs`](src/tools.rs) (runtime-dispatched AVX2 helpers `find_ci_ascii_avx2` and `count_newlines_avx2`), and [`src/main.rs`](src/main.rs) (single localized call).
+- **Operational Scope (`zincos` vs `ripgrep`):** `zincos` is designed as the primary **discovery, symbol-outline, and budget-bounded search** tool (`brief`, `ctx`, `loc`, `sig`, `x`, `cf`, `g`), where it outperforms `rg` on ranking and token efficiency. Keep `rg` as a targeted fallback for:
+  1. **Exhaustive untruncated matches** (e.g., global symbol refactors where `zincos g`'s 120-char line cap and per-file hit cap `+Nh` are undesirable).
+  2. **Multi-path / exclusion-glob queries** (`zincos g` takes 1 path argument; `zincos f` uses substring matching rather than globs like `*.py`).
+  3. **Multiline / lookaround PCRE regex** (`rg -U`) and **unindexed / hidden / non-code files**.
+  4. **C/C++ header declarations (`.h`/`.hpp`):** `sig` targets implementation definitions and may skip prototypes or misparse comment banners; use `zincos g "typedef|struct|class" <header>` or narrow reads instead.
 
 ---
 

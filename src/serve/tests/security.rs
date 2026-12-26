@@ -530,3 +530,85 @@ fn mcp_extract_anchor_block_traversal_and_secrets_and_session_propagates_to_grap
 
     let _ = fs::remove_dir_all(&parent);
 }
+
+#[test]
+fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let parent = std::env::temp_dir().join(format!(
+        "zincos_b02_mcp_{}_{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&parent);
+    let repo_a = parent.join("repo_a");
+    let nongit = parent.join("non_git_dir");
+    fs::create_dir_all(repo_a.join(".git")).unwrap();
+    fs::create_dir_all(&nongit).unwrap();
+
+    // Parent workspace contains a child git repo -> multi-repo workspace (not a repo).
+    let idx = parent.join(".zincos/idx");
+    let mut pool = RamPool::default();
+    let mut mgr = SessionManager::default();
+    let mut sess = SessionState::new("mcp-b02");
+
+    // 1. zincos_session(save/status/reset/load, repo="/etc") MUST be rejected by the repo gate.
+    for (req_id, action) in [(1, "save"), (2, "status"), (3, "reset"), (4, "load")] {
+        let req = format!(
+            r#"{{"jsonrpc":"2.0","id":{req_id},"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"{action}","repo":"/etc"}}}}}}"#
+        );
+        let resp = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req).unwrap();
+        assert!(
+            resp.contains("\"isError\":true") && resp.contains("not an allowed repository"),
+            "session {action} repo=/etc must be rejected by gate: {resp}"
+        );
+    }
+
+    // 2. zincos_session(save) without repo/sid in multi-repo workspace MUST fail without creating .zincos/sessions.
+    let req_save_parent = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"save"}}}"#;
+    let resp_save_parent =
+        mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, req_save_parent).unwrap();
+    assert!(
+        resp_save_parent.contains("\"isError\":true")
+            && resp_save_parent.contains("missing repository context"),
+        "session save in parent workspace must fail: {resp_save_parent}"
+    );
+    assert!(
+        !parent.join(".zincos/sessions").exists(),
+        "must not write .zincos/sessions in non-repo parent"
+    );
+
+    // 3. zincos_session(save) and zincos_memory(add) in /tmp/non_git_dir MUST use .zincos/ and NEVER create fake .git/!
+    let req_save_ng = format!(
+        r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"save","repo":"{}","session_id":"ng"}}}}}}"#,
+        nongit.display()
+    );
+    let resp_save_ng =
+        mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_save_ng).unwrap();
+    assert!(
+        resp_save_ng.contains("\"isError\":false") && resp_save_ng.contains(".zincos/sessions/ng.tsv"),
+        "session save in non_git_dir should use .zincos: {resp_save_ng}"
+    );
+    assert!(
+        !nongit.join(".git").exists(),
+        "session save MUST NOT create fake .git directory in non-git dir"
+    );
+
+    let req_mem_ng = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_memory","arguments":{{"action":"add","repo":"{}","goal":"g","summary":"s"}}}}}}"#,
+        nongit.display()
+    );
+    let resp_mem_ng =
+        mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_mem_ng).unwrap();
+    assert!(
+        resp_mem_ng.contains("\"isError\":false") && nongit.join(".zincos/task_mem.tsv").is_file(),
+        "memory add in non_git_dir should use .zincos: {resp_mem_ng}"
+    );
+    assert!(
+        !nongit.join(".git").exists(),
+        "memory add MUST NOT create fake .git directory in non-git dir"
+    );
+
+    let _ = fs::remove_dir_all(&parent);
+}

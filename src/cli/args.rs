@@ -186,25 +186,7 @@ pub(crate) fn parse_positional_arg<'a>(rest: &'a [String], value_flags: &[&str])
 }
 
 pub(crate) fn infer_repo_root(idx_path: &Path) -> PathBuf {
-    let non_empty = |p: &Path| {
-        p.parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."))
-    };
-    if let Some(p1) = idx_path.parent() {
-        if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
-            if let Some(p2) = p1.parent() {
-                if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
-                    return non_empty(p2);
-                }
-            }
-        }
-        if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
-            return non_empty(p1);
-        }
-    }
-    PathBuf::from(".")
+    crate::security::infer_repo_root_or_cwd(idx_path)
 }
 
 pub(crate) fn read_hist(idx: &Path) -> Option<String> {

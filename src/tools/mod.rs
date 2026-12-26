@@ -143,36 +143,11 @@ pub use crate::grep::{
     GrepOpts,
 };
 
-/// Enforce secret-file exclusion and (when inside a git repo) repository containment for CLI file targets (`x`, `anchor`).
+/// Enforce secret-file exclusion, forbidden system directory exclusion, and (when inside a repo)
+/// repository containment for CLI targets.
+#[cfg(test)]
 pub fn validate_cli_file_path(cwd: &Path, raw_target: &Path) -> Result<(), String> {
-    let fname = raw_target.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    if crate::grep::is_sensitive_secret_file(fname) {
-        return Err(format!(
-            "access to sensitive secret file is excluded: {}",
-            raw_target.display()
-        ));
-    }
-    let rel_str = raw_target.to_string_lossy().replace('\\', "/");
-    if crate::grep::path_touches_git_internal(&rel_str) {
-        return Err(format!(
-            "access to .git internals is excluded: {}",
-            raw_target.display()
-        ));
-    }
-    if let Some(repo_root) = crate::grep::find_repo_root_ancestry(cwd) {
-        let canon_root = fs::canonicalize(&repo_root).unwrap_or(repo_root);
-        // Allow explicit absolute paths belonging to another git repo (e.g. `zincos x /other/repo/f.rs:sym`),
-        // while enforcing strict containment for relative escapes (`../../../etc/passwd`) and non-repo system files.
-        let effective_root = if raw_target.is_absolute() {
-            crate::grep::find_repo_root_ancestry(raw_target)
-                .map(|r| fs::canonicalize(&r).unwrap_or(r))
-                .unwrap_or(canon_root)
-        } else {
-            canon_root
-        };
-        crate::grep::resolve_contained_target(&effective_root, cwd, raw_target)?;
-    }
-    Ok(())
+    crate::security::validate_cli_path(cwd, raw_target).map(|_| ())
 }
 #[cfg(test)]
 pub use crate::grep::{cmd_find, cmd_find_in_repo, cmd_grep, cmd_grep_opts};

@@ -170,9 +170,7 @@ pub fn deps_for_snippet(
         .nodes
         .iter()
         .find(|n| n.kind == Kind::File && (norm == n.path || norm.ends_with(&format!("/{}", n.path))))?;
-    let repo_root = idx_path
-        .parent()
-        .and_then(|p| if p.file_name().and_then(|s| s.to_str()) == Some(".zincos") { p.parent() } else { Some(p) });
+    let repo_root = crate::security::infer_repo_root(idx_path);
     let snip_range = snippet.and_then(snippet_line_range);
     let snip_body = snippet.map(|s| s.split_once('\n').map(|(_, rest)| rest).unwrap_or(s));
     let seen_path = idx_path.parent().unwrap_or(Path::new(".zincos")).join("seen.txt");
@@ -213,10 +211,13 @@ pub fn deps_for_snippet(
         if use_seen && !session_seen.insert(skey) {
             continue;
         }
-        let p = if Path::new(&dn.path).is_file() {
-            std::path::PathBuf::from(&dn.path)
-        } else if let Some(rr) = repo_root {
-            rr.join(&dn.path)
+        let p = if let Some(ref rr) = repo_root {
+            let joined = rr.join(&dn.path);
+            if joined.is_file() {
+                joined
+            } else {
+                std::path::PathBuf::from(&dn.path)
+            }
         } else {
             std::path::PathBuf::from(&dn.path)
         };
@@ -333,7 +334,8 @@ pub fn draft_query_from_stdin() -> Result<String, String> {
 /// `zincos ctx "<task>" [-i idx] [-b tokens] [--from-stdin]` — SpecRover + CoCoMIC + HCP + REPOREASON.
 pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<String, String> {
     let idx_bytes = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
-    cmd_ctx_from_bytes(task, &idx_bytes, None, budget_tokens)
+    let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
+    cmd_ctx_from_bytes(task, &idx_bytes, None, &repo_root, budget_tokens)
 }
 
 /// Zero-IO variant of `cmd_ctx` operating on an already-loaded index buffer.
@@ -341,6 +343,7 @@ pub fn cmd_ctx_from_bytes(
     goal: &str,
     idx_bytes: &[u8],
     hist_str: Option<&str>,
+    repo_root: &Path,
     budget_tokens: usize,
 ) -> Result<String, String> {
     let _ = hist_str;
@@ -387,7 +390,12 @@ pub fn cmd_ctx_from_bytes(
 
     for (path, _) in ordered {
         let mut block = format!("@ {path}\n");
-        let p = Path::new(&path);
+        let p_buf = if Path::new(&path).is_absolute() {
+            std::path::PathBuf::from(&path)
+        } else {
+            repo_root.join(&path)
+        };
+        let p = p_buf.as_path();
         for note in decision_notes(p) {
             block.push_str(&format!("  WHY {note}\n"));
         }
@@ -442,7 +450,7 @@ pub fn cmd_ctx_from_bytes(
             out.push('\n');
         }
     }
-    let tgts = project_targets(Path::new("."));
+    let tgts = project_targets(repo_root);
     if !tgts.is_empty() {
         out.push_str(&format!("TGT:{}\n", tgts.join(" | ")));
     }

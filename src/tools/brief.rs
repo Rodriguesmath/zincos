@@ -89,30 +89,6 @@ pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Res
 }
 
 
-fn impact_repo_root(idx_path: &Path) -> Option<std::path::PathBuf> {
-    let p1 = idx_path.parent()?;
-    let p2 = if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
-        let g = p1.parent()?;
-        if g.file_name().and_then(|s| s.to_str()) == Some(".git") {
-            g
-        } else {
-            return None;
-        }
-    } else if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
-        p1
-    } else {
-        return None;
-    };
-    let root = p2.parent().map(|p| {
-        if p.as_os_str().is_empty() {
-            std::path::PathBuf::from(".")
-        } else {
-            p.to_path_buf()
-        }
-    })?;
-    root.is_dir().then_some(root)
-}
-
 /// `zincos impact [-i idx] [--topo] [git-diff-args...]` — change-impact + UNTESTED + optional topo order.
 pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<String, String> {
     let idx_bytes = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
@@ -131,7 +107,7 @@ pub fn cmd_impact_from_bytes(
 ) -> Result<String, String> {
     let g = Graph::load_from_bytes(idx_bytes).map_err(|e| format!("load:{e}"))?;
     let mut cmd = Command::new("git");
-    if let Some(root) = impact_repo_root(idx_path) {
+    if let Some(root) = crate::security::infer_repo_root(idx_path).filter(|p| p.is_dir()) {
         cmd.current_dir(root);
     }
     cmd.arg("diff").arg("--name-only").args(git_args);
@@ -253,6 +229,13 @@ fn rebuild_idx_if_git(idx_path: &Path, repo_root: &Path) -> bool {
     if crate::serve::write_bundle(idx_path).is_err() {
         let _ = fs::remove_file(crate::serve::bundle_path_for(idx_path));
     }
+    let mt_path = std::path::PathBuf::from(format!("{}.mtimes", idx_path.display()));
+    let manifest = format!(
+        "{}{}",
+        crate::security::format_mtimes_header(repo_root, crate::INDEX_SCHEMA_VER),
+        crate::intel::compute_manifest(repo_root)
+    );
+    let _ = fs::write(&mt_path, manifest);
     true
 }
 

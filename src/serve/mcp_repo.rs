@@ -6,84 +6,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub(super) fn infer_repo_from_abs_hint(hint: &str) -> Option<PathBuf> {
-    let raw = hint.split(':').next().unwrap_or(hint).trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let p = Path::new(raw);
-    if !p.is_absolute() {
-        return None;
-    }
-    let mut cur = if p.is_file() { p.parent()? } else { p };
-    loop {
-        if cur.join(".git").exists() || cur.join(".zincos/idx").exists() {
-            return Some(cur.to_path_buf());
-        }
-        cur = cur.parent()?;
-    }
-}
-
-pub(super) fn repo_idx_pair(rp: PathBuf) -> (PathBuf, PathBuf) {
-    let git_idx = rp.join(".git/zincos/idx");
-    if git_idx.exists() {
-        return (git_idx, rp);
-    }
-    let dot_idx = rp.join(".zincos/idx");
-    if dot_idx.exists() {
-        return (dot_idx, rp);
-    }
-    (git_idx, rp)
-}
-
-pub(super) fn resolve_mcp_idx(default_idx: &Path, args: &crate::json::Value) -> (PathBuf, PathBuf) {
-    if let Some(repo) = args.get("repo").and_then(crate::json::Value::as_str) {
-        return repo_idx_pair(PathBuf::from(repo));
-    }
-    // Safe inference only from unambiguous absolute path/target/spec/paths[0] inside a repo root.
-    for key in ["path", "target", "spec"] {
-        if let Some(hint) = args.get(key).and_then(crate::json::Value::as_str) {
-            if let Some(inferred) = infer_repo_from_abs_hint(hint) {
-                return repo_idx_pair(inferred);
-            }
-        }
-    }
-    if let Some(crate::json::Value::Arr(arr)) = args.get("paths") {
-        for item in arr {
-            if let Some(hint) = item.as_str() {
-                if let Some(inferred) = infer_repo_from_abs_hint(hint) {
-                    return repo_idx_pair(inferred);
-                }
-            }
-        }
-    }
-    let root = infer_repo_root(default_idx).unwrap_or_else(|| PathBuf::from("."));
-    (default_idx.to_path_buf(), root)
-}
-
-pub(super) fn infer_repo_root(idx_path: &Path) -> Option<PathBuf> {
-    // Expect `<root>/.git/zincos/idx` or `<root>/.zincos/idx`
-    let non_empty_parent = |p: &Path| {
-        p.parent().map(|parent| {
-            if parent.as_os_str().is_empty() {
-                PathBuf::from(".")
-            } else {
-                parent.to_path_buf()
-            }
-        })
-    };
-    let p1 = idx_path.parent()?;
-    if p1.file_name().and_then(|s| s.to_str()) == Some("zincos") {
-        let p2 = p1.parent()?;
-        if p2.file_name().and_then(|s| s.to_str()) == Some(".git") {
-            return non_empty_parent(p2);
-        }
-    }
-    if p1.file_name().and_then(|s| s.to_str()) == Some(".zincos") {
-        return non_empty_parent(p1);
-    }
-    None
-}
+pub(super) use crate::security::{
+    infer_repo_root, is_parent_multi_repo_workspace, repo_idx_pair, validate_mcp_repo_dir,
+};
 
 /// Auto-build index + ZBND1 bundle on first MCP miss — strictly gated on `<root>/.git`
 /// so we never accidentally scan `/` or `$HOME`. Also upgrades legacy pre-ZINV3 / missing-bundle
@@ -135,75 +60,12 @@ pub(super) fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
     }
     let mt_path = PathBuf::from(format!("{}.mtimes", idx_path.display()));
     let manifest = format!(
-        "#zincos-schema={}\n{}",
-        crate::INDEX_SCHEMA_VER,
+        "{}{}",
+        crate::security::format_mtimes_header(&root, crate::INDEX_SCHEMA_VER),
         crate::intel::compute_manifest(&root)
     );
     let _ = fs::write(&mt_path, manifest);
     Ok(())
-}
-
-pub(super) fn is_parent_multi_repo_workspace(dir: &Path) -> bool {
-    if dir.join(".git").exists() || dir.join(".zincos/idx").exists() {
-        return false;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    let mut child_repos = 0usize;
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() && (p.join(".git").exists() || p.join(".zincos/idx").exists()) {
-            child_repos += 1;
-            if child_repos >= 1 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-pub(super) fn is_forbidden_system_root(canon: &Path) -> bool {
-    if canon.join(".git").exists() {
-        return false;
-    }
-    let s = canon.to_string_lossy();
-    if s == "/" {
-        return true;
-    }
-    const FORBIDDEN_PREFIXES: &[&str] = &[
-        "/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib",
-        "/lib64", "/var", "/run",
-    ];
-    FORBIDDEN_PREFIXES
-        .iter()
-        .any(|p| s == *p || s.starts_with(&format!("{p}/")))
-}
-
-pub(super) fn validate_mcp_repo_dir(canon: &Path) -> Result<(), String> {
-    if is_forbidden_system_root(canon) {
-        return Err(format!(
-            "repo root is not an allowed repository directory: {}",
-            canon.display()
-        ));
-    }
-    if canon.join(".git").exists() || canon.join(".zincos").exists() {
-        return Ok(());
-    }
-    let tmp = fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
-    if canon.starts_with(&tmp) {
-        return Ok(());
-    }
-    if is_parent_multi_repo_workspace(canon) {
-        return Err(format!(
-            "repo root '{}' is a multi-repo workspace, not a repository",
-            canon.display()
-        ));
-    }
-    Err(format!(
-        "repo root is not a repository (missing .git or .zincos): {}",
-        canon.display()
-    ))
 }
 
 /// Validate explicit `repo` argument if supplied.
@@ -267,6 +129,7 @@ pub(super) fn resolve_mcp_repo_for_tool(
             canon_default.display()
         ));
     }
+    validate_mcp_repo_dir(&canon_default)?;
     Ok((default_idx.to_path_buf(), canon_default))
 }
 

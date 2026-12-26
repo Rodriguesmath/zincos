@@ -341,6 +341,7 @@ pub(super) fn handle_graph_tool<S: RamStore>(
                     task,
                     idx_bytes,
                     r.hist_str(),
+                    repo_root,
                     budget,
                 ))
             }) {

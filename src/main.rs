@@ -7,6 +7,7 @@ mod json;
 mod planner;
 mod predict;
 mod scan;
+mod security;
 mod serve;
 mod session;
 mod tools;
@@ -84,7 +85,11 @@ fn main() -> ExitCode {
             let mt_path = PathBuf::from(format!("{}.mtimes", out_path.display()));
             let inv_path = PathBuf::from(format!("{}.inv", out_path.display()));
             let bnd_path = serve::bundle_path_for(&out_path);
-            let cur_manifest = format!("#zincos-schema={INDEX_SCHEMA_VER}\n{}", intel::compute_manifest(&root));
+            let cur_manifest = format!(
+                "{}{}",
+                security::format_mtimes_header(&root, INDEX_SCHEMA_VER),
+                intel::compute_manifest(&root)
+            );
             if !force && out_path.is_file() && mt_path.is_file() && inv_path.is_file() && bnd_path.is_file() {
                 if let Ok(prev) = fs::read_to_string(&mt_path) {
                     if prev == cur_manifest {
@@ -173,6 +178,11 @@ fn main() -> ExitCode {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(60);
             let budget = find_flag(&args[1..], "-b").and_then(|s| s.parse::<usize>().ok());
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if let Err(e) = security::validate_cli_path(&cwd, &target) {
+                eprintln!("E:{e}");
+                return ExitCode::FAILURE;
+            }
             match tools::cmd_map(&target, limit, budget) {
                 Ok(out) => {
                     print!("{out}");
@@ -200,7 +210,7 @@ fn main() -> ExitCode {
             let mut failed = false;
             for (k, spec) in specs.iter().enumerate() {
                 if let Ok(parsed) = tools::parse_target_spec(spec, Some(&cwd)) {
-                    if let Err(e) = tools::validate_cli_file_path(&cwd, Path::new(&parsed.path)) {
+                    if let Err(e) = security::validate_cli_path(&cwd, Path::new(&parsed.path)) {
                         eprintln!("E:{spec}: {e}");
                         failed = true;
                         continue;
@@ -375,9 +385,16 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let budget_bytes = budget_tok.map(|t| t.saturating_mul(4));
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let mut used = 0usize;
             let mut skipped = 0usize;
+            let mut failed = false;
             for f in files {
+                if let Err(e) = security::validate_cli_path(&cwd, Path::new(f)) {
+                    eprintln!("E:{f}:{e}");
+                    failed = true;
+                    continue;
+                }
                 match tools::cmd_sig_opts(Path::new(f), compact) {
                     Ok(out) => {
                         if let Some(max_b) = budget_bytes {
@@ -397,16 +414,14 @@ fn main() -> ExitCode {
                     }
                     Err(e) => {
                         eprintln!("E:{f}:{e}");
-                        if skipped == 0 && used == 0 {
-                            return ExitCode::FAILURE;
-                        }
+                        failed = true;
                     }
                 }
             }
             if skipped > 0 {
                 println!("...[+{skipped}f over -b budget]");
             }
-            ExitCode::SUCCESS
+            if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
         }
         "loc" => {
             if args.len() < 2 {
@@ -650,7 +665,7 @@ fn main() -> ExitCode {
             }
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             if let Ok(parsed) = tools::parse_target_spec(&args[1], Some(&cwd)) {
-                if let Err(e) = tools::validate_cli_file_path(&cwd, Path::new(&parsed.path)) {
+                if let Err(e) = security::validate_cli_path(&cwd, Path::new(&parsed.path)) {
                     eprintln!("E:{e}");
                     return ExitCode::FAILURE;
                 }
@@ -806,7 +821,8 @@ fn main() -> ExitCode {
             let budget = find_flag(&args[1..], "-b")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(1500);
-            match tools::cmd_brief(&args[1], &idx, Path::new("."), limit, budget) {
+            let repo_root = security::infer_repo_root_or_cwd(&idx);
+            match tools::cmd_brief(&args[1], &idx, &repo_root, limit, budget) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS

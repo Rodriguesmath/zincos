@@ -1,12 +1,12 @@
 use super::super::bundle::RamStore;
+use super::super::mcp_envelope::repo_key_str;
 use super::super::mcp_repo::{
-    mcp_error, mcp_tool_result, opt_sid, opt_str, opt_usize, repo_idx_pair,
-    resolve_tool_session, sanitize_session_id, session_tsv_path, validate_mcp_repo_dir,
+    mcp_error, mcp_tool_result, opt_sid, opt_str, opt_usize, parse_explicit_repo_arg,
+    resolve_mcp_repo_for_tool, resolve_tool_session, sanitize_session_id, session_tsv_path,
 };
 use crate::session::{
     CompositionalCache, ContextLedger, SessionManager, SessionState, DEFAULT_SESSION_TTL_SECS,
 };
-use std::fs;
 use std::path::Path;
 
 pub(super) fn handle_session_tool<S: RamStore>(
@@ -15,24 +15,17 @@ pub(super) fn handle_session_tool<S: RamStore>(
     ram: &mut S,
     mgr: Option<&mut SessionManager>,
     default_session: &mut SessionState,
-    target_idx: &Path,
-    repo_key: &str,
+    idx_path: &Path,
 ) -> Option<String> {
     let action = match opt_str(args, "action") {
         Ok(None) => "status",
         Ok(Some(s)) => s,
         Err(e) => return Some(mcp_error(id, -32602, &e)),
     };
-    let explicit_repo = match opt_str(args, "repo") {
-        Ok(Some("")) => {
-            return Some(mcp_error(
-                id,
-                -32602,
-                "invalid param 'repo': expected non-empty string",
-            ));
-        }
-        Ok(s) => s,
-        Err(e) => return Some(mcp_error(id, -32602, &e)),
+    let explicit_repo = match parse_explicit_repo_arg(args) {
+        Ok(r) => r,
+        Err((true, e)) => return Some(mcp_error(id, -32602, &e)),
+        Err((false, e)) => return Some(mcp_tool_result(id, &e, true)),
     };
     let sid_raw = match opt_str(args, "session_id") {
         Ok(s) => s,
@@ -62,26 +55,8 @@ pub(super) fn handle_session_tool<S: RamStore>(
             };
             match mgr {
                 Some(m) => {
-                    let bound_repo = match explicit_repo {
-                        Some(r) => match fs::canonicalize(r) {
-                            Ok(c) if c.is_dir() => {
-                                if let Err(e) = validate_mcp_repo_dir(&c) {
-                                    return Some(mcp_tool_result(id, &e, true));
-                                }
-                                Some(c)
-                            }
-                            _ => {
-                                return Some(mcp_tool_result(
-                                    id,
-                                    &format!("repo root not found: {r}"),
-                                    true,
-                                ));
-                            }
-                        },
-                        None => None,
-                    };
                     let sid = m.open(ttl_opt, SessionManager::now_epoch_s());
-                    if let Some(ref br) = bound_repo {
+                    if let Some(ref br) = explicit_repo {
                         if let Ok(s) = m.get_mut(sid, SessionManager::now_epoch_s()) {
                             s.active_repo = Some(br.clone());
                         }
@@ -155,8 +130,8 @@ pub(super) fn handle_session_tool<S: RamStore>(
             };
             match action {
                 "status" => {
-                    let active_gen = if explicit_repo.is_some() {
-                        session.repo_generation(repo_key)
+                    let active_gen = if let Some(ref r) = explicit_repo {
+                        session.repo_generation(&repo_key_str(r))
                     } else {
                         session.generation
                     };
@@ -180,10 +155,11 @@ pub(super) fn handle_session_tool<S: RamStore>(
                     ))
                 }
                 "reset" => {
-                    if explicit_repo.is_some() {
-                        session.ledger.invalidate_repo(repo_key);
-                        session.comp_cache.invalidate_repo(repo_key);
-                        Ok(format!("SESSION reset repo={repo_key}\n"))
+                    if let Some(ref r) = explicit_repo {
+                        let key = repo_key_str(r);
+                        session.ledger.invalidate_repo(&key);
+                        session.comp_cache.invalidate_repo(&key);
+                        Ok(format!("SESSION reset repo={key}\n"))
                     } else {
                         session.ledger = ContextLedger::default();
                         session.comp_cache = CompositionalCache::default();
@@ -193,44 +169,50 @@ pub(super) fn handle_session_tool<S: RamStore>(
                 }
                 "save" => {
                     let save_id = sanitize_session_id(sid_raw);
-                    let save_idx = if explicit_repo.is_some() {
-                        target_idx.to_path_buf()
-                    } else if let Some(ref srepo) = session.active_repo {
-                        repo_idx_pair(srepo.clone()).0
-                    } else {
-                        target_idx.to_path_buf()
-                    };
-                    let tsv_path = session_tsv_path(&save_idx, &save_id);
-                    let summary = session.ledger.summary();
-                    session.ledger.save_to_tsv(&tsv_path).map(|()| {
-                        format!(
-                            "SESSION saved id={} entries={} path={}\n",
-                            save_id,
-                            summary.entries,
-                            tsv_path.display()
-                        )
-                    })
+                    match resolve_mcp_repo_for_tool(
+                        idx_path,
+                        session,
+                        explicit_repo.as_deref(),
+                        &[],
+                    ) {
+                        Ok((save_idx, _)) => {
+                            let tsv_path = session_tsv_path(&save_idx, &save_id);
+                            let summary = session.ledger.summary();
+                            session.ledger.save_to_tsv(&tsv_path).map(|()| {
+                                format!(
+                                    "SESSION saved id={} entries={} path={}\n",
+                                    save_id,
+                                    summary.entries,
+                                    tsv_path.display()
+                                )
+                            })
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 "load" => {
                     let load_id = sanitize_session_id(sid_raw);
-                    let load_idx = if explicit_repo.is_some() {
-                        target_idx.to_path_buf()
-                    } else if let Some(ref srepo) = session.active_repo {
-                        repo_idx_pair(srepo.clone()).0
-                    } else {
-                        target_idx.to_path_buf()
-                    };
-                    let tsv_path = session_tsv_path(&load_idx, &load_id);
-                    session.ledger.load_from_tsv(&tsv_path).map(|loaded| {
-                        let summary = session.ledger.summary();
-                        format!(
-                            "SESSION loaded id={} loaded={} entries={} path={}\n",
-                            load_id,
-                            loaded,
-                            summary.entries,
-                            tsv_path.display()
-                        )
-                    })
+                    match resolve_mcp_repo_for_tool(
+                        idx_path,
+                        session,
+                        explicit_repo.as_deref(),
+                        &[],
+                    ) {
+                        Ok((load_idx, _)) => {
+                            let tsv_path = session_tsv_path(&load_idx, &load_id);
+                            session.ledger.load_from_tsv(&tsv_path).map(|loaded| {
+                                let summary = session.ledger.summary();
+                                format!(
+                                    "SESSION loaded id={} loaded={} entries={} path={}\n",
+                                    load_id,
+                                    loaded,
+                                    summary.entries,
+                                    tsv_path.display()
+                                )
+                            })
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 _ => unreachable!(),
             }

@@ -11,8 +11,7 @@ use super::mcp_envelope::{
     ExtractChunk,
 };
 use super::mcp_repo::{
-    mcp_error, mcp_tool_result, mcp_tools_list_json, opt_sid, resolve_mcp_idx,
-    resolve_tool_session,
+    mcp_error, mcp_tool_result, mcp_tools_list_json, opt_sid, resolve_tool_session,
 };
 use crate::session::{SessionManager, SessionState};
 use std::io::{self, BufRead, Write};
@@ -115,13 +114,14 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                 Some(a) if a.as_obj().is_some() => a,
                 Some(_) => return Some(mcp_error(&id, -32602, "Invalid params: arguments must be an object")),
             };
-            let (mut target_idx, mut repo_root) = resolve_mcp_idx(idx_path, args);
-            let mut repo_key = repo_key_str(&repo_root);
             if tool == "zincos_session" {
                 return session_cmd::handle_session_tool(
-                    &id, args, ram, mgr, default_session, &target_idx, &repo_key,
+                    &id, args, ram, mgr, default_session, idx_path,
                 );
             }
+            let mut target_idx = idx_path.to_path_buf();
+            let mut repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
+            let mut repo_key = repo_key_str(&repo_root);
             let (session, managed_sid, envelope) = match tool {
                 "zincos_brief" | "zincos_loc" | "zincos_ctx" | "zincos_extract" => {
                     let sid = match opt_sid(args) {

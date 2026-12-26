@@ -8,7 +8,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::graph::FxHashMap;
 use crate::planner::{ConfidenceLevel, assess_uncertainty, normalized_cache_key};
-use crate::session::{CompositionalCache, ContextLedger, DeltaStatus, IndexState, SessionState, file_mtime_ns};
+use crate::session::{
+    CompositionalCache, ContextLedger, DEFAULT_SESSION_TTL_SECS, DeltaStatus, IndexState,
+    PendingEvidence, ScopedEvidenceInput, SessionId, SessionManager, SessionState,
+    compute_context_delta_checked, file_content_revision, file_mtime_ns, fnv1a64_bytes,
+};
 use crate::tools::{self, LocOpts};
 
 const BND_MAGIC: &[u8; 6] = b"ZBND1\0";
@@ -209,6 +213,7 @@ pub struct RamIndex {
     cache: FxHashMap<String, String>,
     pub reloads: u64,
     pub generation: u64,
+    pub fingerprint: u64,
     pub cache_hits: u64,
     pub queries: u64,
 }
@@ -234,6 +239,7 @@ impl RamIndex {
             cache: FxHashMap::default(),
             reloads: 0,
             generation: 0,
+            fingerprint: 0,
             cache_hits: 0,
             queries: 0,
         };
@@ -253,8 +259,9 @@ impl RamIndex {
     pub fn check_reload(&mut self) -> Result<bool, String> {
         let cur = self.current_mtime();
         if cur != self.mtime {
+            let prev_gen = self.generation;
             self.reload()?;
-            return Ok(true);
+            return Ok(self.generation != prev_gen);
         }
         Ok(false)
     }
@@ -262,47 +269,68 @@ impl RamIndex {
     fn reload(&mut self) -> Result<(), String> {
         if self.bnd_path.is_file() {
             let mb = MappedBuf::open_ro(&self.bnd_path).map_err(|e| format!("mmap:{e}"))?;
-            if let Some(spans) = parse_bundle_spans(mb.as_slice()) {
-                let all = mb.as_slice();
-                let fg = crate::graph::OwnedFastLoc::from_bytes(&all[spans.idx.0..spans.idx.1]);
-                let inv = crate::intel::FlatInv3::from_zinv3_bytes(&all[spans.inv.0..spans.inv.1]);
-                self.ram_scratch = match (&fg, &inv) {
-                    (Some(g), Some(i)) => Some(tools::RamScratch::new(g.n_nodes(), g.paths.len(), i.n_files)),
-                    _ => None,
-                };
-                self.ram_fg = fg;
-                self.ram_inv = inv;
-                self.mtime = fs::metadata(&self.bnd_path).and_then(|m| m.modified()).ok();
-                self.bundle = Some((mb, spans));
-                self.idx_fallback.clear();
-                self.inv_fallback.clear();
-                self.ninv_fallback.clear();
-                self.hist_fallback.clear();
-                self.cache.clear();
-                self.reloads += 1;
-                self.generation += 1;
+            let Some(spans) = parse_bundle_spans(mb.as_slice()) else {
+                return Err("corrupt index".into());
+            };
+            let all = mb.as_slice();
+            let idx_bytes = &all[spans.idx.0..spans.idx.1];
+            let inv_bytes = &all[spans.inv.0..spans.inv.1];
+            let fg = crate::graph::OwnedFastLoc::from_bytes(idx_bytes);
+            let inv = crate::intel::FlatInv3::from_zinv3_bytes(inv_bytes);
+            let (Some(fg), Some(inv)) = (fg, inv) else {
+                return Err("corrupt index".into());
+            };
+            let new_fingerprint = crate::session::fnv1a64_bytes(&[idx_bytes, inv_bytes]);
+            let mtime = fs::metadata(&self.bnd_path).and_then(|m| m.modified()).ok();
+            if self.reloads > 0 && new_fingerprint == self.fingerprint {
+                self.mtime = mtime;
                 return Ok(());
             }
+            let scratch = tools::RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
+            self.ram_scratch = Some(scratch);
+            self.ram_fg = Some(fg);
+            self.ram_inv = Some(inv);
+            self.mtime = mtime;
+            self.bundle = Some((mb, spans));
+            self.idx_fallback.clear();
+            self.inv_fallback.clear();
+            self.ninv_fallback.clear();
+            self.hist_fallback.clear();
+            self.cache.clear();
+            self.reloads += 1;
+            self.generation += 1;
+            self.fingerprint = new_fingerprint;
+            return Ok(());
         }
         let idx_fallback = fs::read(&self.idx_path).map_err(|e| format!("load:{e}"))?;
         let inv_fallback = fs::read(format!("{}.inv", self.idx_path.display())).unwrap_or_default();
         let fg = crate::graph::OwnedFastLoc::from_bytes(&idx_fallback);
         let inv = crate::intel::FlatInv3::from_zinv3_bytes(&inv_fallback);
-        self.ram_scratch = match (&fg, &inv) {
-            (Some(g), Some(i)) => Some(tools::RamScratch::new(g.n_nodes(), g.paths.len(), i.n_files)),
-            _ => None,
+        let (Some(fg), Some(inv)) = (fg, inv) else {
+            return Err("corrupt index".into());
         };
+        let new_fingerprint = crate::session::fnv1a64_bytes(&[&idx_fallback, &inv_fallback]);
+        let mtime = fs::metadata(&self.idx_path).and_then(|m| m.modified()).ok();
+        if self.reloads > 0 && new_fingerprint == self.fingerprint {
+            self.mtime = mtime;
+            return Ok(());
+        }
+        let ninv_fallback = fs::read(format!("{}.ninv", self.idx_path.display())).unwrap_or_default();
+        let hist_fallback = fs::read_to_string(format!("{}.hist", self.idx_path.display())).unwrap_or_default();
+        let scratch = tools::RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
+        self.ram_scratch = Some(scratch);
         self.bundle = None;
         self.idx_fallback = idx_fallback;
         self.inv_fallback = inv_fallback;
-        self.ram_fg = fg;
-        self.ram_inv = inv;
-        self.ninv_fallback = fs::read(format!("{}.ninv", self.idx_path.display())).unwrap_or_default();
-        self.hist_fallback = fs::read_to_string(format!("{}.hist", self.idx_path.display())).unwrap_or_default();
-        self.mtime = fs::metadata(&self.idx_path).and_then(|m| m.modified()).ok();
+        self.ninv_fallback = ninv_fallback;
+        self.hist_fallback = hist_fallback;
+        self.ram_fg = Some(fg);
+        self.ram_inv = Some(inv);
+        self.mtime = mtime;
         self.cache.clear();
         self.reloads += 1;
         self.generation += 1;
+        self.fingerprint = new_fingerprint;
         Ok(())
     }
 
@@ -702,11 +730,11 @@ fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
 fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
-        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"concise":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
-        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
-        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false}},"required":["task"]}},"#,
+        r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"concise":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["query"]}},"#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["query"]}},"#,
+        r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
-        r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"delta":{"type":"boolean","default":false}}}},"#,
+        r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"delta":{"type":"boolean","default":false},"sid":{"type":"integer"},"envelope":{"type":"boolean","default":false},"ack_seq":{"type":"integer"},"mode":{"type":"string","enum":["full","delta"]},"scope":{"type":"string"}}}},"#,
         r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
         r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
         r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."},"rank":{"type":"boolean","default":false},"per_file":{"type":"integer","default":0}},"required":["pattern"]}},"#,
@@ -714,7 +742,7 @@ fn mcp_tools_list_json() -> &'static str {
         r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5}},"required":["action"]}},"#,
         r#"{"name":"zincos_counterfactual","description":"Simulate reverse-dependency blast radius (callers, tests, co-change peers, blind spots) for a file or symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string","description":"File path or symbol name to simulate."},"depth":{"type":"integer","default":2,"minimum":1,"maximum":4},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["target"]}},"#,
         r#"{"name":"zincos_temporal","description":"Build temporal structural profile (co-change peers, commit message tokens, recent git commits) for a repository file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Repository-relative file path."},"limit":{"type":"integer","default":10,"minimum":1,"maximum":20},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["path"]}},"#,
-        r#"{"name":"zincos_session","description":"Inspect, reset, save, or load runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset","save","load"],"default":"status","description":"Session operation: status (default), reset, save, or load."},"repo":{"type":"string","description":"Optional repo root path (on status: reports repo generation; on reset: invalidates only that repo's ledger and comp_cache)."},"session_id":{"type":"string","description":"Optional session ID for save/load (default: \"default\")."}}}}"#,
+        r#"{"name":"zincos_session","description":"Open, close, inspect, reset, save, load, or view aggregate metrics for runtime session state (generation, context ledger, compositional cache, low-conf streak).","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["status","reset","save","load","open","close","metrics"],"default":"status","description":"Session operation: status (default), reset, save, load, open, close, or metrics."},"repo":{"type":"string","description":"Optional repo root path (on status: reports repo generation; on reset: invalidates only that repo's ledger and comp_cache)."},"session_id":{"type":"string","description":"Optional session ID for save/load (default: \"default\")."},"sid":{"type":"integer"},"ttl_secs":{"type":"integer"}}}}"#,
         r#"]}"#
     )
 }
@@ -772,6 +800,41 @@ fn opt_exact(args: &crate::json::Value, q: &str) -> Result<bool, String> {
         Some(v) => v
             .as_bool()
             .ok_or_else(|| "invalid param 'exact': expected boolean".to_string()),
+    }
+}
+
+fn opt_u64_opt(args: &crate::json::Value, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(crate::json::Value::Null) => Ok(None),
+        Some(crate::json::Value::Num(n))
+            if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= u64::MAX as f64 =>
+        {
+            Ok(Some(*n as u64))
+        }
+        Some(_) => Err(format!(
+            "invalid param '{key}': expected non-negative integer"
+        )),
+    }
+}
+
+fn opt_sid(args: &crate::json::Value) -> Result<Option<SessionId>, String> {
+    opt_u64_opt(args, "sid").map(|opt| opt.map(SessionId))
+}
+
+fn resolve_tool_session<'a>(
+    mgr: Option<&'a mut SessionManager>,
+    default_session: &'a mut SessionState,
+    sid: Option<SessionId>,
+) -> Result<(&'a mut SessionState, bool), String> {
+    match sid {
+        None => Ok((default_session, false)),
+        Some(id) => match mgr {
+            Some(m) => m
+                .get_mut(id, SessionManager::now_epoch_s())
+                .map(|s| (s, true))
+                .map_err(|e| e.to_string()),
+            None => Err(format!("unknown session: {}", id.0)),
+        },
     }
 }
 
@@ -927,6 +990,7 @@ trait RamStore {
     fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String>;
     fn replace_slot(&mut self, idx_path: &Path, fresh: RamIndex);
     fn drop_slot(&mut self, idx_path: &Path);
+    fn slot_count(&self) -> usize;
 }
 
 impl RamStore for Option<RamIndex> {
@@ -952,6 +1016,10 @@ impl RamStore for Option<RamIndex> {
             *self = None;
         }
     }
+
+    fn slot_count(&self) -> usize {
+        usize::from(self.is_some())
+    }
 }
 
 impl RamStore for RamPool {
@@ -975,6 +1043,10 @@ impl RamStore for RamPool {
     fn drop_slot(&mut self, idx_path: &Path) {
         self.slots.retain(|r| r.idx_path != idx_path);
     }
+
+    fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
 }
 
 fn ensure_ram_loaded<S: RamStore>(
@@ -994,13 +1066,17 @@ fn ensure_ram_loaded<S: RamStore>(
                 if let Err(e) = r.check_reload() {
                     ram.drop_slot(target_idx);
                     session.set_index_failed(format!("reload: {e}"));
+                    session.mark_resync_required(repo_key);
                     return Err(format!("Index reload failed: {e}"));
                 }
             }
             sync_session_from_ram(session, r);
             Ok(true)
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            session.mark_resync_required(repo_key);
+            Err(e)
+        }
     }
 }
 
@@ -1028,11 +1104,15 @@ fn ram_loc_with_rebuild_opts<S: RamStore>(
                 let new_idx = fs::read(target_idx).unwrap_or_default();
                 let new_inv = fs::read(format!("{}.inv", target_idx.display())).unwrap_or_default();
                 if new_idx != old_idx || new_inv != old_inv {
-                    if let Ok(fresh) = RamIndex::load_with_generation(target_idx, next_gen) {
-                        ram.replace_slot(target_idx, fresh);
-                        ram.active(target_idx).unwrap().loc_with_opts(q, n, coarse, &loc_opts)
-                    } else {
-                        first
+                    match RamIndex::load_with_generation(target_idx, next_gen) {
+                        Ok(fresh) => {
+                            ram.replace_slot(target_idx, fresh);
+                            ram.active(target_idx).unwrap().loc_with_opts(q, n, coarse, &loc_opts)
+                        }
+                        Err(_) => {
+                            session.mark_resync_required(repo_key);
+                            first
+                        }
                     }
                 } else {
                     if let Some(r_mut) = ram.active(target_idx) {
@@ -1044,9 +1124,17 @@ fn ram_loc_with_rebuild_opts<S: RamStore>(
                 first
             }
         }
+        Err(e) => {
+            ram.drop_slot(target_idx);
+            session.set_index_failed(format!("reload: {e}"));
+            session.mark_resync_required(repo_key);
+            return Err(e);
+        }
         other => other,
     };
-    if let Some(active_ram) = ram.active(target_idx) {
+    if loc_res.is_err() {
+        session.mark_resync_required(repo_key);
+    } else if let Some(active_ram) = ram.active(target_idx) {
         sync_session_from_ram(session, active_ram);
     }
     loc_res
@@ -1227,7 +1315,8 @@ fn sync_session_from_ram(session: &mut SessionState, ram: &RamIndex) {
     let repo_root = infer_repo_root(&ram.idx_path).unwrap_or_else(|| PathBuf::from("."));
     let repo_key = repo_key_str(&repo_root);
     let next_gen = session.repo_generation(&repo_key).max(ram.generation);
-    session.set_repo_generation(&repo_key, next_gen);
+    session.invalidate_if_identity_changed(&repo_key, next_gen, ram.fingerprint);
+    session.set_repo_identity(&repo_key, next_gen, ram.fingerprint);
     session.generation = next_gen;
     session.set_index_ready(&ram.idx_path);
 }
@@ -1254,8 +1343,11 @@ fn sync_session_after_cmd<S: RamStore>(
             }
         }
         if let Err(e) = r.check_reload() {
+            let repo_root = infer_repo_root(idx_path).unwrap_or_else(|| PathBuf::from("."));
+            let repo_key = repo_key_str(&repo_root);
             ram.drop_slot(idx_path);
             session.set_index_failed(format!("reload: {e}"));
+            session.mark_resync_required(&repo_key);
             return Err(format!("Index reload failed: {e}"));
         }
         sync_session_from_ram(session, r);
@@ -1287,28 +1379,40 @@ fn sync_session_after_cmd<S: RamStore>(
     Ok(())
 }
 
-fn check_delta_entry(
-    session: &mut SessionState,
+#[allow(clippy::too_many_arguments)]
+fn stage_delta_entry(
+    session: &SessionState,
     stats: &mut DeltaStats,
     repo_root: &Path,
     path: &str,
     symbol: Option<&str>,
     line_range: Option<(usize, usize)>,
     bytes: usize,
-) -> bool {
+    fallback_content: &[u8],
+) -> (bool, PendingEvidence) {
     let abs = resolve_repo_path(repo_root, path);
     let mtime = file_mtime_ns(&abs);
+    let content_rev =
+        file_content_revision(&abs).unwrap_or_else(|| fnv1a64_bytes(&[fallback_content]));
     let repo_key = repo_key_str(repo_root);
     let gen = session.repo_generation(&repo_key);
-    let status = session
-        .ledger
-        .check_and_record(&repo_key, path, symbol, line_range, mtime, gen, bytes);
-    stats.record(status, bytes)
+    let (status, item) = session.ledger.inspect_delta(
+        &repo_key,
+        path,
+        symbol,
+        line_range,
+        mtime,
+        content_rev,
+        gen,
+        bytes,
+    );
+    (stats.record(status, bytes), item)
 }
 
 fn filter_loc_lines<'a>(
-    session: &mut SessionState,
+    session: &SessionState,
     stats: &mut DeltaStats,
+    pending: &mut Vec<PendingEvidence>,
     repo_root: &Path,
     symbol_tag: Option<&str>,
     lines: impl Iterator<Item = &'a str>,
@@ -1335,7 +1439,18 @@ fn filter_loc_lines<'a>(
             .map(|(p, _)| p.trim())
             .unwrap_or(trimmed);
         let bytes = line.len() + 1;
-        if check_delta_entry(session, stats, repo_root, path, symbol_tag, None, bytes) {
+        let (emit, item) = stage_delta_entry(
+            session,
+            stats,
+            repo_root,
+            path,
+            symbol_tag,
+            None,
+            bytes,
+            line.as_bytes(),
+        );
+        pending.push(item);
+        if emit {
             kept.push(line);
             file_kept += 1;
         }
@@ -1352,11 +1467,13 @@ fn apply_delta_loc(
     out: &str,
 ) -> String {
     let mut stats = DeltaStats::default();
+    let mut pending = Vec::new();
     let mut kept = Vec::new();
     let loc_scope = format!("loc:{}", normalized_cache_key(query));
     filter_loc_lines(
         session,
         &mut stats,
+        &mut pending,
         repo_root,
         Some(&loc_scope),
         out.lines(),
@@ -1369,6 +1486,7 @@ fn apply_delta_loc(
     };
     res.push_str(&stats.footer(session.generation));
     res.push('\n');
+    session.ledger.commit_delivered(pending);
     res
 }
 
@@ -1379,6 +1497,7 @@ fn apply_delta_ctx(
     out: &str,
 ) -> String {
     let mut stats = DeltaStats::default();
+    let mut pending = Vec::new();
     let mut res = String::new();
     let lines: Vec<&str> = out.lines().collect();
     let mut i = 0usize;
@@ -1393,7 +1512,7 @@ fn apply_delta_ctx(
             }
             let block = lines[start..i].join("\n");
             let bytes = block.len() + 1;
-            if check_delta_entry(
+            let (emit, item) = stage_delta_entry(
                 session,
                 &mut stats,
                 repo_root,
@@ -1401,7 +1520,10 @@ fn apply_delta_ctx(
                 Some("__ctx__"),
                 None,
                 bytes,
-            ) {
+                block.as_bytes(),
+            );
+            pending.push(item);
+            if emit {
                 res.push_str(&block);
                 res.push('\n');
             }
@@ -1413,6 +1535,7 @@ fn apply_delta_ctx(
     }
     res.push_str(&stats.footer(session.generation));
     res.push('\n');
+    session.ledger.commit_delivered(pending);
     res
 }
 
@@ -1423,6 +1546,7 @@ fn apply_delta_brief(
     out: &str,
 ) -> String {
     let mut stats = DeltaStats::default();
+    let mut pending = Vec::new();
     let mut res = String::new();
     let lines: Vec<&str> = out.lines().collect();
     let mut i = 0usize;
@@ -1441,6 +1565,7 @@ fn apply_delta_brief(
             filter_loc_lines(
                 session,
                 &mut stats,
+                &mut pending,
                 repo_root,
                 Some("__brief_loc__"),
                 lines[start..i].iter().copied(),
@@ -1467,7 +1592,7 @@ fn apply_delta_brief(
             }
             let section = lines[start..end].join("\n");
             let bytes = section.len() + 1;
-            if check_delta_entry(
+            let (emit, item) = stage_delta_entry(
                 session,
                 &mut stats,
                 repo_root,
@@ -1475,7 +1600,10 @@ fn apply_delta_brief(
                 Some("__brief_slice__"),
                 range,
                 bytes,
-            ) {
+                section.as_bytes(),
+            );
+            pending.push(item);
+            if emit {
                 if !res.is_empty() {
                     res.push('\n');
                 }
@@ -1491,7 +1619,7 @@ fn apply_delta_brief(
             }
             let section = lines[start..end].join("\n");
             let bytes = section.len() + 1;
-            if check_delta_entry(
+            let (emit, item) = stage_delta_entry(
                 session,
                 &mut stats,
                 repo_root,
@@ -1499,7 +1627,10 @@ fn apply_delta_brief(
                 Some("__brief_sig__"),
                 None,
                 bytes,
-            ) {
+                section.as_bytes(),
+            );
+            pending.push(item);
+            if emit {
                 if !res.is_empty() {
                     res.push('\n');
                 }
@@ -1514,6 +1645,7 @@ fn apply_delta_brief(
     }
     res.push_str(&stats.footer(session.generation));
     res.push('\n');
+    session.ledger.commit_delivered(pending);
     res
 }
 
@@ -1569,6 +1701,245 @@ fn parse_extract_selector<'a>(
     )
 }
 
+struct ExtractChunk {
+    path: String,
+    symbol: Option<String>,
+    line_range: Option<(usize, usize)>,
+    payload: String,
+}
+
+struct EnvelopeArgs<'a> {
+    envelope: bool,
+    ack_seq: Option<u64>,
+    mode: Option<&'a str>,
+    scope: Option<&'a str>,
+}
+
+fn parse_envelope_args(args: &crate::json::Value) -> Result<EnvelopeArgs<'_>, String> {
+    let envelope = opt_bool(args, "envelope", false)?;
+    let ack_seq = opt_u64_opt(args, "ack_seq")?;
+    let mode = opt_str(args, "mode")?;
+    if let Some(m) = mode {
+        if m != "full" && m != "delta" {
+            return Err(format!(
+                "invalid param 'mode': expected 'full' or 'delta', got '{m}'"
+            ));
+        }
+    }
+    let scope = opt_str(args, "scope")?;
+    Ok(EnvelopeArgs {
+        envelope,
+        ack_seq,
+        mode,
+        scope,
+    })
+}
+
+fn make_scoped_input(
+    repo_root: &Path,
+    path: String,
+    symbol: Option<String>,
+    line_range: Option<(usize, usize)>,
+    payload: String,
+) -> ScopedEvidenceInput {
+    let abs = resolve_repo_path(repo_root, &path);
+    let mtime = file_mtime_ns(&abs);
+    let content_revision =
+        file_content_revision(&abs).unwrap_or_else(|| fnv1a64_bytes(&[payload.as_bytes()]));
+    ScopedEvidenceInput {
+        path,
+        symbol,
+        line_range,
+        file_mtime_ns: mtime,
+        content_revision,
+        payload,
+    }
+}
+
+fn build_scoped_inputs_and_envelope(
+    session: &mut SessionState,
+    args: &crate::json::Value,
+    tool: &str,
+    repo_root: &Path,
+    repo_key: &str,
+    raw_out: &str,
+    extract_chunks: &[ExtractChunk],
+) -> Result<Option<String>, String> {
+    let env_args = parse_envelope_args(args)?;
+    if !env_args.envelope {
+        return Ok(None);
+    }
+    let force_full = matches!(env_args.mode, Some("full"))
+        || (env_args.mode.is_none() && session.next_seq.0 == 0);
+    let mut inputs = Vec::new();
+    match tool {
+        "zincos_loc" => {
+            for line in raw_out.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty()
+                    || trimmed == "0hit"
+                    || trimmed.starts_with("zconf=")
+                    || trimmed.starts_with("-- ")
+                {
+                    continue;
+                }
+                let path = trimmed
+                    .split_once(" -> ")
+                    .map(|(p, _)| p.trim())
+                    .unwrap_or(trimmed);
+                inputs.push(make_scoped_input(
+                    repo_root,
+                    path.to_owned(),
+                    Some("__loc__".to_owned()),
+                    None,
+                    trimmed.to_owned(),
+                ));
+            }
+        }
+        "zincos_brief" => {
+            let lines: Vec<&str> = raw_out.lines().collect();
+            let mut i = 0usize;
+            while i < lines.len() {
+                let line = lines[i];
+                if line == "LOC:" {
+                    i += 1;
+                    let start = i;
+                    while i < lines.len()
+                        && !lines[i].starts_with("SLICE (")
+                        && !lines[i].starts_with("SIG (")
+                    {
+                        i += 1;
+                    }
+                    for loc_line in &lines[start..i] {
+                        let trimmed = loc_line.trim();
+                        if trimmed.is_empty()
+                            || trimmed == "0hit"
+                            || trimmed.starts_with("zconf=")
+                            || trimmed.starts_with("-- ")
+                        {
+                            continue;
+                        }
+                        let path = trimmed
+                            .split_once(" -> ")
+                            .map(|(p, _)| p.trim())
+                            .unwrap_or(trimmed);
+                        inputs.push(make_scoped_input(
+                            repo_root,
+                            path.to_owned(),
+                            Some("__brief_loc__".to_owned()),
+                            None,
+                            trimmed.to_owned(),
+                        ));
+                    }
+                } else if let Some(inner) =
+                    line.strip_prefix("SLICE (").and_then(|s| s.strip_suffix("):"))
+                {
+                    let (file_s, range) = match inner.rsplit_once(':') {
+                        Some((f, ln_s)) => (
+                            f.trim(),
+                            ln_s.trim().parse::<usize>().ok().map(|ln| (ln, ln)),
+                        ),
+                        None => (inner.trim(), None),
+                    };
+                    let start = i;
+                    i += 1;
+                    while i < lines.len() && !lines[i].starts_with("SIG (") {
+                        i += 1;
+                    }
+                    let mut end = i;
+                    while end > start + 1 && lines[end - 1].is_empty() {
+                        end -= 1;
+                    }
+                    let section = lines[start..end].join("\n");
+                    inputs.push(make_scoped_input(
+                        repo_root,
+                        file_s.to_owned(),
+                        Some("__brief_slice__".to_owned()),
+                        range,
+                        section,
+                    ));
+                } else if let Some(file_s) =
+                    line.strip_prefix("SIG (").and_then(|s| s.strip_suffix("):"))
+                {
+                    let start = i;
+                    i = lines.len();
+                    let mut end = i;
+                    while end > start + 1 && lines[end - 1].is_empty() {
+                        end -= 1;
+                    }
+                    let section = lines[start..end].join("\n");
+                    inputs.push(make_scoped_input(
+                        repo_root,
+                        file_s.trim().to_owned(),
+                        Some("__brief_sig__".to_owned()),
+                        None,
+                        section,
+                    ));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        "zincos_ctx" => {
+            let lines: Vec<&str> = raw_out.lines().collect();
+            let mut i = 0usize;
+            while i < lines.len() {
+                let line = lines[i];
+                if let Some(path) = line.strip_prefix("@ ") {
+                    let path = path.trim();
+                    let start = i;
+                    i += 1;
+                    while i < lines.len() && lines[i].starts_with("  ") {
+                        i += 1;
+                    }
+                    let block = lines[start..i].join("\n");
+                    inputs.push(make_scoped_input(
+                        repo_root,
+                        path.to_owned(),
+                        Some("__ctx__".to_owned()),
+                        None,
+                        block,
+                    ));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        "zincos_extract" => {
+            for chunk in extract_chunks {
+                inputs.push(make_scoped_input(
+                    repo_root,
+                    chunk.path.clone(),
+                    chunk.symbol.clone(),
+                    chunk.line_range,
+                    chunk.payload.clone(),
+                ));
+            }
+        }
+        _ => {}
+    }
+
+    let current_gen = session.repo_generation(repo_key);
+    let continuity_broken = session.is_resync_required(repo_key);
+    let (env, pending, removed_keys) = compute_context_delta_checked(
+        &session.ledger,
+        repo_key,
+        current_gen,
+        session.next_seq.0,
+        env_args.ack_seq,
+        force_full,
+        continuity_broken,
+        env_args.scope,
+        &inputs,
+    );
+    let json_out = env.to_json();
+    session.ledger.commit_delivered(pending);
+    session.ledger.remove_keys(&removed_keys);
+    session.advance_seq();
+    session.clear_resync_required(repo_key);
+    Ok(Some(json_out))
+}
+
 #[cfg(test)]
 fn mcp_handle_line(
     ram: &mut Option<RamIndex>,
@@ -1576,21 +1947,33 @@ fn mcp_handle_line(
     idx_path: &Path,
     line: &str,
 ) -> Option<String> {
-    mcp_handle_line_store(ram, session, idx_path, line)
+    mcp_handle_line_store(ram, None, session, idx_path, line)
 }
 
+#[cfg(test)]
 fn mcp_handle_line_pooled(
     pool: &mut RamPool,
     session: &mut SessionState,
     idx_path: &Path,
     line: &str,
 ) -> Option<String> {
-    mcp_handle_line_store(pool, session, idx_path, line)
+    mcp_handle_line_store(pool, None, session, idx_path, line)
+}
+
+fn mcp_handle_line_managed(
+    pool: &mut RamPool,
+    mgr: &mut SessionManager,
+    default_session: &mut SessionState,
+    idx_path: &Path,
+    line: &str,
+) -> Option<String> {
+    mcp_handle_line_store(pool, Some(mgr), default_session, idx_path, line)
 }
 
 fn mcp_handle_line_store<S: RamStore>(
     ram: &mut S,
-    session: &mut SessionState,
+    mgr: Option<&mut SessionManager>,
+    default_session: &mut SessionState,
     idx_path: &Path,
     line: &str,
 ) -> Option<String> {
@@ -1635,6 +2018,217 @@ fn mcp_handle_line_store<S: RamStore>(
             };
             let (target_idx, repo_root) = resolve_mcp_idx(idx_path, args);
             let repo_key = repo_key_str(&repo_root);
+            if tool == "zincos_session" {
+                let action = match opt_str(args, "action") {
+                    Ok(None) => "status",
+                    Ok(Some(s)) => s,
+                    Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                };
+                let explicit_repo = match opt_str(args, "repo") {
+                    Ok(Some("")) => {
+                        return Some(mcp_error(
+                            &id,
+                            -32602,
+                            "invalid param 'repo': expected non-empty string",
+                        ));
+                    }
+                    Ok(s) => s,
+                    Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                };
+                let sid_raw = match opt_str(args, "session_id") {
+                    Ok(s) => s,
+                    Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                };
+                let res: Result<String, String> = match action {
+                    "open" => {
+                        let ttl_opt = match args.get("ttl_secs") {
+                            None | Some(crate::json::Value::Null) => None,
+                            Some(_) => {
+                                let v = match opt_usize(args, "ttl_secs", 0) {
+                                    Ok(v) if v > 0 => v as u64,
+                                    Ok(_) => {
+                                        return Some(mcp_error(
+                                            &id,
+                                            -32602,
+                                            "invalid param 'ttl_secs': expected positive integer",
+                                        ));
+                                    }
+                                    Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                                };
+                                Some(v)
+                            }
+                        };
+                        match mgr {
+                            Some(m) => {
+                                let sid = m.open(ttl_opt, SessionManager::now_epoch_s());
+                                let ttl = ttl_opt.unwrap_or(DEFAULT_SESSION_TTL_SECS);
+                                Ok(format!(
+                                    "sid={} ttl_secs={ttl} seq=0 active_sessions={}\n",
+                                    sid.0,
+                                    m.active_count()
+                                ))
+                            }
+                            None => Err("session manager unavailable".to_string()),
+                        }
+                    }
+                    "close" => {
+                        let sid = match args.get("sid") {
+                            None | Some(crate::json::Value::Null) => {
+                                return Some(mcp_error(&id, -32602, "missing required param 'sid'"));
+                            }
+                            Some(_) => match opt_sid(args) {
+                                Ok(Some(s)) if s.0 > 0 => s,
+                                _ => {
+                                    return Some(mcp_error(
+                                        &id,
+                                        -32602,
+                                        "invalid param 'sid': expected positive integer",
+                                    ));
+                                }
+                            },
+                        };
+                        match mgr {
+                            Some(m) => m
+                                .close(sid)
+                                .map(|()| format!("closed sid={}\n", sid.0))
+                                .map_err(|e| e.to_string()),
+                            None => Err(format!("unknown session: {}", sid.0)),
+                        }
+                    }
+                    "metrics" => match mgr {
+                        Some(mgr) => {
+                            let m = mgr.metrics();
+                            let lim = mgr.limits();
+                            let pool_slots = ram.slot_count();
+                            Ok(format!(
+                                r#"{{"active_sessions":{},"total_opened":{},"total_closed":{},"total_expired":{},"total_evicted":{},"total_accounted_bytes":{},"total_ledger_evictions":{},"total_queries":{},"ram_pool_slots":{},"max_sessions":{},"max_ledger_entries":{},"max_ledger_bytes":{},"default_ttl_secs":{}}}"#,
+                                m.active_sessions,
+                                m.total_opened,
+                                m.total_closed,
+                                m.total_expired,
+                                m.total_evicted,
+                                m.total_accounted_bytes,
+                                m.total_ledger_evictions,
+                                m.total_queries,
+                                pool_slots,
+                                lim.max_sessions,
+                                lim.max_ledger_entries,
+                                lim.max_ledger_bytes,
+                                lim.default_ttl_secs,
+                            ))
+                        }
+                        None => Err("session manager unavailable".to_string()),
+                    },
+                    "status" | "reset" | "save" | "load" => {
+                        let sid = match opt_sid(args) {
+                            Ok(s) => s,
+                            Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                        };
+                        let session = match resolve_tool_session(mgr, default_session, sid) {
+                            Ok((s, _)) => s,
+                            Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                        };
+                        match action {
+                            "status" => {
+                                let active_gen = if explicit_repo.is_some() {
+                                    session.repo_generation(&repo_key)
+                                } else {
+                                    session.generation
+                                };
+                                let ledger = session.ledger.summary();
+                                let (cc_entries, cc_bytes, cc_hits) = session.comp_cache.stats();
+                                Ok(format!(
+                                    "SESSION runtime_version={} protocol_version=2024-11-05 generation={} seq={} ledger(entries={} bytes_delivered={} bytes_saved={} queries={}) comp_cache(entries={} bytes={} hits={}) low_conf_streak={} accounted_bytes={} evictions={}\n",
+                                    env!("CARGO_PKG_VERSION"),
+                                    active_gen,
+                                    session.next_seq.0,
+                                    ledger.entries,
+                                    ledger.bytes_delivered,
+                                    ledger.bytes_saved,
+                                    ledger.queries_count,
+                                    cc_entries,
+                                    cc_bytes,
+                                    cc_hits,
+                                    session.low_conf_streak,
+                                    ledger.accounted_bytes,
+                                    ledger.evictions,
+                                ))
+                            }
+                            "reset" => {
+                                if explicit_repo.is_some() {
+                                    session.ledger.invalidate_repo(&repo_key);
+                                    session.comp_cache.invalidate_repo(&repo_key);
+                                    Ok(format!("SESSION reset repo={repo_key}\n"))
+                                } else {
+                                    session.ledger = ContextLedger::default();
+                                    session.comp_cache = CompositionalCache::default();
+                                    session.low_conf_streak = 0;
+                                    Ok("SESSION reset all\n".to_string())
+                                }
+                            }
+                            "save" => {
+                                let save_id = sanitize_session_id(sid_raw);
+                                let tsv_path = session_tsv_path(&target_idx, &save_id);
+                                let summary = session.ledger.summary();
+                                session.ledger.save_to_tsv(&tsv_path).map(|()| {
+                                    format!(
+                                        "SESSION saved id={} entries={} path={}\n",
+                                        save_id,
+                                        summary.entries,
+                                        tsv_path.display()
+                                    )
+                                })
+                            }
+                            "load" => {
+                                let load_id = sanitize_session_id(sid_raw);
+                                let tsv_path = session_tsv_path(&target_idx, &load_id);
+                                session.ledger.load_from_tsv(&tsv_path).map(|loaded| {
+                                    let summary = session.ledger.summary();
+                                    format!(
+                                        "SESSION loaded id={} loaded={} entries={} path={}\n",
+                                        load_id,
+                                        loaded,
+                                        summary.entries,
+                                        tsv_path.display()
+                                    )
+                                })
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                    other => {
+                        return Some(mcp_error(
+                            &id,
+                            -32602,
+                            &format!(
+                                "invalid param 'action': expected 'status', 'reset', 'save', 'load', 'open', 'close', or 'metrics', got '{other}'"
+                            ),
+                        ));
+                    }
+                };
+                return Some(match res {
+                    Ok(out) => mcp_tool_result(&id, &out, false),
+                    Err(e) => mcp_tool_result(&id, &e, true),
+                });
+            }
+            let (session, managed_sid, envelope) = match tool {
+                "zincos_brief" | "zincos_loc" | "zincos_ctx" | "zincos_extract" => {
+                    let sid = match opt_sid(args) {
+                        Ok(s) => s,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let envelope = match parse_envelope_args(args) {
+                        Ok(ea) => ea.envelope,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    match resolve_tool_session(mgr, default_session, sid) {
+                        Ok((s, is_managed)) => (s, is_managed, envelope),
+                        Err(e) => return Some(mcp_tool_result(&id, &e, true)),
+                    }
+                }
+                _ => (default_session, false, false),
+            };
+            let mut extract_chunks: Vec<ExtractChunk> = Vec::new();
             let res: Result<String, String> = match tool {
                 "zincos_brief" => {
                     let q = match req_str(args, "query") {
@@ -1677,6 +2271,7 @@ fn mcp_handle_line_store<S: RamStore>(
                         if let Err(e) = r.check_reload() {
                             ram.drop_slot(&target_idx);
                             session.set_index_failed(format!("reload: {e}"));
+                            session.mark_resync_required(&repo_key);
                             return Some(mcp_tool_result(
                                 &id,
                                 &format!("Index reload failed: {e}"),
@@ -1753,12 +2348,12 @@ fn mcp_handle_line_store<S: RamStore>(
                     session.ledger.record_query();
                     match raw_res {
                         Ok(raw_out) => {
-                            let mut out = if delta {
+                            let mut out = if delta && !envelope {
                                 apply_delta_brief(session, &repo_root, &repo_key, &raw_out)
                             } else {
                                 raw_out.clone()
                             };
-                            let top_prefetch = if prefetch {
+                            let top_prefetch = if prefetch && !envelope {
                                 apply_prefetch(
                                     ram,
                                     session,
@@ -1772,7 +2367,7 @@ fn mcp_handle_line_store<S: RamStore>(
                             } else {
                                 None
                             };
-                            if plan {
+                            if plan && !envelope {
                                 append_plan_diagnostics(
                                     session,
                                     &mut out,
@@ -1822,12 +2417,23 @@ fn mcp_handle_line_store<S: RamStore>(
                     let initial_gen = session.repo_generation(&repo_key).max(1);
                     match ram.get_or_load(&target_idx, initial_gen) {
                         Ok(r) => {
-                            if !existed {
-                                sync_session_from_ram(session, r);
+                            if existed {
+                                if let Err(e) = r.check_reload() {
+                                    ram.drop_slot(&target_idx);
+                                    session.set_index_failed(format!("reload: {e}"));
+                                    session.mark_resync_required(&repo_key);
+                                    return Some(mcp_tool_result(
+                                        &id,
+                                        &format!("Index reload failed: {e}"),
+                                        true,
+                                    ));
+                                }
                             }
+                            sync_session_from_ram(session, r);
                         }
                         Err(e) => {
                             session.set_index_failed(format!("load: {e}"));
+                            session.mark_resync_required(&repo_key);
                             return Some(mcp_tool_result(
                                 &id,
                                 &format!("Index not ready at {} ({e}). Run `zincos b .` first.", target_idx.display()),
@@ -1847,12 +2453,12 @@ fn mcp_handle_line_store<S: RamStore>(
                     session.ledger.record_query();
                     match loc_res {
                         Ok(raw_out) => {
-                            let mut out = if delta {
+                            let mut out = if delta && !envelope {
                                 apply_delta_loc(session, &repo_root, q, &raw_out)
                             } else {
                                 raw_out.clone()
                             };
-                            let top_prefetch = if prefetch {
+                            let top_prefetch = if prefetch && !envelope {
                                 apply_prefetch(
                                     ram,
                                     session,
@@ -1866,7 +2472,7 @@ fn mcp_handle_line_store<S: RamStore>(
                             } else {
                                 None
                             };
-                            if plan {
+                            if plan && !envelope {
                                 append_plan_diagnostics(
                                     session,
                                     &mut out,
@@ -1961,12 +2567,12 @@ fn mcp_handle_line_store<S: RamStore>(
                     };
                     session.ledger.record_query();
                     raw_res.map(|raw_out| {
-                        let mut out = if delta {
+                        let mut out = if delta && !envelope {
                             apply_delta_ctx(session, &repo_root, &repo_key, &raw_out)
                         } else {
                             raw_out.clone()
                         };
-                        if plan {
+                        if plan && !envelope {
                             append_plan_diagnostics(
                                 session,
                                 &mut out,
@@ -2083,24 +2689,32 @@ fn mcp_handle_line_store<S: RamStore>(
                     let mut ok_count = 0usize;
                     let mut errors: Vec<String> = Vec::new();
                     let mut stats = DeltaStats::default();
+                    let mut pending: Vec<PendingEvidence> = Vec::new();
+                    let legacy_delta = delta && !envelope;
                     for spec in &targets {
                         let (resolved_spec, parsed_sel) = parse_extract_selector(spec, &repo_root);
-                        if delta {
-                            if let Some(sel) = parsed_sel {
-                                let sym_key: Option<String> = match (sel.sym, slice_var, hint) {
-                                    (Some(s), None, None) => Some(s.to_string()),
-                                    (Some(s), sv, h) => Some(format!(
-                                        "{s}|{}|{}",
-                                        sv.unwrap_or(""),
-                                        h.unwrap_or("")
-                                    )),
-                                    (None, Some(sv), h) => {
-                                        Some(format!("|s={sv}|h={}", h.unwrap_or("")))
-                                    }
-                                    (None, None, Some(h)) => Some(format!("|h={h}")),
-                                    (None, None, None) => None,
-                                };
-                                if !check_delta_entry(
+                        let mut staged_item: Option<PendingEvidence> = None;
+                        let mut chunk_path: Option<String> = None;
+                        let mut chunk_sym: Option<String> = None;
+                        let mut chunk_range: Option<(usize, usize)> = None;
+                        if let Some(ref sel) = parsed_sel {
+                            let sym_key: Option<String> = match (sel.sym, slice_var, hint) {
+                                (Some(s), None, None) => Some(s.to_string()),
+                                (Some(s), sv, h) => Some(format!(
+                                    "{s}|{}|{}",
+                                    sv.unwrap_or(""),
+                                    h.unwrap_or("")
+                                )),
+                                (None, Some(sv), h) => {
+                                    Some(format!("|s={sv}|h={}", h.unwrap_or("")))
+                                }
+                                (None, None, Some(h)) => Some(format!("|h={h}")),
+                                (None, None, None) => None,
+                            };
+                            chunk_path = Some(sel.file.to_string());
+                            chunk_range = sel.range;
+                            if legacy_delta {
+                                let (emit, item) = stage_delta_entry(
                                     session,
                                     &mut stats,
                                     &repo_root,
@@ -2108,12 +2722,17 @@ fn mcp_handle_line_store<S: RamStore>(
                                     sym_key.as_deref(),
                                     sel.range,
                                     sel.est_bytes,
-                                ) {
+                                    spec.as_bytes(),
+                                );
+                                if !emit {
+                                    pending.push(item);
                                     continue;
                                 }
-                            } else {
-                                stats.new += 1;
+                                staged_item = Some(item);
                             }
+                            chunk_sym = sym_key;
+                        } else if legacy_delta {
+                            stats.new += 1;
                         }
                         match tools::cmd_extract(&resolved_spec, &target_idx, lean, slice_var, hint) {
                             Ok(chunk) => {
@@ -2122,13 +2741,31 @@ fn mcp_handle_line_store<S: RamStore>(
                                 }
                                 combined.push_str(&chunk);
                                 ok_count += 1;
+                                if envelope {
+                                    let is_unparsed = parsed_sel.is_none();
+                                    extract_chunks.push(ExtractChunk {
+                                        path: chunk_path.unwrap_or_else(|| (*spec).to_string()),
+                                        symbol: chunk_sym.or_else(|| {
+                                            if is_unparsed {
+                                                Some("__extract__".to_string())
+                                            } else {
+                                                None
+                                            }
+                                        }),
+                                        line_range: chunk_range,
+                                        payload: chunk,
+                                    });
+                                }
+                                if let Some(item) = staged_item {
+                                    pending.push(item);
+                                }
                             }
                             Err(e) => {
                                 errors.push(format!("E:{spec}: {e}"));
                             }
                         }
                     }
-                    if ok_count == 0 && !(delta && stats.cached > 0 && errors.is_empty()) {
+                    if ok_count == 0 && !(legacy_delta && stats.cached > 0 && errors.is_empty()) {
                         Err(errors.join("\n"))
                     } else {
                         if !errors.is_empty() {
@@ -2138,12 +2775,15 @@ fn mcp_handle_line_store<S: RamStore>(
                             combined.push_str(&errors.join("\n"));
                             combined.push('\n');
                         }
-                        if delta {
+                        if legacy_delta {
                             if !combined.is_empty() && !combined.ends_with('\n') {
                                 combined.push('\n');
                             }
                             combined.push_str(&stats.footer(session.generation));
                             combined.push('\n');
+                        }
+                        if !pending.is_empty() {
+                            session.ledger.commit_delivered(pending);
                         }
                         Ok(combined)
                     }
@@ -2443,104 +3083,27 @@ fn mcp_handle_line_store<S: RamStore>(
                     )
                     .format_profile())
                 }
-                "zincos_session" => {
-                    let action = match opt_str(args, "action") {
-                        Ok(None) => "status",
-                        Ok(Some(s)) => s,
-                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
-                    };
-                    let explicit_repo = match opt_str(args, "repo") {
-                        Ok(Some("")) => {
-                            return Some(mcp_error(
-                                &id,
-                                -32602,
-                                "invalid param 'repo': expected non-empty string",
-                            ));
-                        }
-                        Ok(s) => s,
-                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
-                    };
-                    let sid_raw = match opt_str(args, "session_id") {
-                        Ok(s) => s,
-                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
-                    };
-                    match action {
-                        "status" => {
-                            let active_gen = if explicit_repo.is_some() {
-                                session.repo_generation(&repo_key)
-                            } else {
-                                session.generation
-                            };
-                            let ledger = session.ledger.summary();
-                            let (cc_entries, cc_bytes, cc_hits) = session.comp_cache.stats();
-                            Ok(format!(
-                                "SESSION runtime_version={} protocol_version=2024-11-05 generation={} ledger(entries={} bytes_delivered={} bytes_saved={} queries={}) comp_cache(entries={} bytes={} hits={}) low_conf_streak={}\n",
-                                env!("CARGO_PKG_VERSION"),
-                                active_gen,
-                                ledger.entries,
-                                ledger.bytes_delivered,
-                                ledger.bytes_saved,
-                                ledger.queries_count,
-                                cc_entries,
-                                cc_bytes,
-                                cc_hits,
-                                session.low_conf_streak,
-                            ))
-                        }
-                        "reset" => {
-                            if explicit_repo.is_some() {
-                                session.ledger.invalidate_repo(&repo_key);
-                                session.comp_cache.invalidate_repo(&repo_key);
-                                Ok(format!("SESSION reset repo={repo_key}\n"))
-                            } else {
-                                session.ledger = ContextLedger::default();
-                                session.comp_cache = CompositionalCache::default();
-                                session.low_conf_streak = 0;
-                                Ok("SESSION reset all\n".to_string())
-                            }
-                        }
-                        "save" => {
-                            let sid = sanitize_session_id(sid_raw);
-                            let tsv_path = session_tsv_path(&target_idx, &sid);
-                            let summary = session.ledger.summary();
-                            session.ledger.save_to_tsv(&tsv_path).map(|()| {
-                                format!(
-                                    "SESSION saved id={} entries={} path={}\n",
-                                    sid,
-                                    summary.entries,
-                                    tsv_path.display()
-                                )
-                            })
-                        }
-                        "load" => {
-                            let sid = sanitize_session_id(sid_raw);
-                            let tsv_path = session_tsv_path(&target_idx, &sid);
-                            session.ledger.load_from_tsv(&tsv_path).map(|loaded| {
-                                let summary = session.ledger.summary();
-                                format!(
-                                    "SESSION loaded id={} loaded={} entries={} path={}\n",
-                                    sid,
-                                    loaded,
-                                    summary.entries,
-                                    tsv_path.display()
-                                )
-                            })
-                        }
-                        other => {
-                            return Some(mcp_error(
-                                &id,
-                                -32602,
-                                &format!(
-                                    "invalid param 'action': expected 'status', 'reset', 'save', or 'load', got '{other}'"
-                                ),
-                            ));
-                        }
-                    }
-                }
                 other => Err(format!("unknown tool: {other}")),
             };
             Some(match res {
-                Ok(out) => mcp_tool_result(&id, &out, false),
+                Ok(out) => match build_scoped_inputs_and_envelope(
+                    session,
+                    args,
+                    tool,
+                    &repo_root,
+                    &repo_key,
+                    &out,
+                    &extract_chunks,
+                ) {
+                    Ok(Some(json_out)) => mcp_tool_result(&id, &json_out, false),
+                    Ok(None) => {
+                        if managed_sid {
+                            session.advance_seq();
+                        }
+                        mcp_tool_result(&id, &out, false)
+                    }
+                    Err(e) => mcp_tool_result(&id, &e, true),
+                },
                 Err(e) => mcp_tool_result(&id, &e, true),
             })
         }
@@ -2552,16 +3115,23 @@ fn mcp_handle_line_store<S: RamStore>(
 pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
     // Load eagerly when available so first `zincos_loc` is sub-millisecond, but don't fail startup if unindexed.
     let mut pool = RamPool::default();
-    let mut session = SessionState::new(format!("mcp-{}", std::process::id()));
+    let mut mgr = SessionManager::default();
+    let mut default_session = SessionState::new(format!("mcp-{}", std::process::id()));
     if let Ok(r) = pool.get_or_load(idx_path, 1) {
-        sync_session_from_ram(&mut session, r);
+        sync_session_from_ram(&mut default_session, r);
     }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| format!("stdin:{e}"))?;
-        if let Some(resp) = mcp_handle_line_pooled(&mut pool, &mut session, idx_path, &line) {
+        if let Some(resp) = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            idx_path,
+            &line,
+        ) {
             let _ = writeln!(out, "{resp}");
             let _ = out.flush();
         }
@@ -4431,5 +5001,1715 @@ mod tests {
         assert_eq!(ram.as_ref().unwrap().queries, 2);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ram_index_idempotent_reload_preserves_generation_and_cache() {
+        let tmp = std::env::temp_dir().join(format!("zincos_idem_reload_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/a.rs"), "pub fn idem_alpha() -> u32 { 1 }\n").unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = RamIndex::load(&idx).unwrap();
+        let gen_before = ram.generation;
+        let fp_before = ram.fingerprint;
+        let mtime_before = ram.mtime;
+        assert_ne!(fp_before, 0);
+
+        let out1 = ram.loc("idem_alpha", 5, true, false).unwrap();
+        assert!(out1.contains("src/a.rs"), "got: {out1}");
+        assert_eq!(ram.cache.len(), 1);
+        assert_eq!(ram.cache_hits, 0);
+
+        // Rewrite identical bundle with a newer mtime -> check_reload returns Ok(false) and preserves generation + cache.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_bundle(&idx).unwrap();
+        assert!(!ram.check_reload().unwrap());
+        assert_eq!(ram.generation, gen_before);
+        assert_eq!(ram.fingerprint, fp_before);
+        assert_eq!(ram.reloads, 1);
+        assert_ne!(ram.mtime, mtime_before);
+        assert_eq!(ram.cache.len(), 1);
+
+        let out2 = ram.loc("idem_alpha", 5, true, false).unwrap();
+        assert_eq!(out2, out1);
+        assert_eq!(ram.cache_hits, 1);
+
+        // Fallback mode (no .bnd) with identical idx/inv bytes and newer mtime is also idempotent.
+        let _ = fs::remove_file(bundle_path_for(&idx));
+        let idx_bytes = fs::read(&idx).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&idx, &idx_bytes).unwrap();
+        assert!(!ram.check_reload().unwrap());
+        assert_eq!(ram.generation, gen_before);
+        assert_eq!(ram.fingerprint, fp_before);
+        assert_eq!(ram.reloads, 1);
+        assert_eq!(ram.cache.len(), 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ram_index_failed_reload_preserves_previous_snapshot() {
+        let tmp = std::env::temp_dir().join(format!("zincos_fail_reload_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/a.rs"), "pub fn stable_token() -> u32 { 42 }\n").unwrap();
+        let idx = tmp.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = RamIndex::load(&idx).unwrap();
+        let out1 = ram.loc("stable_token", 5, true, false).unwrap();
+        assert!(out1.contains("src/a.rs"), "got: {out1}");
+        let gen_before = ram.generation;
+        let fp_before = ram.fingerprint;
+        let reloads_before = ram.reloads;
+        let bnd_path = bundle_path_for(&idx);
+        let orig_bnd = fs::read(&bnd_path).unwrap();
+
+        // Corrupt bundle -> transactional reload rejects without mutating RamIndex.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&bnd_path, b"CORRUPT_ZBND1").unwrap();
+        let err = ram.check_reload().unwrap_err();
+        assert!(err.contains("corrupt index"), "got: {err}");
+        assert_eq!(ram.generation, gen_before);
+        assert_eq!(ram.fingerprint, fp_before);
+        assert_eq!(ram.reloads, reloads_before);
+        assert!(ram.bundle.is_some());
+        assert!(ram.fast_loc().is_some());
+        assert!(ram.ram_inv.is_some());
+        assert_eq!(ram.cache.len(), 1);
+
+        // Corrupt fallback idx (without .bnd) -> also rejects without mutating RamIndex.
+        let _ = fs::remove_file(&bnd_path);
+        let orig_idx = fs::read(&idx).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&idx, b"CORRUPT_Z2C").unwrap();
+        let err_fb = ram.check_reload().unwrap_err();
+        assert!(err_fb.contains("corrupt index"), "got: {err_fb}");
+        assert_eq!(ram.generation, gen_before);
+        assert_eq!(ram.fingerprint, fp_before);
+        assert_eq!(ram.reloads, reloads_before);
+        assert!(ram.bundle.is_some());
+        assert!(ram.fast_loc().is_some());
+        assert!(ram.ram_inv.is_some());
+        assert_eq!(ram.cache.len(), 1);
+
+        // Previous in-memory snapshot and query capability remain fully intact.
+        {
+            let fg = ram.fast_loc().unwrap();
+            let inv = ram.ram_inv.as_ref().unwrap();
+            let mut scratch = tools::RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
+            let direct = tools::cmd_loc_ram("stable_token", fg, inv, None, None, &mut scratch, 5, true, false).unwrap();
+            assert!(direct.contains("src/a.rs"), "got: {direct}");
+        }
+        fs::write(&idx, &orig_idx).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&bnd_path, &orig_bnd).unwrap();
+        let out2 = ram.loc("stable_token", 5, true, false).unwrap();
+        assert_eq!(out2, out1);
+        assert_eq!(ram.cache_hits, 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ram_pool_cross_repo_index_identity_isolation() {
+        let base = std::env::temp_dir().join(format!("zincos_pool_identity_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo_a = base.join("repo_a");
+        let repo_b = base.join("repo_b");
+        for (repo, file, sym) in [
+            (&repo_a, "src/alpha.rs", "identity_alpha_fn"),
+            (&repo_b, "src/beta.rs", "identity_beta_fn"),
+        ] {
+            fs::create_dir_all(repo.join(".git/zincos")).unwrap();
+            fs::create_dir_all(repo.join("src")).unwrap();
+            fs::write(repo.join(file), format!("pub fn {sym}() -> u32 {{ 1 }}\n")).unwrap();
+            rebuild_mcp_idx(&repo.join(".git/zincos/idx")).unwrap();
+        }
+        let idx_a = repo_a.join(".git/zincos/idx");
+        let idx_b = repo_b.join(".git/zincos/idx");
+        let key_a = repo_key_str(&repo_a);
+        let key_b = repo_key_str(&repo_b);
+
+        let mut pool = RamPool::default();
+        let mut session = SessionState::new("pool-identity-test");
+
+        let ra = mcp_handle_line_pooled(
+            &mut pool,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"identity_alpha_fn","repo":"{}"}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(ra.contains("src/alpha.rs"), "got: {ra}");
+
+        let rb = mcp_handle_line_pooled(
+            &mut pool,
+            &mut session,
+            &idx_b,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"identity_beta_fn","repo":"{}"}}}}}}"#,
+                repo_b.display()
+            ),
+        )
+        .unwrap();
+        assert!(rb.contains("src/beta.rs"), "got: {rb}");
+
+        let fp_a1 = pool.active(&idx_a).unwrap().fingerprint;
+        let fp_b1 = pool.active(&idx_b).unwrap().fingerprint;
+        assert_ne!(fp_a1, 0);
+        assert_ne!(fp_b1, 0);
+        assert_ne!(fp_a1, fp_b1);
+
+        let id_a1 = session.repo_identity(&key_a).unwrap().clone();
+        let id_b1 = session.repo_identity(&key_b).unwrap().clone();
+        assert_eq!(id_a1.repo_key, key_a);
+        assert_eq!(id_a1.generation, crate::session::IndexGeneration(1));
+        assert_eq!(id_a1.content_fingerprint, fp_a1);
+        assert_eq!(id_b1.repo_key, key_b);
+        assert_eq!(id_b1.generation, crate::session::IndexGeneration(1));
+        assert_eq!(id_b1.content_fingerprint, fp_b1);
+
+        // Mutate repo_a only -> repo_a identity bumps to gen 2 + new fingerprint; repo_b stays unchanged.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(repo_a.join("src/alpha2.rs"), "pub fn identity_alpha2_fn() -> u32 { 2 }\n").unwrap();
+        rebuild_mcp_idx(&idx_a).unwrap();
+        let ra2 = mcp_handle_line_pooled(
+            &mut pool,
+            &mut session,
+            &idx_a,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"identity_alpha2_fn","repo":"{}"}}}}}}"#,
+                repo_a.display()
+            ),
+        )
+        .unwrap();
+        assert!(ra2.contains("src/alpha2.rs"), "got: {ra2}");
+
+        let fp_a2 = pool.active(&idx_a).unwrap().fingerprint;
+        assert_ne!(fp_a2, fp_a1);
+        let id_a2 = session.repo_identity(&key_a).unwrap();
+        assert_eq!(id_a2.generation, crate::session::IndexGeneration(2));
+        assert_eq!(id_a2.content_fingerprint, fp_a2);
+
+        let id_b2 = session.repo_identity(&key_b).unwrap();
+        assert_eq!(id_b2, &id_b1);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
+        let base = std::env::temp_dir().join(format!("zincos_mcp_managed_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(
+            repo.join("src/alpha.rs"),
+            "pub fn managed_alpha_probe(x: u32) -> u32 {\n    x + 7\n}\n",
+        )
+        .unwrap();
+        let idx = repo.join(".zincos/idx");
+        fs::create_dir_all(idx.parent().unwrap()).unwrap();
+        let inv = PathBuf::from(format!("{}.inv", idx.display()));
+        let g = crate::scan::scan_dir_with_inv(&repo, Some(&inv));
+        g.save(&idx).unwrap();
+
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut default_session = SessionState::new("managed-default");
+
+        // tools/list advertises open/close/sid/ttl_secs and sid on loc/brief/ctx/extract.
+        let parsed_tools = crate::json::parse(mcp_tools_list_json()).unwrap();
+        let tools_arr = match parsed_tools.get("tools") {
+            Some(crate::json::Value::Arr(a)) => a,
+            other => panic!("expected tools array, got: {other:?}"),
+        };
+        for name in ["zincos_brief", "zincos_loc", "zincos_ctx", "zincos_extract"] {
+            let tool_obj = tools_arr
+                .iter()
+                .find(|t| t.get("name").and_then(crate::json::Value::as_str) == Some(name))
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            assert!(
+                tool_obj
+                    .get("inputSchema")
+                    .and_then(|s| s.get("properties"))
+                    .and_then(|p| p.get("sid"))
+                    .is_some(),
+                "expected sid property on {name}"
+            );
+        }
+        let sess_tool = tools_arr
+            .iter()
+            .find(|t| t.get("name").and_then(crate::json::Value::as_str) == Some("zincos_session"))
+            .unwrap();
+        let sess_props = sess_tool
+            .get("inputSchema")
+            .and_then(|s| s.get("properties"))
+            .unwrap();
+        assert!(sess_props.get("sid").is_some());
+        assert!(sess_props.get("ttl_secs").is_some());
+
+        // Validation errors for open/close.
+        let bad_ttl = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open","ttl_secs":0}}}"#,
+        )
+        .unwrap();
+        assert!(bad_ttl.contains("-32602"), "got: {bad_ttl}");
+
+        let missing_close_sid = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close"}}}"#,
+        )
+        .unwrap();
+        assert!(missing_close_sid.contains("-32602"), "got: {missing_close_sid}");
+
+        let zero_close_sid = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close","sid":0}}}"#,
+        )
+        .unwrap();
+        assert!(zero_close_sid.contains("-32602"), "got: {zero_close_sid}");
+
+        // Open sid=1 (default TTL) and sid=2 (custom TTL).
+        let open1 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            open1.contains("\"isError\":false")
+                && open1.contains(&format!(
+                    "sid=1 ttl_secs={} seq=0 active_sessions=1",
+                    DEFAULT_SESSION_TTL_SECS
+                )),
+            "got: {open1}"
+        );
+
+        let open2 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open","ttl_secs":120}}}"#,
+        )
+        .unwrap();
+        assert!(
+            open2.contains("\"isError\":false")
+                && open2.contains("sid=2 ttl_secs=120 seq=0 active_sessions=2"),
+            "got: {open2}"
+        );
+
+        // sid=1 first delta loc -> full hit, seq=1; second delta loc -> cached, seq=2.
+        let loc1_a = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":1}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            loc1_a.contains("\"isError\":false")
+                && loc1_a.contains("src/alpha.rs")
+                && !loc1_a.contains("1 cached"),
+            "got: {loc1_a}"
+        );
+
+        let loc1_b = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":1}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            loc1_b.contains("\"isError\":false") && loc1_b.contains("1 cached"),
+            "got: {loc1_b}"
+        );
+
+        // sid=2 has isolated delta ledger: first delta loc returns full result (not cached from sid=1).
+        let loc2_a = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":2}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            loc2_a.contains("\"isError\":false")
+                && loc2_a.contains("src/alpha.rs")
+                && !loc2_a.contains("1 cached"),
+            "got: {loc2_a}"
+        );
+
+        // brief, ctx, extract advance sid=2 seq on Ok, but not on Err.
+        let brief2 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"managed_alpha_probe","repo":"{}","sid":2}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(brief2.contains("\"isError\":false"), "got: {brief2}");
+
+        let ctx2 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"managed_alpha_probe","repo":"{}","sid":2}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(ctx2.contains("\"isError\":false"), "got: {ctx2}");
+
+        let ext2_ok = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:managed_alpha_probe","repo":"{}","sid":2}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(ext2_ok.contains("\"isError\":false"), "got: {ext2_ok}");
+
+        let ext2_err = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:missing_symbol_xyz","repo":"{}","sid":2}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(ext2_err.contains("\"isError\":true"), "got: {ext2_err}");
+
+        // Status reports isolated seq per session.
+        let st1 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status","sid":1}}}"#,
+        )
+        .unwrap();
+        assert!(st1.contains("\"isError\":false") && st1.contains("seq=2 "), "got: {st1}");
+
+        let st2 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status","sid":2}}}"#,
+        )
+        .unwrap();
+        assert!(st2.contains("\"isError\":false") && st2.contains("seq=4 "), "got: {st2}");
+
+        // Close sid=1 -> subsequent loc/status with sid=1 returns unknown session: 1.
+        let close1 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close","sid":1}}}"#,
+        )
+        .unwrap();
+        assert!(close1.contains("\"isError\":false") && close1.contains("closed sid=1"), "got: {close1}");
+
+        let loc1_after_close = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","sid":1}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            loc1_after_close.contains("\"isError\":true")
+                && loc1_after_close.contains("unknown session: 1"),
+            "got: {loc1_after_close}"
+        );
+
+        let st1_after_close = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status","sid":1}}}"#,
+        )
+        .unwrap();
+        assert!(
+            st1_after_close.contains("\"isError\":true")
+                && st1_after_close.contains("unknown session: 1"),
+            "got: {st1_after_close}"
+        );
+
+        // sid=2 and legacy calls without sid still succeed.
+        let loc2_b = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":2}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            loc2_b.contains("\"isError\":false") && loc2_b.contains("1 cached"),
+            "got: {loc2_b}"
+        );
+
+        let legacy_loc = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true}}}}}}"#,
+                repo.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            legacy_loc.contains("\"isError\":false")
+                && legacy_loc.contains("src/alpha.rs")
+                && !legacy_loc.contains("1 cached"),
+            "got: {legacy_loc}"
+        );
+        assert_eq!(default_session.next_seq.0, 0);
+
+        // Re-opening after close issues sid=3 (never reuses 1).
+        let open3 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            open3.contains("\"isError\":false")
+                && open3.contains(&format!(
+                    "sid=3 ttl_secs={} seq=0 active_sessions=2",
+                    DEFAULT_SESSION_TTL_SECS
+                )),
+            "got: {open3}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_zincos_extract_failure_commits_nothing_and_status_reports_accounted_bytes() {
+        let base = std::env::temp_dir().join(format!(
+            "zincos_mcp_extract_atomic_ledger_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("src/lib.rs"),
+            "pub fn valid_extract_target(x: usize) -> usize {\n    x + 1\n}\n",
+        )
+        .unwrap();
+
+        let idx = base.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("extract-atomic-ledger");
+
+        // Bad selector on an existing file (ok_count == 0) must not commit to session.ledger.
+        let bad_sel = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/lib.rs:nonexistent_symbol","repo":"{}","delta":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(bad_sel.contains("\"isError\":true"), "got: {bad_sel}");
+        assert_eq!(session.ledger.summary().entries, 0);
+        assert_eq!(session.ledger.summary().accounted_bytes, 0);
+
+        // Missing file (ok_count == 0) must not commit to session.ledger.
+        let missing_file = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/missing.rs:foo","repo":"{}","delta":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(missing_file.contains("\"isError\":true"), "got: {missing_file}");
+        assert_eq!(session.ledger.summary().entries, 0);
+        assert_eq!(session.ledger.summary().accounted_bytes, 0);
+
+        let status_before = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            status_before.contains("accounted_bytes=0") && status_before.contains("evictions=0"),
+            "got: {status_before}"
+        );
+
+        // Valid extract commits to session.ledger and status reports accounted_bytes > 0.
+        let ok_extract = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/lib.rs:valid_extract_target","repo":"{}","delta":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            ok_extract.contains("\"isError\":false") && ok_extract.contains("x + 1"),
+            "got: {ok_extract}"
+        );
+        let summary = session.ledger.summary();
+        assert_eq!(summary.entries, 1);
+        assert!(summary.accounted_bytes > 0);
+
+        let status_after = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            status_after.contains(&format!("accounted_bytes={}", summary.accounted_bytes))
+                && status_after.contains(&format!("evictions={}", summary.evictions)),
+            "got: {status_after}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn parse_envelope_from_mcp(resp: &str) -> crate::json::Value {
+        let top = crate::json::parse(resp).expect("valid mcp json");
+        let res = top.get("result").expect("result field");
+        assert_eq!(
+            res.get("isError").and_then(|v| v.as_bool()),
+            Some(false),
+            "expected isError=false in {resp}"
+        );
+        let crate::json::Value::Arr(content) = res.get("content").expect("content array") else {
+            panic!("expected content array");
+        };
+        let text = content[0]
+            .get("text")
+            .and_then(|v| v.as_str())
+            .expect("text str");
+        crate::json::parse(text).expect("valid envelope json")
+    }
+
+    #[test]
+    fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
+
+        let base = std::env::temp_dir().join(format!(
+            "zincos_mcp_context_delta_envelope_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("src/alpha.rs"),
+            "pub fn alpha_delta_probe() -> usize {\n    42\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/beta.rs"),
+            "pub fn beta_delta_probe() -> usize {\n    alpha_delta_probe() + 1\n}\n",
+        )
+        .unwrap();
+
+        let idx = base.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("envelope-test");
+
+        // Verify tools/list exposes envelope, ack_seq, mode, scope on all 4 delta-capable tools.
+        let list_raw = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":0,"method":"tools/list"}"#,
+        )
+        .unwrap();
+        let list_json = crate::json::parse(&list_raw).unwrap();
+        let crate::json::Value::Arr(tools) = list_json
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .expect("tools array")
+        else {
+            panic!("expected tools array");
+        };
+        for name in ["zincos_loc", "zincos_brief", "zincos_ctx", "zincos_extract"] {
+            let tool_obj = tools
+                .iter()
+                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some(name))
+                .unwrap_or_else(|| panic!("missing tool {name}"));
+            let props = tool_obj
+                .get("inputSchema")
+                .and_then(|s| s.get("properties"))
+                .expect("properties");
+            for prop in ["envelope", "ack_seq", "mode", "scope"] {
+                assert!(
+                    props.get(prop).is_some(),
+                    "tool {name} missing property {prop}"
+                );
+            }
+        }
+
+        // Turn 1 (envelope: true) -> protocol_version:1, mode:"full", sequence:1, added:[...]
+        let turn1_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env1 = parse_envelope_from_mcp(&turn1_resp);
+        assert_eq!(
+            env1.get("protocol_version").and_then(|v| v.as_usize()),
+            Some(1)
+        );
+        assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(
+            env1.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        let crate::json::Value::Arr(added1) = env1.get("added").expect("added") else {
+            panic!("expected added array");
+        };
+        assert!(!added1.is_empty(), "expected non-empty added in {env1:?}");
+        assert_eq!(session.next_seq.0, 1);
+
+        // Turn 2 (envelope: true, ack_seq: 1) -> mode:"delta", added:[], unchanged_count > 0, sequence:2
+        let turn2_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env2 = parse_envelope_from_mcp(&turn2_resp);
+        assert_eq!(env2.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(env2.get("sequence").and_then(|v| v.as_usize()), Some(2));
+        assert_eq!(
+            env2.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        let crate::json::Value::Arr(added2) = env2.get("added").expect("added") else {
+            panic!("expected added array");
+        };
+        assert!(added2.is_empty(), "expected empty added in {env2:?}");
+        let unchanged2 = env2
+            .get("unchanged_count")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(0);
+        assert!(unchanged2 > 0, "expected unchanged_count > 0 in {env2:?}");
+        assert_eq!(session.next_seq.0, 2);
+
+        // Turn 3 (replay/loss: ack_seq: 0 when next_seq == 2) -> mode:"full", requires_resync:true, sequence:3
+        let turn3_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":0}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env3 = parse_envelope_from_mcp(&turn3_resp);
+        assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(
+            env3.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(env3.get("sequence").and_then(|v| v.as_usize()), Some(3));
+        assert_eq!(session.next_seq.0, 3);
+
+        // Turn 4 (failed tool call: zincos_extract on missing file with envelope: true) does NOT advance sequence.
+        let failed_resp = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/missing.rs:nope","repo":"{}","envelope":true,"ack_seq":3}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            failed_resp.contains("\"isError\":true"),
+            "got: {failed_resp}"
+        );
+        assert_eq!(session.next_seq.0, 3);
+
+        // Verify brief, ctx, and extract also produce valid envelopes with scoped inputs and no double-seq advance in managed sessions.
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut default_session = SessionState::new("default-env");
+        let open = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}"#,
+        )
+        .unwrap();
+        assert!(open.contains("sid=1"));
+
+        let brief_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true,"sid":1,"scope":"task1"}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let brief_env = parse_envelope_from_mcp(&brief_resp);
+        assert_eq!(brief_env.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(brief_env.get("sequence").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(
+            brief_env.get("scope").and_then(|v| v.as_str()),
+            Some("task1")
+        );
+
+        let ctx_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":1,"sid":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let ctx_env = parse_envelope_from_mcp(&ctx_resp);
+        assert_eq!(ctx_env.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(ctx_env.get("sequence").and_then(|v| v.as_usize()), Some(2));
+        let crate::json::Value::Arr(ctx_added) = ctx_env.get("added").expect("added") else {
+            panic!("expected added array");
+        };
+        assert!(!ctx_added.is_empty(), "expected ctx added in {ctx_env:?}");
+
+        let ext_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":2,"sid":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let ext_env = parse_envelope_from_mcp(&ext_resp);
+        assert_eq!(ext_env.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(ext_env.get("sequence").and_then(|v| v.as_usize()), Some(3));
+        let crate::json::Value::Arr(ext_added) = ext_env.get("added").expect("added") else {
+            panic!("expected added array");
+        };
+        assert_eq!(ext_added.len(), 1);
+
+        let ext_repeat = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":3,"sid":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let ext_repeat_env = parse_envelope_from_mcp(&ext_repeat);
+        assert_eq!(
+            ext_repeat_env.get("sequence").and_then(|v| v.as_usize()),
+            Some(4)
+        );
+        let crate::json::Value::Arr(ext_repeat_added) =
+            ext_repeat_env.get("added").expect("added")
+        else {
+            panic!("expected added array");
+        };
+        assert!(ext_repeat_added.is_empty());
+        assert_eq!(
+            ext_repeat_env
+                .get("unchanged_count")
+                .and_then(|v| v.as_usize()),
+            Some(1)
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
+        let base = std::env::temp_dir().join(format!(
+            "zincos_mcp_reload_resync_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("src/alpha.rs"),
+            "pub fn reload_alpha_probe(x: u32) -> u32 {\n    x + 1\n}\n",
+        )
+        .unwrap();
+        let idx = base.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("reload-resync");
+
+        let turn1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env1 = parse_envelope_from_mcp(&turn1);
+        assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(
+            env1.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(env1.get("generation").and_then(|v| v.as_usize()), Some(1));
+
+        let turn2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env2 = parse_envelope_from_mcp(&turn2);
+        assert_eq!(env2.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(
+            env2.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(env2.get("sequence").and_then(|v| v.as_usize()), Some(2));
+
+        // Rebuild index after adding a new file -> check_reload bumps generation and fingerprint.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            base.join("src/beta.rs"),
+            "pub fn reload_beta_probe(x: u32) -> u32 {\n    x + 2\n}\n",
+        )
+        .unwrap();
+        rebuild_mcp_idx(&idx).unwrap();
+
+        // Even with valid ack_seq == 2, next envelope:true query emits mode:"full" and requires_resync:true.
+        let turn3 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true,"ack_seq":2}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env3 = parse_envelope_from_mcp(&turn3);
+        assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(
+            env3.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(env3.get("sequence").and_then(|v| v.as_usize()), Some(3));
+        assert_eq!(env3.get("generation").and_then(|v| v.as_usize()), Some(2));
+
+        // Subsequent query with ack_seq == 3 resumes normal delta mode.
+        let turn4 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true,"ack_seq":3}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env4 = parse_envelope_from_mcp(&turn4);
+        assert_eq!(env4.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(
+            env4.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(env4.get("sequence").and_then(|v| v.as_usize()), Some(4));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
+        let base = std::env::temp_dir().join(format!(
+            "zincos_mcp_corrupt_resync_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("src/alpha.rs"),
+            "pub fn corrupt_resync_probe(x: u32) -> u32 {\n    x + 3\n}\n",
+        )
+        .unwrap();
+        let idx = base.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+        let bnd = bundle_path_for(&idx);
+        let orig_bnd = fs::read(&bnd).unwrap();
+        let repo_key = repo_key_str(&base);
+
+        let mut ram = None;
+        let mut session = SessionState::new("corrupt-resync");
+
+        let turn1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env1 = parse_envelope_from_mcp(&turn1);
+        assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(session.next_seq.0, 1);
+
+        // Corrupt .bnd on disk -> reload fails, marks resync required, does NOT advance sequence.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&bnd, b"CORRUPT_ZBND1").unwrap();
+        let failed = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(failed.contains("\"isError\":true"), "got: {failed}");
+        assert_eq!(session.next_seq.0, 1);
+        assert!(session.is_resync_required(&repo_key));
+
+        // Restore valid .bnd -> next envelope:true query emits requires_resync:true + mode:"full".
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&bnd, &orig_bnd).unwrap();
+        let recovered = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env3 = parse_envelope_from_mcp(&recovered);
+        assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(
+            env3.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(env3.get("sequence").and_then(|v| v.as_usize()), Some(2));
+        assert!(!session.is_resync_required(&repo_key));
+
+        // Follow-up query with ack_seq == 2 returns to normal delta mode.
+        let turn4 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true,"ack_seq":2}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env4 = parse_envelope_from_mcp(&turn4);
+        assert_eq!(env4.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(
+            env4.get("requires_resync").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(env4.get("sequence").and_then(|v| v.as_usize()), Some(3));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministically() {
+        let base = std::env::temp_dir().join(format!(
+            "zincos_mcp_file_invalidation_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        let alpha_path = base.join("src/alpha.rs");
+        fs::write(
+            &alpha_path,
+            "pub fn disk_inv_probe(x: u32) -> u32 {\n    x + 10\n}\n",
+        )
+        .unwrap();
+        let idx = base.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut ram = None;
+        let mut session = SessionState::new("file-invalidation");
+
+        // Turn 1: initial full delivery.
+        let turn1 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env1 = parse_envelope_from_mcp(&turn1);
+        assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
+
+        // Turn 2: unchanged -> Cached.
+        let turn2 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env2 = parse_envelope_from_mcp(&turn2);
+        assert_eq!(env2.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(
+            env2.get("unchanged_count").and_then(|v| v.as_usize()),
+            Some(1)
+        );
+        let crate::json::Value::Arr(upd2) = env2.get("updated").expect("updated") else {
+            panic!("expected updated array");
+        };
+        assert!(upd2.is_empty());
+
+        // Immediate modification on disk (potentially same-second) -> invalidates Cached via content_revision.
+        fs::write(
+            &alpha_path,
+            "pub fn disk_inv_probe(x: u32) -> u32 {\n    x + 99\n}\n",
+        )
+        .unwrap();
+        let turn3 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":2}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env3 = parse_envelope_from_mcp(&turn3);
+        assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(
+            env3.get("unchanged_count").and_then(|v| v.as_usize()),
+            Some(0)
+        );
+        let crate::json::Value::Arr(upd3) = env3.get("updated").expect("updated") else {
+            panic!("expected updated array");
+        };
+        assert_eq!(upd3.len(), 1);
+
+        // Turn 4: re-cached after Turn 3 commit.
+        let turn4 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":3}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env4 = parse_envelope_from_mcp(&turn4);
+        assert_eq!(
+            env4.get("unchanged_count").and_then(|v| v.as_usize()),
+            Some(1)
+        );
+
+        // Delete file on disk -> file_mtime_ns=None & file_content_revision=None -> never Cached.
+        fs::remove_file(&alpha_path).unwrap();
+        let turn5 = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":4}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env5 = parse_envelope_from_mcp(&turn5);
+        assert_eq!(env5.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(
+            env5.get("unchanged_count").and_then(|v| v.as_usize()),
+            Some(0)
+        );
+        let crate::json::Value::Arr(upd5) = env5.get("updated").expect("updated") else {
+            panic!("expected updated array");
+        };
+        assert_eq!(upd5.len(), 1);
+
+        // Text delta=true mode: prime -> cached -> delete -> stale (0 cached, 1 stale).
+        fs::write(
+            &alpha_path,
+            "pub fn disk_inv_probe(x: u32) -> u32 {\n    x + 99\n}\n",
+        )
+        .unwrap();
+        let text_prime = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","delta":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(text_prime.contains("1 new, 0 cached"), "got: {text_prime}");
+
+        let text_cached = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","delta":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(text_cached.contains("0 new, 1 cached, 0 stale"), "got: {text_cached}");
+
+        fs::remove_file(&alpha_path).unwrap();
+        let text_deleted = mcp_handle_line(
+            &mut ram,
+            &mut session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","delta":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(text_deleted.contains("0 cached, 1 stale"), "got: {text_deleted}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
+        let base = std::env::temp_dir().join(format!(
+            "zincos_secret_metrics_repo_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        let secret_file = "src/confidential_vault.rs";
+        let secret_sym = "ultra_secret_vault_token_991";
+        fs::write(
+            base.join(secret_file),
+            format!("pub fn {secret_sym}(input: &str) -> bool {{\n    !input.is_empty()\n}}\n"),
+        )
+        .unwrap();
+        let idx = base.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::with_limits(crate::session::SessionLimits {
+            max_sessions: 2,
+            max_ledger_entries: 1,
+            max_ledger_bytes: 16 * 1024,
+            default_ttl_secs: 300,
+        });
+        let mut default_session = SessionState::new("metrics-default");
+
+        let parse_metrics = |resp: &str| -> crate::json::Value {
+            let outer = crate::json::parse(resp).expect("valid rpc json");
+            let text = outer
+                .get("result")
+                .and_then(|r| r.get("content"))
+                .and_then(|c| match c {
+                    crate::json::Value::Arr(a) => a.first(),
+                    _ => None,
+                })
+                .and_then(|item| item.get("text"))
+                .and_then(crate::json::Value::as_str)
+                .expect("metrics text payload");
+            crate::json::parse(text).expect("metrics json")
+        };
+
+        // tools/list includes "metrics" in zincos_session action enum.
+        let list = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        )
+        .unwrap();
+        assert!(list.contains(r#""metrics""#), "got: {list}");
+
+        // Initial metrics reflect zero activity and configured limits.
+        let m0_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"metrics"}}}"#,
+        )
+        .unwrap();
+        let m0 = parse_metrics(&m0_resp);
+        assert_eq!(m0.get("active_sessions").and_then(|v| v.as_usize()), Some(0));
+        assert_eq!(m0.get("total_opened").and_then(|v| v.as_usize()), Some(0));
+        assert_eq!(m0.get("total_closed").and_then(|v| v.as_usize()), Some(0));
+        assert_eq!(m0.get("total_queries").and_then(|v| v.as_usize()), Some(0));
+        assert_eq!(m0.get("ram_pool_slots").and_then(|v| v.as_usize()), Some(0));
+        assert_eq!(m0.get("max_sessions").and_then(|v| v.as_usize()), Some(2));
+        assert_eq!(m0.get("max_ledger_entries").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(m0.get("max_ledger_bytes").and_then(|v| v.as_usize()), Some(16 * 1024));
+        assert_eq!(m0.get("default_ttl_secs").and_then(|v| v.as_usize()), Some(300));
+
+        // Open sid=1 and sid=2.
+        for (req_id, expected_active) in [(3, 1usize), (4, 2usize)] {
+            let open_resp = mcp_handle_line_managed(
+                &mut pool,
+                &mut mgr,
+                &mut default_session,
+                &idx,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":{req_id},"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"open"}}}}}}"#
+                ),
+            )
+            .unwrap();
+            assert!(
+                open_resp.contains(&format!("active_sessions={expected_active}")),
+                "got: {open_resp}"
+            );
+        }
+
+        // Run sensitive queries on sid=1 and sid=2 (exceeding max_ledger_entries=1 on sid=1).
+        let q1 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"{secret_sym}","repo":"{}","envelope":true,"sid":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(q1.contains("\"isError\":false"), "got: {q1}");
+
+        let q2 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"{}/{secret_file}:{secret_sym}","envelope":true,"sid":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(q2.contains("\"isError\":false"), "got: {q2}");
+
+        let q3 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"{secret_sym}","repo":"{}","envelope":true,"sid":2}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(q3.contains("\"isError\":false"), "got: {q3}");
+
+        // Metrics reflect active sessions, queries, accounted bytes, ledger evictions, and pool slots,
+        // without leaking any repo path, file name, or symbol name.
+        let m1_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"metrics"}}}"#,
+        )
+        .unwrap();
+        let m1 = parse_metrics(&m1_resp);
+        assert_eq!(m1.get("active_sessions").and_then(|v| v.as_usize()), Some(2));
+        assert_eq!(m1.get("total_opened").and_then(|v| v.as_usize()), Some(2));
+        assert_eq!(m1.get("total_closed").and_then(|v| v.as_usize()), Some(0));
+        assert_eq!(m1.get("total_queries").and_then(|v| v.as_usize()), Some(3));
+        assert!(
+            m1.get("total_accounted_bytes")
+                .and_then(|v| v.as_usize())
+                .is_some_and(|b| b > 0),
+            "expected positive total_accounted_bytes: {m1_resp}"
+        );
+        assert_eq!(
+            m1.get("total_ledger_evictions").and_then(|v| v.as_usize()),
+            Some(1)
+        );
+        assert_eq!(m1.get("ram_pool_slots").and_then(|v| v.as_usize()), Some(1));
+
+        let repo_str = base.display().to_string();
+        for forbidden in [
+            repo_str.as_str(),
+            "zincos_secret_metrics_repo",
+            secret_file,
+            "confidential_vault",
+            secret_sym,
+            "pub fn",
+        ] {
+            assert!(
+                !m1_resp.contains(forbidden),
+                "metrics response leaked sensitive token '{forbidden}': {m1_resp}"
+            );
+        }
+
+        // Open sid=3 at max_sessions=2 -> evicts oldest active session; then close sid=3.
+        let open3 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}"#,
+        )
+        .unwrap();
+        assert!(open3.contains("sid=3"), "got: {open3}");
+
+        let close3 = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close","sid":3}}}"#,
+        )
+        .unwrap();
+        assert!(close3.contains("closed sid=3"), "got: {close3}");
+
+        let m2_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"metrics"}}}"#,
+        )
+        .unwrap();
+        let m2 = parse_metrics(&m2_resp);
+        assert_eq!(m2.get("active_sessions").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(m2.get("total_opened").and_then(|v| v.as_usize()), Some(3));
+        assert_eq!(m2.get("total_closed").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(m2.get("total_evicted").and_then(|v| v.as_usize()), Some(1));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
+        let base = std::env::temp_dir().join(format!(
+            "zincos_mcp_e2e_lifecycle_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".git/zincos")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(
+            base.join("src/alpha.rs"),
+            "pub fn alpha_lifecycle_probe(x: usize) -> usize {\n    x + 7\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("src/beta.rs"),
+            "pub fn beta_lifecycle_caller() -> usize {\n    crate::alpha::alpha_lifecycle_probe(3)\n}\n",
+        )
+        .unwrap();
+
+        let idx = base.join(".git/zincos/idx");
+        rebuild_mcp_idx(&idx).unwrap();
+
+        let mut pool = RamPool::default();
+        let mut mgr = SessionManager::default();
+        let mut default_session = SessionState::new("stateless-compat");
+
+        // 1. Open explicit managed session.
+        let open_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            open_resp.contains("\"isError\":false")
+                && open_resp.contains("sid=1")
+                && open_resp.contains("seq=0"),
+            "got: {open_resp}"
+        );
+
+        // 2. zincos_brief(sid: 1, envelope: true, mode: "full") -> sequence 1, mode "full".
+        let brief_full = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true,"mode":"full"}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env1 = parse_envelope_from_mcp(&brief_full);
+        assert_eq!(env1.get("protocol_version").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(env1.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+        let crate::json::Value::Arr(added1) = env1.get("added").expect("added") else {
+            panic!("expected added array");
+        };
+        assert!(!added1.is_empty(), "expected non-empty added in {env1:?}");
+
+        // 3. zincos_brief(sid: 1, envelope: true, mode: "delta", ack_seq: 1) -> delta, unchanged_count > 0.
+        let brief_delta = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true,"mode":"delta","ack_seq":1}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env2 = parse_envelope_from_mcp(&brief_delta);
+        assert_eq!(env2.get("mode").and_then(|v| v.as_str()), Some("delta"));
+        assert_eq!(env2.get("sequence").and_then(|v| v.as_usize()), Some(2));
+        assert_eq!(env2.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+        let crate::json::Value::Arr(added2) = env2.get("added").expect("added") else {
+            panic!("expected added array");
+        };
+        assert!(added2.is_empty(), "expected empty added on delta repeat: {env2:?}");
+        assert!(
+            env2.get("unchanged_count")
+                .and_then(|v| v.as_usize())
+                .is_some_and(|c| c > 0),
+            "expected positive unchanged_count in {env2:?}"
+        );
+
+        // 4. Stale ack_seq: 0 triggers resync (requires_resync: true, mode: "full").
+        let brief_resync = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true,"mode":"delta","ack_seq":0}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        let env3 = parse_envelope_from_mcp(&brief_resync);
+        assert_eq!(env3.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("full"));
+        assert_eq!(env3.get("sequence").and_then(|v| v.as_usize()), Some(3));
+        let crate::json::Value::Arr(added3) = env3.get("added").expect("added") else {
+            panic!("expected added array");
+        };
+        assert!(!added3.is_empty(), "expected full payload on resync in {env3:?}");
+
+        // 5. Concurrent stateless call (no sid, no envelope) succeeds unchanged.
+        let stateless_before = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}"}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            stateless_before.contains("\"isError\":false")
+                && stateless_before.contains("LOC:")
+                && !stateless_before.contains("protocol_version"),
+            "got: {stateless_before}"
+        );
+        assert_eq!(default_session.next_seq.0, 0);
+
+        // 6. zincos_session metrics reports session activity before close.
+        let metrics_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"metrics"}}}"#,
+        )
+        .unwrap();
+        let metrics = parse_envelope_from_mcp(&metrics_resp);
+        assert_eq!(metrics.get("active_sessions").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(metrics.get("total_opened").and_then(|v| v.as_usize()), Some(1));
+        assert_eq!(metrics.get("total_closed").and_then(|v| v.as_usize()), Some(0));
+        assert_eq!(metrics.get("total_queries").and_then(|v| v.as_usize()), Some(3));
+        assert_eq!(metrics.get("ram_pool_slots").and_then(|v| v.as_usize()), Some(1));
+
+        // 7. Close sid=1 -> subsequent call with sid=1 returns "unknown session".
+        let close_resp = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close","sid":1}}}"#,
+        )
+        .unwrap();
+        assert!(
+            close_resp.contains("\"isError\":false") && close_resp.contains("closed sid=1"),
+            "got: {close_resp}"
+        );
+
+        let after_close = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            after_close.contains("\"isError\":true") && after_close.contains("unknown session"),
+            "got: {after_close}"
+        );
+
+        // 8. Stateless call still succeeds unchanged after managed session closes.
+        let stateless_after = mcp_handle_line_managed(
+            &mut pool,
+            &mut mgr,
+            &mut default_session,
+            &idx,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}"}}}}}}"#,
+                base.display()
+            ),
+        )
+        .unwrap();
+        assert!(
+            stateless_after.contains("\"isError\":false")
+                && stateless_after.contains("LOC:")
+                && !stateless_after.contains("protocol_version"),
+            "got: {stateless_after}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -2,6 +2,15 @@
 
 All notable changes to `zincos` are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Stateful Context Runtime (`src/session.rs`, `src/serve.rs`):** opt-in multi-session MCP lifecycle (`zincos_session` `open`/`close`/`metrics`/`save`/`load` with `SessionManager`, `SessionLimits`, `IndexIdentity`, and `ResponseSeq`), byte-budgeted `ContextLedger` with atomic `PendingEvidence` commit and TSV persistence, and structured `DeltaEnvelope` v1 (`sid`, `envelope`, `ack_seq`, `mode`, `scope`, `requires_resync`) preserving full backward compatibility for stateless calls.
+- **`RamPool` & In-Memory MCP Execution (`src/serve.rs`):** 4-repo LRU pool of `mmap`-backed `ZBND1` `RamIndex` instances with mtime auto-reload, `CompositionalCache` (`512` entries / `4 MiB`), and in-memory execution for `zincos_brief`, `zincos_ctx`, and `zincos_impact`.
+- **Query Planning & Predictive Intelligence (`src/planner.rs`, `src/predict.rs`):** `plan_retrieval`, `assess_uncertainty`, `adapt_plan`, `prefetch_candidates`, `simulate_counterfactual`, and `temporal_profile`, exposed via `plan`/`prefetch` flags and `zincos_memory`, `zincos_counterfactual`, and `zincos_temporal` MCP tools (plus CLI `cf`, `temporal`, `mem`).
+- **Opt-in Search & Briefing Flags:** `exact` on `zincos_brief` and `zincos_loc`, `concise` on `zincos_brief`, and `rank`/`per_file` on `zincos_grep`.
+- **Longitudinal Stateful Benchmark (`docs/stateful-benchmark.md`, `docs/stateful-baseline.md`):** 9-turn evaluation across `ferrum-media-center` and `atena` showing `C_DELTA` eliminates duplicate deliveries (`61`/`38 → 0`), cuts 9-turn payload bytes by `-26.8%` / `-38.7%` vs `B_FULL` within `±2.6 ms` latency and `7.3–9.1 MiB` peak RSS, and deterministically triggers `requires_resync` on stale `ack_seq`.
+
 ## [1.5.1] — 2026-12-23
 
 ### Added

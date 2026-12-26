@@ -1,50 +1,54 @@
 # Zincos Context Runtime
 
-Technical reference for Zincos's session-aware MCP runtime, predictive intelligence, and CLI commands.
+Technical reference for Zincos's opt-in stateful MCP context runtime, RAM pool, predictive tools, and CLI.
 
-## Architecture Overview
+## Runtime & Session Architecture
 
-- **`src/session.rs`** — Session state, delta tracking, compositional cache, and episodic memory:
-  - `SessionState`: tracks `session_id`, `generation`, `index_state` (`IndexState::{Empty, Ready, Failed}`), `repo_gens`, `ledger` (`ContextLedger`), `comp_cache` (`CompositionalCache`), `memory` (`TaskMemoryStore`), and `low_conf_streak`.
-  - `ContextLedger`: records delivered slices keyed by `(repo, path, symbol, line_range)` up to `MAX_LEDGER_ENTRIES` (`4096`), returning `DeltaStatus::{New, Cached, StaleIndexGen, StaleFileMtime}` and aggregating `LedgerSummary` (`entries`, `bytes_delivered`, `bytes_saved`, `queries_count`). Supports `invalidate_repo(&repo)`.
-  - `CompositionalCache`: caches normalized `brief` / `ctx` / prefetched `sig` outputs keyed by `(repo, tool, norm_key)` up to `MAX_COMP_CACHE_ENTRIES` (`512`) and `MAX_COMP_CACHE_BYTES` (`4 * 1024 * 1024`). Invalidates stale entries on `index_gen` or `file_mtime_ns` mismatch, or via `invalidate_repo(&repo)`.
-  - `TaskMemoryStore`: per-repo isolated episodic memory (`MAX_MEMORY_ENTRIES` = `256`) persisted atomically to `task_mem.tsv` alongside the repo index (`add`, `recall`, `clear`).
-- **`src/planner.rs`** — Query normalization, planning, and uncertainty diagnostics:
-  - `normalize_query_tokens` / `normalized_cache_key`: deterministic lowercase tokenization (preserving `_`), sorting, and deduplication.
-  - `plan_retrieval`: selects `QueryStrategy::{ExactSymbol, BroadConceptual, FollowUpRefinement, FallbackGrep}` and builds a `RetrievalPlan`.
-  - `assess_uncertainty`: inspects tool output and `zconf=` lines to emit `UncertaintyReport` (`ConfidenceLevel::{High, Medium, Low, Empty}`, `recommended_action`, and `[conf=... score=... peak=... ties=... | next=...]`).
-- **`src/predict.rs`** — Predictive graph/history engine:
-  - `prefetch_candidates`: ranks up to `limit` unseen neighbor files from `OwnedFastLoc` graph edges, `.hist` co-change records (`parse_hist_cochanges`), and matching test files.
-  - `simulate_counterfactual`: reverse-dependency BFS (`MAX_BFS_VISITED` = `256`) collecting `direct_callers`, `transitive_callers`, `tests`, `cochange_peers`, and `RiskLevel::{Low, Medium, High, Critical}` (`CounterfactualReport`).
-  - `temporal_profile`: combines `.hist` co-change peers and `MSG` tokens with recent `git log` commits for a path (`TemporalProfile`).
-  - `adapt_plan`: adapts `plan_retrieval` using `low_conf_streak` (forcing `FallbackGrep` when `low_conf_streak >= 2`) and `top_prefetch` hints.
-- **`src/serve.rs`** — RAM-resident index server (`RamIndex`, `ZBND1` bundle via `write_bundle`, `MappedBuf` `mmap`) and JSON-RPC 2.0 MCP server (`serve_mcp`, `mcp_handle_line`, `mcp_tools_list_json`, protocol `2024-11-05`).
+- **`src/session.rs`** — Session lifecycle, identity, bounded ledger, and delta protocol:
+  - `IndexIdentity`: `{ repo_key, generation: IndexGeneration(u64), content_fingerprint: u64 }`; invalidates stale fragments and marks `resync_required` when `(generation, content_fingerprint)` changes.
+  - `SessionLimits`: `max_sessions` (`64`), `max_ledger_entries` (`4096`), `max_ledger_bytes` (`16 MiB`), `default_ttl_secs` (`3600`).
+  - `SessionManager`: manages concurrent `SessionId(u64)` sessions (`open`, `get_mut`, `close`, `metrics`), enforcing TTL expiration and oldest-active eviction (`total_opened`, `total_closed`, `total_expired`, `total_evicted`).
+  - `ContextLedger` & `PendingEvidence`: byte-budgeted ledger keyed by `(repo, path, symbol, line_range)` with deterministic `file_content_revision` (FNV-1a), atomic `commit_delivered`, and TSV `save_to_tsv`/`load_from_tsv`.
+  - `CompositionalCache` (`512` entries / `4 MiB`) & `TaskMemoryStore` (`256` entries, persisted to `task_mem.tsv`).
+- **`src/serve.rs`** — `RamPool` (LRU up to `4` `RamIndex` `mmap` `ZBND1` slots, `256`-entry query cache, mtime `check_reload`) and MCP JSON-RPC 2.0 server (`serve_mcp`, `mcp_handle_line_managed`, protocol `2024-11-05`).
+- **`src/planner.rs` & `src/predict.rs`** — `plan_retrieval` (`ExactSymbol`, `BroadConceptual`, `FollowUpRefinement`, `FallbackGrep`), `assess_uncertainty`, `adapt_plan`, `prefetch_candidates`, `simulate_counterfactual`, and `temporal_profile`.
 
-## MCP Tools & Flags
+## Stateful MCP Contract (Opt-in)
 
-All MCP tools resolve `repo` (defaulting to server cwd / index root) via `resolve_mcp_idx` and track queries in `SessionState`.
+Stateless calls (no `sid`, `envelope: false`) remain plain text and backward compatible. Stateful clients use `zincos_session` and envelope parameters on `zincos_brief`, `zincos_loc`, `zincos_ctx`, and `zincos_extract`:
 
-- **Opt-in flags on retrieval tools**:
-  - `delta` (`boolean`, default `false`; on `zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_extract`): filters out unchanged cached slices via `ContextLedger` and appends `[delta: <new> new, <cached> cached, <stale> stale | gen=<gen> | saved=<bytes>B]`.
-  - `plan` (`boolean`, default `false`; on `zincos_brief`, `zincos_loc`, `zincos_ctx`): runs `adapt_plan` and `assess_uncertainty`, updates `session.low_conf_streak` via `record_confidence`, and appends `[plan=<strategy> next=<tool> delta=<bool>]` plus `[conf=...]`.
-  - `prefetch` (`boolean`, default `false`; on `zincos_brief`, `zincos_loc`): computes `prefetch_candidates`, pre-warms up to 2 `sig` fragments in `CompositionalCache`, and appends `[prefetch: ...]` (or `[prefetch: none]`).
-- **`zincos_memory`**: per-repo episodic memory persisted to `task_mem.tsv`.
-  - `action` (required): `"add"` (`goal`, `summary`, optional `paths`), `"recall"` (optional `query`/`goal`, `limit` default `5`), `"clear"`. Optional `repo`.
-- **`zincos_counterfactual`**: reverse-dependency blast radius for `target` (file path or symbol).
-  - `target` (required), `depth` (`1..=4`, default `2`), optional `repo`.
-- **`zincos_temporal`**: temporal structural profile for repository-relative `path`.
-  - `path` (required), `limit` (`1..=20`, default `10`), optional `repo`.
-- **`zincos_session`**: runtime session inspection and reset.
-  - `action` (optional, default `"status"`):
-    - `"status"`: reports `runtime_version`, `protocol_version` (`2024-11-05`), active `generation` (repo generation if `repo` given, else `session.generation`), `ledger` (`entries`, `bytes_delivered`, `bytes_saved`, `queries`), `comp_cache` (`entries`, `bytes`, `hits`), and `low_conf_streak`.
-    - `"reset"`: if `repo` is provided, calls `session.ledger.invalidate_repo(&repo_key)` and `session.comp_cache.invalidate_repo(&repo_key)`; if `repo` is omitted, resets `session.ledger`, `session.comp_cache`, and `session.low_conf_streak = 0`.
+- **`zincos_session`** (`action`, default `"status"`):
+  - `"open"`: allocates isolated session (optional `ttl_secs > 0`); returns `sid=<id> ttl_secs=<n> seq=0 active_sessions=<k>`.
+  - `"close"`: requires `sid > 0`; subsequent calls with that `sid` return `"unknown session: <id>"` (`"expired session: <id>"` on TTL expiry).
+  - `"metrics"`: returns aggregate privacy-preserving JSON (`active_sessions`, `total_opened`, `total_closed`, `total_expired`, `total_evicted`, `total_accounted_bytes`, `total_ledger_evictions`, `total_queries`, `ram_pool_slots`, plus `SessionLimits`).
+  - `"status"` | `"reset"` | `"save"` | `"load"`: accept optional `sid` (or default session), optional `repo`, and optional `session_id` (for `sessions/<id>.tsv` persistence).
+- **Stateful Envelope Parameters** (`zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_extract`):
+  - `sid` (`integer`): target session opened via `zincos_session(action="open")`.
+  - `envelope` (`boolean`, default `false`): emits `DeltaEnvelope` JSON (`protocol_version: 1`).
+  - `ack_seq` (`integer`): last `sequence` acknowledged by client (`ResponseSeq` increments only on `Ok`).
+  - `mode` (`"full"` | `"delta"`): defaults to `"full"` on `seq == 0`, otherwise `"delta"`.
+  - `scope` (`string`): optional scope label; `removed` IDs are emitted only within explicit scoped contexts.
+  - **Response JSON**: `{ protocol_version, generation, sequence, mode, scope, added, updated, removed, unchanged_count, requires_resync }`. Mismatched `ack_seq` or continuity breaks set `requires_resync: true` and force `mode: "full"`.
+
+## Opt-in Search & Intelligence Flags
+
+- `exact` (`boolean`; `zincos_brief`, `zincos_loc`): restricts symbol matching to exact case-sensitive identifier hits (auto-detected by `plan_retrieval` when omitted).
+- `concise` (`boolean`, default `false`; `zincos_brief`): omits redundant `SIG (...)` block when a `SLICE (...)` is emitted.
+- `rank` (`boolean`, default `false`) & `per_file` (`integer`, default `0`; `zincos_grep`): BM25F-ranked matches and per-file hit cap.
+- `delta` (`boolean`), `plan` (`boolean`), `prefetch` (`boolean`): legacy text-mode annotations (`[delta: ...]`, `[plan=...]`, `[prefetch: ...]`) when `envelope` is `false`.
+- `zincos_memory` (`add`/`recall`/`clear`), `zincos_counterfactual` (`target`, `depth` `1..=4`), `zincos_temporal` (`path`, `limit` `1..=20`).
+
+## JSON-RPC Lifecycle Example
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_brief","arguments":{"query":"RamPool","sid":1,"envelope":true,"mode":"full"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zincos_brief","arguments":{"query":"RamPool","sid":1,"envelope":true,"mode":"delta","ack_seq":1}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"metrics"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close","sid":1}}}
+```
 
 ## Human CLI Commands
 
-Selected commands in `src/main.rs`:
-
-- `zincos brief "<goal>" [-i idx] [-n limit] [-b tokens]` — one-shot briefing (`tools::cmd_brief`; defaults: `-n 3`, `-b 1500`).
-- `zincos loc "<goal>" [-i idx] [-n limit] [--coarse] [--json] [--conf] [--cascade N] [--casc-thresh F] [--seen PATH]` — symbol/file locator (`tools::cmd_loc`; default `-n 8`).
-- `zincos cf <target> [-d depth] [-i idx]` — counterfactual blast radius (`predict::simulate_counterfactual`; depth clamped `1..=4`, default `2`).
-- `zincos temporal <path> [-n limit] [-i idx]` — temporal structural profile (`predict::temporal_profile`; limit clamped `1..=20`, default `10`).
-- `zincos mem [-f path] [add "<err>" "<fix>" | clear | <query>]` — file-backed episodic memory (`intel::cmd_mem`; default path `.zincos/mem.tsv`).
+- `zincos brief "<goal>" [-i idx] [-n 3] [-b 1500]` | `zincos loc "<goal>" [-i idx] [-n 8] [--coarse] [--conf]`
+- `zincos cf <target> [-d 2] [-i idx]` | `zincos temporal <path> [-n 10] [-i idx]` | `zincos mem [-f .zincos/mem.tsv] [add|clear|<q>]`

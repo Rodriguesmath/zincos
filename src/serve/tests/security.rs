@@ -17,8 +17,8 @@ fn mcp_grep_supports_regex_paths_glob_context_and_no_trunc() {
     let mut sess = SessionState::new("mcp-grep-test");
     let req = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"match_\\d+_target","paths":["{}","{}"],"regex":true,"glob":"*.rs","context":1,"no_trunc":true}}}}}}"#,
-        base.join("a").display(),
-        base.join("b").display()
+        jpath(&base.join("a")),
+        jpath(&base.join("b"))
     );
     let resp = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req).unwrap();
     assert!(resp.contains("a/one.rs"), "missing repo-relative prefix a/one.rs: {resp}");
@@ -57,7 +57,7 @@ fn mcp_r01_find_and_grep_repo_relative_roundtrip_and_root_escape() {
     // 1. zincos_find on subdir returns Core/Inc/bmp280.h
     let req_find = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"pattern":".h","path":"{}"}}}}}}"#,
-        repo.join("Core").display()
+        jpath(&repo.join("Core"))
     );
     let resp_find = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_find).unwrap();
     assert!(resp_find.contains("Core/Inc/bmp280.h"), "got: {resp_find}");
@@ -65,7 +65,7 @@ fn mcp_r01_find_and_grep_repo_relative_roundtrip_and_root_escape() {
     // 2. Round-trip emitted path directly into zincos_sig with explicit repo
     let req_sig = format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"Core/Inc/bmp280.h","repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_sig = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig).unwrap();
     assert!(resp_sig.contains("bmp280_init"), "round-trip sig failed: {resp_sig}");
@@ -73,8 +73,8 @@ fn mcp_r01_find_and_grep_repo_relative_roundtrip_and_root_escape() {
     // 3. zincos_grep with multiple subdirs preserves prefixes
     let req_grep = format!(
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"bmp280_init|HAL_SPI_Transmit","paths":["{}","{}"]}}}}}}"#,
-        repo.join("Core").display(),
-        repo.join("Drivers").display()
+        jpath(&repo.join("Core")),
+        jpath(&repo.join("Drivers"))
     );
     let resp_grep = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_grep).unwrap();
     assert!(resp_grep.contains("Core/Inc/bmp280.h"), "got: {resp_grep}");
@@ -83,7 +83,7 @@ fn mcp_r01_find_and_grep_repo_relative_roundtrip_and_root_escape() {
     // 4. Root mismatch / escape rejected cleanly
     let req_escape = format!(
         r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"HAL_SPI_Transmit","path":"../outside","repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_escape = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_escape).unwrap();
     assert!(resp_escape.contains("escapes repository root") && resp_escape.contains("\"isError\":true"), "got: {resp_escape}");
@@ -116,7 +116,7 @@ fn mcp_r02_r03_extract_qualified_and_ambiguous_symbols() {
     // 1. Qualified Rust symbol via MCP zincos_extract
     let req_q = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/player.rs:MpvPlayer::new","repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_q = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_q).unwrap();
     assert!(resp_q.contains("MpvPlayer::new") && !resp_q.contains("\"isError\":true"), "got: {resp_q}");
@@ -124,7 +124,7 @@ fn mcp_r02_r03_extract_qualified_and_ambiguous_symbols() {
     // 2. Ambiguous unqualified symbol returns explicit ambiguity error with candidates
     let req_amb = format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/player.rs:new","repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_amb = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_amb).unwrap();
     assert!(
@@ -138,7 +138,7 @@ fn mcp_r02_r03_extract_qualified_and_ambiguous_symbols() {
     // 3. Disambiguation via #2 succeeds
     let req_occ = format!(
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/player.rs:new#2","repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_occ = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_occ).unwrap();
     assert!(resp_occ.contains("MpvPlayer::new") && !resp_occ.contains("\"isError\":true"), "got: {resp_occ}");
@@ -243,7 +243,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // 2. Explicit repo_a vs repo_b: CLI <-> MCP exact parity for grep (normal, files_only, count), find, sig, anchor
     let req_grep_a = format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let mcp_grep_a = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_grep_a).unwrap());
     let cli_grep_a = tools::cmd_grep_in_repo(&repo_a, &repo_a, "TOKEN_SHARED", &[PathBuf::from("src")], &tools::GrepOpts::default()).unwrap().out;
@@ -253,7 +253,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // files_only (-l) parity (literal & regex)
     let req_l = format!(
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","files_only":true,"repo":"{}"}}}}}}"#,
-        repo_b.display()
+        jpath(&repo_b)
     );
     let mcp_l = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_l).unwrap());
     let cli_l = tools::cmd_grep_in_repo(&repo_b, &repo_b, "TOKEN_SHARED", &[PathBuf::from("src")], &tools::GrepOpts { files_only: true, ..Default::default() }).unwrap().out;
@@ -263,7 +263,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // count (-c) parity
     let req_c = format!(
         r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","count":true,"repo":"{}"}}}}}}"#,
-        repo_b.display()
+        jpath(&repo_b)
     );
     let mcp_c = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_c).unwrap());
     let cli_c = tools::cmd_grep_in_repo(&repo_b, &repo_b, "TOKEN_SHARED", &[PathBuf::from("src")], &tools::GrepOpts { count_only: true, ..Default::default() }).unwrap().out;
@@ -273,7 +273,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // files_only && count mutually exclusive -> -32602 error
     let req_bad_combo = format!(
         r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","files_only":true,"count":true,"repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_bad = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_bad_combo).unwrap();
     assert!(resp_bad.contains("-32602") && resp_bad.contains("mutually exclusive"), "got: {resp_bad}");
@@ -281,7 +281,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // find parity
     let req_find_b = format!(
         r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"pattern":".rs","path":"src","repo":"{}"}}}}}}"#,
-        repo_b.display()
+        jpath(&repo_b)
     );
     let mcp_find_b = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_find_b).unwrap());
     let cli_find_b = tools::cmd_find_in_repo(&repo_b, &repo_b, ".rs", &[PathBuf::from("src")]).unwrap().out;
@@ -290,11 +290,11 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // sig parity + isolation across homonymous files in repo_a vs repo_b
     let req_sig_a = format!(
         r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"src/app.rs","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let req_sig_b = format!(
         r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"src/app.rs","repo":"{}"}}}}}}"#,
-        repo_b.display()
+        jpath(&repo_b)
     );
     let mcp_sig_a = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig_a).unwrap());
     let mcp_sig_b = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig_b).unwrap());
@@ -304,7 +304,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // anchor parity + repo isolation
     let req_anch_b = format!(
         r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_anchor","arguments":{{"target":"src/app.rs:run","repo":"{}"}}}}}}"#,
-        repo_b.display()
+        jpath(&repo_b)
     );
     let mcp_anch_b = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_anch_b).unwrap());
     assert!(mcp_anch_b.starts_with("src/app.rs#1-1 [unique]\n"), "got:\n{mcp_anch_b}");
@@ -312,7 +312,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // 3. Session precedence: open session bound to repo_a, verify fallback to session, then explicit repo_b overrides session
     let req_open = format!(
         r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"open","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let open_txt = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_open).unwrap());
     let sid_val: u64 = open_txt
@@ -330,7 +330,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
 
     let req_override = format!(
         r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"TOKEN_SHARED","path":"src","sid":{sid_val},"repo":"{}"}}}}}}"#,
-        repo_b.display()
+        jpath(&repo_b)
     );
     let txt_override = extract_text(&mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_override).unwrap());
     assert!(txt_override.contains("FROM_REPO_B") && !txt_override.contains("FROM_REPO_A"), "explicit repo must override session: {txt_override}");
@@ -338,14 +338,14 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
     // 4. Cross-repo escape rejected in sig & anchor
     let req_sig_esc = format!(
         r#"{{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"../repo_b/src/app.rs","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_sig_esc = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_sig_esc).unwrap();
     assert!(resp_sig_esc.contains("escapes repository root") && resp_sig_esc.contains("\"isError\":true"), "got: {resp_sig_esc}");
 
     let req_anch_esc = format!(
         r#"{{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{{"name":"zincos_anchor","arguments":{{"target":"../repo_b/src/app.rs:run","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_anch_esc = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_anch_esc).unwrap();
     assert!(resp_anch_esc.contains("escapes repository root") && resp_anch_esc.contains("\"isError\":true"), "got: {resp_anch_esc}");
@@ -379,7 +379,7 @@ fn mcp_r06_r09_hidden_and_regex_grouping_parity() {
     // 1. Default MCP grep finds .github/workflows/ci.yml, excludes .custom_hidden and .env
     let req_def = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"pytest","repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_def = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_def).unwrap();
     assert!(resp_def.contains(".github/workflows/ci.yml"), "got: {resp_def}");
@@ -388,7 +388,7 @@ fn mcp_r06_r09_hidden_and_regex_grouping_parity() {
     // 2. hidden: true finds .custom_hidden/cfg.yml while still excluding .env
     let req_hid = format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"pytest","hidden":true,"repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_hid = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_hid).unwrap();
     assert!(resp_hid.contains(".custom_hidden/cfg.yml"), "got: {resp_hid}");
@@ -397,7 +397,7 @@ fn mcp_r06_r09_hidden_and_regex_grouping_parity() {
     // 3. Regex grouping (BMP280|HAL)_Init works via MCP
     let req_rx = format!(
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"(BMP280|HAL)_Init","regex":true,"repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_rx = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_rx).unwrap();
     assert!(resp_rx.contains("BMP280_Init") && resp_rx.contains("HAL_Init"), "got: {resp_rx}");
@@ -405,7 +405,7 @@ fn mcp_r06_r09_hidden_and_regex_grouping_parity() {
     // 4. Invalid regex returns explicit error via MCP
     let req_bad_rx = format!(
         r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_grep","arguments":{{"pattern":"(unclosed","regex":true,"repo":"{}"}}}}}}"#,
-        repo.display()
+        jpath(&repo)
     );
     let resp_bad_rx = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_bad_rx).unwrap();
     assert!(resp_bad_rx.contains("unclosed group") && resp_bad_rx.contains("\"isError\":true"), "got: {resp_bad_rx}");
@@ -440,29 +440,29 @@ fn mcp_extract_anchor_block_traversal_and_secrets_and_session_propagates_to_grap
     // 1. Path traversal (relative & absolute outside root) and .env secret access MUST be blocked in extract and anchor
     let req_trav = format!(
         r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"../outside.txt:1","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_trav = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_trav).unwrap();
     assert!(resp_trav.contains("\"isError\":true") && !resp_trav.contains("LEAKED_PARENT_SECRET"), "traversal leaked: {resp_trav}");
 
     let req_abs_out = format!(
         r#"{{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"{}/outside.txt:1","repo":"{}"}}}}}}"#,
-        parent.display(),
-        repo_a.display()
+        jpath(&parent),
+        jpath(&repo_a)
     );
     let resp_abs_out = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_abs_out).unwrap();
     assert!(resp_abs_out.contains("\"isError\":true") && !resp_abs_out.contains("LEAKED_PARENT_SECRET"), "abs escape leaked: {resp_abs_out}");
 
     let req_env_ex = format!(
         r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":".env:1","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_env_ex = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_env_ex).unwrap();
     assert!(resp_env_ex.contains("\"isError\":true") && !resp_env_ex.contains("topsecret123"), ".env leaked in extract: {resp_env_ex}");
 
     let req_env_an = format!(
         r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_anchor","arguments":{{"target":".env:1","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_env_an = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_env_an).unwrap();
     assert!(resp_env_an.contains("\"isError\":true") && !resp_env_an.contains("topsecret123"), ".env leaked in anchor: {resp_env_an}");
@@ -482,7 +482,7 @@ fn mcp_extract_anchor_block_traversal_and_secrets_and_session_propagates_to_grap
     // 3. Invalid non-integer sid on session open returns -32602
     let req_bad_sid = format!(
         r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"open","repo":"{}","sid":"eval1"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_bad_sid = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_bad_sid).unwrap();
     assert!(resp_bad_sid.contains("-32602"), "expected -32602 for string sid on open: {resp_bad_sid}");
@@ -490,7 +490,7 @@ fn mcp_extract_anchor_block_traversal_and_secrets_and_session_propagates_to_grap
     // 4. Valid session open with repo propagates to zincos_brief and zincos_counterfactual via sid
     let req_open = format!(
         r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"open","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_open = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_open).unwrap();
     assert!(resp_open.contains("sid=1"), "got: {resp_open}");
@@ -503,15 +503,21 @@ fn mcp_extract_anchor_block_traversal_and_secrets_and_session_propagates_to_grap
     let resp_cf = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, req_cf).unwrap();
     assert!(resp_cf.contains("\"isError\":false") && resp_cf.contains("matched_files=1"), "cf via sid failed: {resp_cf}");
 
-    // 5. System directory `repo="/etc"` MUST be rejected on extract/grep/session open
-    let req_etc = r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"zincos_extract","arguments":{"spec":"passwd:1-2","repo":"/etc"}}}"#;
-    let resp_etc = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, req_etc).unwrap();
-    assert!(resp_etc.contains("\"isError\":true") && !resp_etc.contains("root:"), "repo=/etc leaked: {resp_etc}");
+    // 5. System directory `repo="/etc"` (or `C:\Windows` on Windows) MUST be rejected on extract/grep/session open
+    let sys_dir = if cfg!(windows) { r"C:\Windows" } else { "/etc" };
+    let sys_spec = if cfg!(windows) { r"System32\drivers\etc\hosts:1-2" } else { "passwd:1-2" };
+    let req_etc = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"{}","repo":"{}"}}}}}}"#,
+        crate::json::escape_str(sys_spec),
+        jpath(Path::new(sys_dir))
+    );
+    let resp_etc = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_etc).unwrap();
+    assert!(resp_etc.contains("\"isError\":true") && !resp_etc.contains("root:"), "repo={sys_dir} leaked: {resp_etc}");
 
     // 6. zincos_temporal rejects traversal and secret paths
     let req_temp_trav = format!(
         r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"zincos_temporal","arguments":{{"path":"../../../etc/passwd","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_temp_trav = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_temp_trav).unwrap();
     assert!(resp_temp_trav.contains("\"isError\":true"), "temporal traversal allowed: {resp_temp_trav}");
@@ -524,7 +530,7 @@ fn mcp_extract_anchor_block_traversal_and_secrets_and_session_propagates_to_grap
     let req_save = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"save","sid":1,"session_id":"bound_check"}}}"#;
     let resp_save = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, req_save).unwrap();
     assert!(
-        resp_save.contains(&repo_a.display().to_string()) && resp_save.contains("bound_check.tsv"),
+        resp_save.contains(&jpath(&repo_a)) && resp_save.contains("bound_check.tsv"),
         "session save should target bound repo_a: {resp_save}"
     );
 
@@ -553,15 +559,17 @@ fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() 
     let mut mgr = SessionManager::default();
     let mut sess = SessionState::new("mcp-b02");
 
-    // 1. zincos_session(save/status/reset/load, repo="/etc") MUST be rejected by the repo gate.
+    // 1. zincos_session(save/status/reset/load, repo=sys_dir) MUST be rejected by the repo gate.
+    let sys_dir = if cfg!(windows) { r"C:\Windows" } else { "/etc" };
+    let sys_dir_json = jpath(Path::new(sys_dir));
     for (req_id, action) in [(1, "save"), (2, "status"), (3, "reset"), (4, "load")] {
         let req = format!(
-            r#"{{"jsonrpc":"2.0","id":{req_id},"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"{action}","repo":"/etc"}}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":{req_id},"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"{action}","repo":"{sys_dir_json}"}}}}}}"#
         );
         let resp = mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req).unwrap();
         assert!(
             resp.contains("\"isError\":true") && resp.contains("not an allowed repository"),
-            "session {action} repo=/etc must be rejected by gate: {resp}"
+            "session {action} repo={sys_dir} must be rejected by gate: {resp}"
         );
     }
 
@@ -582,12 +590,13 @@ fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() 
     // 3. zincos_session(save) and zincos_memory(add) in /tmp/non_git_dir MUST use .zincos/ and NEVER create fake .git/!
     let req_save_ng = format!(
         r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_session","arguments":{{"action":"save","repo":"{}","session_id":"ng"}}}}}}"#,
-        nongit.display()
+        jpath(&nongit)
     );
     let resp_save_ng =
         mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_save_ng).unwrap();
     assert!(
-        resp_save_ng.contains("\"isError\":false") && resp_save_ng.contains(".zincos/sessions/ng.tsv"),
+        resp_save_ng.contains("\"isError\":false")
+            && resp_save_ng.replace("\\\\", "/").contains(".zincos/sessions/ng.tsv"),
         "session save in non_git_dir should use .zincos: {resp_save_ng}"
     );
     assert!(
@@ -597,7 +606,7 @@ fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() 
 
     let req_mem_ng = format!(
         r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_memory","arguments":{{"action":"add","repo":"{}","goal":"g","summary":"s"}}}}}}"#,
-        nongit.display()
+        jpath(&nongit)
     );
     let resp_mem_ng =
         mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_mem_ng).unwrap();
@@ -614,7 +623,7 @@ fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() 
     fs::write(repo_a.join("schema.sql"), "SELECT 1;\n").unwrap();
     let req_glob = format!(
         r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"glob":"*.sql","repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_glob =
         mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_glob).unwrap();
@@ -624,7 +633,7 @@ fn b02_mcp_session_and_memory_enforce_repo_gate_and_never_create_fake_git_dir() 
     );
     let req_empty_find = format!(
         r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_find","arguments":{{"repo":"{}"}}}}}}"#,
-        repo_a.display()
+        jpath(&repo_a)
     );
     let resp_empty_find =
         mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_empty_find).unwrap();

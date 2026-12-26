@@ -8,6 +8,10 @@ mod sessions_invalidation;
 mod lifecycle;
 mod security;
 
+pub(super) fn jpath(p: &std::path::Path) -> String {
+    crate::json::escape_str(&p.to_string_lossy())
+}
+
 pub(super) fn parse_envelope_from_mcp(resp: &str) -> crate::json::Value {
     let top = crate::json::parse(resp).expect("valid mcp json");
     let res = top.get("result").expect("result field");

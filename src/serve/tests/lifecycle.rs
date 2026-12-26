@@ -100,7 +100,7 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"{secret_sym}","repo":"{}","envelope":true,"sid":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -113,7 +113,7 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"{}/{secret_file}:{secret_sym}","envelope":true,"sid":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -126,7 +126,7 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"{secret_sym}","repo":"{}","envelope":true,"sid":2}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -263,7 +263,7 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true,"mode":"full"}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -285,7 +285,7 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true,"mode":"delta","ack_seq":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -312,7 +312,7 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true,"mode":"delta","ack_seq":0}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -333,7 +333,7 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}"}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -382,7 +382,7 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}","sid":1,"envelope":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -399,7 +399,7 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_lifecycle_probe","repo":"{}"}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -450,7 +450,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}"}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -472,7 +472,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"zzzzqqqqnonexistent","repo":"{}"}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -495,7 +495,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}"}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -526,7 +526,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -543,7 +543,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -560,7 +560,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -577,7 +577,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":99}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -594,7 +594,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":3}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -611,7 +611,7 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"gate2_alpha_probe","repo":"{}","sid":1,"envelope":true,"ack_seq":5}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();

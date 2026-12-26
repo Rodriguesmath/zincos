@@ -123,7 +123,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":1}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -141,7 +141,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":1}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -158,7 +158,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":2}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -177,7 +177,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"managed_alpha_probe","repo":"{}","sid":2}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -190,7 +190,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"managed_alpha_probe","repo":"{}","sid":2}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -203,7 +203,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:managed_alpha_probe","repo":"{}","sid":2}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -216,7 +216,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:missing_symbol_xyz","repo":"{}","sid":2}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -261,7 +261,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","sid":1}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -293,7 +293,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true,"sid":2}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -309,7 +309,7 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"managed_alpha_probe","repo":"{}","delta":true}}}}}}"#,
-            repo.display()
+            jpath(&repo)
         ),
     )
     .unwrap();
@@ -370,7 +370,7 @@ fn mcp_zincos_extract_failure_commits_nothing_and_status_reports_accounted_bytes
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/lib.rs:nonexistent_symbol","repo":"{}","delta":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -385,7 +385,7 @@ fn mcp_zincos_extract_failure_commits_nothing_and_status_reports_accounted_bytes
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/missing.rs:foo","repo":"{}","delta":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -412,7 +412,7 @@ fn mcp_zincos_extract_failure_commits_nothing_and_status_reports_accounted_bytes
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/lib.rs:valid_extract_target","repo":"{}","delta":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();

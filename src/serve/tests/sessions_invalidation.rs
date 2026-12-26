@@ -67,7 +67,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -95,7 +95,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -124,7 +124,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":0}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -144,7 +144,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/missing.rs:nope","repo":"{}","envelope":true,"ack_seq":3}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -175,7 +175,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"alpha_delta_probe","repo":"{}","envelope":true,"sid":1,"scope":"task1"}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -194,7 +194,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":1,"sid":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -213,7 +213,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":2,"sid":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -232,7 +232,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_extract","arguments":{{"spec":"src/alpha.rs:alpha_delta_probe","repo":"{}","envelope":true,"ack_seq":3,"sid":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -283,7 +283,7 @@ fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -302,7 +302,7 @@ fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -330,7 +330,7 @@ fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true,"ack_seq":2}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -350,7 +350,7 @@ fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"reload_alpha_probe","repo":"{}","envelope":true,"ack_seq":3}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -394,7 +394,7 @@ fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -412,7 +412,7 @@ fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -429,7 +429,7 @@ fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -449,7 +449,7 @@ fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"corrupt_resync_probe","repo":"{}","envelope":true,"ack_seq":2}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -492,7 +492,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -507,7 +507,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":1}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -534,7 +534,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":2}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -556,7 +556,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":3}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -574,7 +574,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","envelope":true,"ack_seq":4}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -601,7 +601,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","delta":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -613,7 +613,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","delta":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();
@@ -626,7 +626,7 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"disk_inv_probe","repo":"{}","delta":true}}}}}}"#,
-            base.display()
+            jpath(&base)
         ),
     )
     .unwrap();

@@ -86,7 +86,7 @@ fn ram_index_generation_increments_on_reload_and_rebuild() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"brand_new_gen_sym","repo":"{}"}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     ).unwrap();
     assert!(resp.contains("\"isError\":false") && resp.contains("src/c.rs"), "got: {resp}");
@@ -157,7 +157,7 @@ fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
         &idx_a,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"pool_alpha_fn","repo":"{}"}}}}}}"#,
-            repo_a.display()
+            jpath(&repo_a)
         ),
     )
     .unwrap();
@@ -171,7 +171,7 @@ fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
         &idx_b,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"pool_beta_fn","repo":"{}"}}}}}}"#,
-            repo_b.display()
+            jpath(&repo_b)
         ),
     )
     .unwrap();
@@ -186,7 +186,7 @@ fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
         &idx_a,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"pool_alpha_fn","repo":"{}"}}}}}}"#,
-            repo_a.display()
+            jpath(&repo_a)
         ),
     )
     .unwrap();
@@ -354,7 +354,7 @@ fn ram_pool_cross_repo_index_identity_isolation() {
         &idx_a,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"identity_alpha_fn","repo":"{}"}}}}}}"#,
-            repo_a.display()
+            jpath(&repo_a)
         ),
     )
     .unwrap();
@@ -366,7 +366,7 @@ fn ram_pool_cross_repo_index_identity_isolation() {
         &idx_b,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"identity_beta_fn","repo":"{}"}}}}}}"#,
-            repo_b.display()
+            jpath(&repo_b)
         ),
     )
     .unwrap();
@@ -397,7 +397,7 @@ fn ram_pool_cross_repo_index_identity_isolation() {
         &idx_a,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"identity_alpha2_fn","repo":"{}"}}}}}}"#,
-            repo_a.display()
+            jpath(&repo_a)
         ),
     )
     .unwrap();

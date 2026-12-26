@@ -53,13 +53,39 @@ pub(crate) fn is_sensitive_secret_file(name: &str) -> bool {
 
 /// System directories blocked for both CLI (Option A) and MCP regardless of `.git` presence.
 pub(crate) fn is_forbidden_system_path(canon: &Path) -> bool {
+    if canon.parent().is_none() {
+        return true;
+    }
     let s = canon.to_string_lossy();
     if s == "/" {
         return true;
     }
-    FORBIDDEN_SYSTEM_PREFIXES
+    if FORBIDDEN_SYSTEM_PREFIXES
         .iter()
         .any(|p| s == *p || s.starts_with(&format!("{p}/")))
+    {
+        return true;
+    }
+    let win = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+    let win_low = win.to_ascii_lowercase();
+    let bytes = win_low.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
+        let rest = &win_low[3..];
+        const WIN_SYS_ROOTS: &[&str] = &[
+            "windows",
+            "program files",
+            "program files (x86)",
+            "programdata",
+            "system volume information",
+        ];
+        if WIN_SYS_ROOTS
+            .iter()
+            .any(|p| rest == *p || rest.starts_with(&format!("{p}/")))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Walk up ancestors of `start` looking for a repository marker (`.git` or `.zincos/idx`).
@@ -503,10 +529,15 @@ mod tests {
             "traversal outside repo must be blocked: {err_trav}"
         );
 
-        let err_etc = validate_cli_path(&repo, Path::new("/etc")).unwrap_err();
+        #[cfg(unix)]
+        let sys_dir = Path::new("/etc");
+        #[cfg(windows)]
+        let sys_dir = Path::new(r"C:\Windows");
+        let err_etc = validate_cli_path(&repo, sys_dir).unwrap_err();
         assert!(
             err_etc.contains("system directory"),
-            "/etc must be blocked: {err_etc}"
+            "{} must be blocked: {err_etc}",
+            sys_dir.display()
         );
 
         assert!(validate_cli_path(&repo, Path::new("src/ok.rs")).is_ok());
@@ -521,14 +552,19 @@ mod tests {
         fs::write(nongit.join("ok.rs"), "pub fn ok() {}\n").unwrap();
         fs::write(nongit.join(".env"), "TOKEN=abc\n").unwrap();
 
-        assert!(validate_cli_path(&nongit, Path::new("/etc/passwd")).is_err());
-        assert!(validate_cli_path(&nongit, Path::new("/etc")).is_err());
+        #[cfg(unix)]
+        let (sys_dir, sys_file) = (Path::new("/etc"), Path::new("/etc/passwd"));
+        #[cfg(windows)]
+        let (sys_dir, sys_file) = (
+            Path::new(r"C:\Windows"),
+            Path::new(r"C:\Windows\System32\drivers\etc\hosts"),
+        );
+        assert!(validate_cli_path(&nongit, sys_file).is_err());
+        assert!(validate_cli_path(&nongit, sys_dir).is_err());
         assert!(validate_cli_path(&nongit, Path::new("/")).is_err());
         assert!(validate_cli_path(&nongit, Path::new(".env")).is_err());
-        assert!(
-            resolve_search_repo_root(None, &nongit, &[PathBuf::from("/etc/passwd")]).is_err()
-        );
-        assert!(resolve_search_repo_root(None, &nongit, &[PathBuf::from("/etc")]).is_err());
+        assert!(resolve_search_repo_root(None, &nongit, &[sys_file.to_path_buf()]).is_err());
+        assert!(resolve_search_repo_root(None, &nongit, &[sys_dir.to_path_buf()]).is_err());
 
         // Option A: normal user directories without .git are permitted.
         assert!(validate_cli_path(&nongit, Path::new("ok.rs")).is_ok());

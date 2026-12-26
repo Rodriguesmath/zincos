@@ -45,7 +45,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"verify session token","repo":"{}","n":3,"budget":1500,"plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -63,7 +63,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"TOKEN, Verify SESSION!","repo":"{}","n":3,"budget":1500,"plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -86,7 +86,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"verify session token","repo":"{}","n":3,"budget":1500,"plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -100,7 +100,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -115,7 +115,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"verify session token","repo":"{}","budget":2000,"plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -126,7 +126,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"TOKEN verify SESSION","repo":"{}","budget":2000,"plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -184,7 +184,7 @@ fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"core_dispatch","repo":"{}","n":1,"prefetch":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -210,7 +210,7 @@ fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"core_dispatch","repo":"{}","n":1,"budget":1500,"prefetch":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -266,7 +266,7 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"nonexistent_alpha_symbol_xyz","repo":"{}","plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -280,7 +280,7 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"nonexistent_beta_symbol_xyz","repo":"{}","plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -294,7 +294,7 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -312,7 +312,7 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"verify_session_token","repo":"{}","plan":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -361,7 +361,7 @@ fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"core_sig_dispatch","repo":"{}","n":1,"prefetch":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -389,7 +389,7 @@ fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_sig","arguments":{{"path":"{}"}}}}}}"#,
-            peer_file.display()
+            jpath(&peer_file)
         ),
     )
     .unwrap();
@@ -456,7 +456,7 @@ fn mcp_zincos_brief_executes_via_ram_index() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"brief_ram_verify","repo":"{}"}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -476,7 +476,7 @@ fn mcp_zincos_brief_executes_via_ram_index() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"brief_ram_brand_new_sym","repo":"{}"}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -550,7 +550,7 @@ fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"concise_target_dispatch","repo":"{}","concise":false}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -563,7 +563,7 @@ fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"concise_target_dispatch","repo":"{}","concise":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -615,7 +615,7 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}"}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -631,7 +631,7 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}","exact":null}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -644,7 +644,7 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}","exact":false}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -660,7 +660,7 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_brief","arguments":{{"query":"obscure_auto_exact_probe","repo":"{}"}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -730,7 +730,7 @@ fn mcp_ctx_and_impact_execute_via_ram_index() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_ctx","arguments":{{"task":"ram_ctx_auth_check","repo":"{}","budget":2000}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();
@@ -743,7 +743,7 @@ fn mcp_ctx_and_impact_execute_via_ram_index() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_impact","arguments":{{"repo":"{}","topo":true}}}}}}"#,
-            tmp.display()
+            jpath(&tmp)
         ),
     )
     .unwrap();

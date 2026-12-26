@@ -307,27 +307,61 @@ impl RamIndex {
     }
 
     pub fn loc(&mut self, goal: &str, limit: usize, coarse: bool, conf: bool) -> Result<String, String> {
+        let opts = LocOpts { conf, ..Default::default() };
+        self.loc_with_opts(goal, limit, coarse, &opts)
+    }
+
+    pub fn loc_with_opts(&mut self, goal: &str, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
         self.check_reload()?;
         self.queries += 1;
-        let cache_key = format!("{limit}:{coarse}:{conf}:{goal}");
+        let conf = opts.conf;
+        let cache_key = format!("{limit}:{coarse}:{conf}:{}:{goal}", opts.exact);
         if let Some(hit) = self.cache.get(&cache_key) {
             self.cache_hits += 1;
             return Ok(hit.clone());
         }
-        let opts = LocOpts { conf, ..Default::default() };
-        let res = if let (Some(ref fg), Some(ref inv), Some(ref mut sc)) = (&self.ram_fg, &self.ram_inv, &mut self.ram_scratch) {
-            let (ninv_opt, hist_opt) = if let Some((ref mb, sp)) = self.bundle {
+        let res = if !opts.exact {
+            if let (Some(ref fg), Some(ref inv), Some(ref mut sc)) = (&self.ram_fg, &self.ram_inv, &mut self.ram_scratch) {
+                let (ninv_opt, hist_opt) = if let Some((ref mb, sp)) = self.bundle {
+                    let all = mb.as_slice();
+                    let n = &all[sp.ninv.0..sp.ninv.1];
+                    let h = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
+                    (if n.is_empty() { None } else { Some(n) }, if h.is_empty() { None } else { Some(h) })
+                } else {
+                    (
+                        if self.ninv_fallback.is_empty() { None } else { Some(self.ninv_fallback.as_slice()) },
+                        if self.hist_fallback.is_empty() { None } else { Some(self.hist_fallback.as_str()) },
+                    )
+                };
+                tools::cmd_loc_ram(goal, fg, inv, ninv_opt, hist_opt, sc, limit, coarse, conf)?
+            } else if let Some((ref mb, sp)) = self.bundle {
                 let all = mb.as_slice();
-                let n = &all[sp.ninv.0..sp.ninv.1];
-                let h = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
-                (if n.is_empty() { None } else { Some(n) }, if h.is_empty() { None } else { Some(h) })
+                let raw_idx = &all[sp.idx.0..sp.idx.1];
+                let inv = &all[sp.inv.0..sp.inv.1];
+                let ninv = &all[sp.ninv.0..sp.ninv.1];
+                let hist_s = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
+                tools::cmd_loc_mem(
+                    goal,
+                    raw_idx,
+                    if inv.is_empty() { None } else { Some(inv) },
+                    if ninv.is_empty() { None } else { Some(ninv) },
+                    if hist_s.is_empty() { None } else { Some(hist_s) },
+                    limit,
+                    coarse,
+                    opts,
+                )?
             } else {
-                (
+                tools::cmd_loc_mem(
+                    goal,
+                    &self.idx_fallback,
+                    if self.inv_fallback.is_empty() { None } else { Some(self.inv_fallback.as_slice()) },
                     if self.ninv_fallback.is_empty() { None } else { Some(self.ninv_fallback.as_slice()) },
                     if self.hist_fallback.is_empty() { None } else { Some(self.hist_fallback.as_str()) },
-                )
-            };
-            tools::cmd_loc_ram(goal, fg, inv, ninv_opt, hist_opt, sc, limit, coarse, conf)?
+                    limit,
+                    coarse,
+                    opts,
+                )?
+            }
         } else if let Some((ref mb, sp)) = self.bundle {
             let all = mb.as_slice();
             let raw_idx = &all[sp.idx.0..sp.idx.1];
@@ -342,18 +376,18 @@ impl RamIndex {
                 if hist_s.is_empty() { None } else { Some(hist_s) },
                 limit,
                 coarse,
-                &opts,
+                opts,
             )?
         } else {
             tools::cmd_loc_mem(
                 goal,
                 &self.idx_fallback,
-                if self.inv_fallback.is_empty() { None } else { Some(&self.inv_fallback) },
-                if self.ninv_fallback.is_empty() { None } else { Some(&self.ninv_fallback) },
-                if self.hist_fallback.is_empty() { None } else { Some(&self.hist_fallback) },
+                if self.inv_fallback.is_empty() { None } else { Some(self.inv_fallback.as_slice()) },
+                if self.ninv_fallback.is_empty() { None } else { Some(self.ninv_fallback.as_slice()) },
+                if self.hist_fallback.is_empty() { None } else { Some(self.hist_fallback.as_str()) },
                 limit,
                 coarse,
-                &opts,
+                opts,
             )?
         };
         if self.cache.len() >= 256 {
@@ -658,13 +692,13 @@ fn mcp_tools_list_json() -> &'static str {
     concat!(
         r#"{"tools":["#,
         r#"{"name":"zincos_brief","description":"ONE-SHOT agent briefing: combines loc + lean slice of top symbol + compact signatures within a hard token budget. Prefer this over separate loc -> sig -> read calls.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (auto-indexes if .git exists)."},"n":{"type":"integer","default":3},"budget":{"type":"integer","default":1500},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
-        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
+        r#"{"name":"zincos_loc","description":"Locate relevant files, ranked symbols, and line numbers for a task or bug report (BM25F + PPR + co-change, RAM-resident, auto-indexes if .git exists).","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"n":{"type":"integer","default":10},"coarse":{"type":"boolean","default":false},"exact":{"type":"boolean","default":false},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false},"prefetch":{"type":"boolean","default":false}},"required":["query"]}},"#,
         r#"{"name":"zincos_ctx","description":"Build U-shape token-budgeted context pack with dependencies and symbol signatures.","inputSchema":{"type":"object","properties":{"task":{"type":"string"},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"budget":{"type":"integer","default":2000},"delta":{"type":"boolean","default":false},"plan":{"type":"boolean","default":false}},"required":["task"]}},"#,
         r#"{"name":"zincos_sig","description":"Extract signatures and types of a file without function bodies.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"compact":{"type":"boolean","default":true}},"required":["path"]}},"#,
         r#"{"name":"zincos_extract","description":"Extract one or multiple symbols, base36 ids, or line ranges (file:sym, file:a-b, id) in a single call with optional lean pruning, variable slice, or goal hint.","inputSchema":{"type":"object","properties":{"spec":{"type":"string","description":"Single target spec: file:sym, file:a-b, file:line, or base36 id from zincos_loc."},"specs":{"type":"array","items":{"type":"string"},"description":"Batch of target specs to extract in one call."},"lean":{"type":"boolean","default":true},"slice":{"type":"string","description":"Optional variable name for slicing."},"hint":{"type":"string","description":"Optional goal hint for line pruning."},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"delta":{"type":"boolean","default":false}}}},"#,
         r#"{"name":"zincos_anchor","description":"Return minimal unique edit anchor for file:line or file:symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string"}},"required":["target"]}},"#,
         r#"{"name":"zincos_impact","description":"Show change impact, callers, co-changed files, and untested targets for current git diff.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"topo":{"type":"boolean","default":false}}}},"#,
-        r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."}},"required":["pattern"]}},"#,
+        r#"{"name":"zincos_grep","description":"Fast literal case-insensitive search (supports a|b alternation, runtime AVX2).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."},"code_only":{"type":"boolean","default":false},"all":{"type":"boolean","default":false,"description":"Disable 6-hit per-file cap (auto-on for single-file path)."},"rank":{"type":"boolean","default":false},"per_file":{"type":"integer","default":0}},"required":["pattern"]}},"#,
         r#"{"name":"zincos_find","description":"Fast file path search (supports a|b alternation).","inputSchema":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string","default":"."}},"required":["pattern"]}},"#,
         r#"{"name":"zincos_memory","description":"Isolated per-repo episodic task memory (add, recall, clear) persisted to task_mem.tsv.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["add","recall","clear"]},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."},"goal":{"type":"string"},"query":{"type":"string"},"summary":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":5}},"required":["action"]}},"#,
         r#"{"name":"zincos_counterfactual","description":"Simulate reverse-dependency blast radius (callers, tests, co-change peers, blind spots) for a file or symbol.","inputSchema":{"type":"object","properties":{"target":{"type":"string","description":"File path or symbol name to simulate."},"depth":{"type":"integer","default":2,"minimum":1,"maximum":4},"repo":{"type":"string","description":"Optional repo root path (defaults to server cwd)."}},"required":["target"]}},"#,
@@ -839,19 +873,20 @@ fn ensure_ram_loaded(
     }
 }
 
-fn ram_loc_with_rebuild(
+fn ram_loc_with_rebuild_opts(
     ram: &mut Option<RamIndex>,
     session: &mut SessionState,
     target_idx: &Path,
     repo_key: &str,
     q: &str,
     n: usize,
-    (coarse, conf): (bool, bool),
+    (coarse, conf, exact): (bool, bool, bool),
 ) -> Result<String, String> {
     let Some(r) = ram.as_mut() else {
         return Err("RamIndex not loaded".to_string());
     };
-    let first = r.loc(q, n, coarse, conf);
+    let loc_opts = LocOpts { conf, exact, ..Default::default() };
+    let first = r.loc_with_opts(q, n, coarse, &loc_opts);
     let loc_res = match first {
         Ok(ref out) if out.trim() == "0hit" || out.contains("-- low conf") => {
             let old_idx = fs::read(target_idx).unwrap_or_default();
@@ -863,7 +898,7 @@ fn ram_loc_with_rebuild(
                 if new_idx != old_idx || new_inv != old_inv {
                     if let Ok(fresh) = RamIndex::load_with_generation(target_idx, next_gen) {
                         *ram = Some(fresh);
-                        ram.as_mut().unwrap().loc(q, n, coarse, conf)
+                        ram.as_mut().unwrap().loc_with_opts(q, n, coarse, &loc_opts)
                     } else {
                         first
                     }
@@ -881,6 +916,18 @@ fn ram_loc_with_rebuild(
         sync_session_from_ram(session, active_ram);
     }
     loc_res
+}
+
+fn ram_loc_with_rebuild(
+    ram: &mut Option<RamIndex>,
+    session: &mut SessionState,
+    target_idx: &Path,
+    repo_key: &str,
+    q: &str,
+    n: usize,
+    (coarse, conf): (bool, bool),
+) -> Result<String, String> {
+    ram_loc_with_rebuild_opts(ram, session, target_idx, repo_key, q, n, (coarse, conf, false))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1614,6 +1661,10 @@ fn mcp_handle_line(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let exact = match opt_bool(args, "exact", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     if let Err(e) = ensure_mcp_idx(&target_idx) {
                         return Some(mcp_tool_result(&id, &e, true));
                     }
@@ -1635,14 +1686,14 @@ fn mcp_handle_line(
                             }
                         }
                     }
-                    let loc_res = ram_loc_with_rebuild(
+                    let loc_res = ram_loc_with_rebuild_opts(
                         ram,
                         session,
                         &target_idx,
                         &repo_key,
                         q,
                         n,
-                        (coarse, plan),
+                        (coarse, plan, exact),
                     );
                     session.ledger.record_query();
                     match loc_res {
@@ -1978,8 +2029,16 @@ fn mcp_handle_line(
                         Ok(v) => v,
                         Err(e) => return Some(mcp_error(&id, -32602, &e)),
                     };
+                    let rank = match opt_bool(args, "rank", false) {
+                        Ok(v) => v,
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
+                    let per_file = match opt_usize(args, "per_file", 0) {
+                        Ok(v) => v.min(100),
+                        Err(e) => return Some(mcp_error(&id, -32602, &e)),
+                    };
                     session.ledger.record_query();
-                    let opts = tools::GrepOpts { code_only, all_hits, ..tools::GrepOpts::default() };
+                    let opts = tools::GrepOpts { code_only, all_hits, rank, per_file, ..tools::GrepOpts::default() };
                     tools::cmd_grep_opts(pat, Path::new(root), &opts).map(|g| g.out)
                 }
                 "zincos_find" => {

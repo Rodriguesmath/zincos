@@ -32,6 +32,23 @@ pub struct GrepOpts {
     pub all_hits: bool,
     pub context: usize,
     pub globs: Vec<String>,
+    pub rank: bool,
+    pub per_file: usize,
+}
+
+fn is_non_code_or_doc(p: &str) -> bool {
+    let Some(ext) = Path::new(p).extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("json")
+        || ext.eq_ignore_ascii_case("toml")
+        || ext.eq_ignore_ascii_case("yaml")
+        || ext.eq_ignore_ascii_case("yml")
+        || ext.eq_ignore_ascii_case("lock")
+        || ext.eq_ignore_ascii_case("md")
+        || ext.eq_ignore_ascii_case("txt")
+        || ext.eq_ignore_ascii_case("csv")
+        || ext.eq_ignore_ascii_case("tsv")
 }
 
 fn path_allowed_by_globs(rel: &str, globs: &[String]) -> bool {
@@ -362,7 +379,13 @@ fn grep_one_file(
         };
     }
     let raw: &[u8] = raw_buf.as_slice();
-    let hit_cap = if opts.all_hits || single { usize::MAX } else { MAX_GREP_HITS_PER_FILE };
+    let hit_cap = if opts.all_hits || single {
+        usize::MAX
+    } else if opts.per_file > 0 {
+        opts.per_file
+    } else {
+        MAX_GREP_HITS_PER_FILE
+    };
     // Ultra-fast whole-buffer AVX2/SWAR path for single ASCII needle, case-insensitive, no context, no word-boundary.
     if all_ascii && !opts.case_sensitive && opts.context == 0 && !opts.word && needle_bytes.len() == 1 {
         let needle = needle_bytes[0];
@@ -612,8 +635,8 @@ fn grep_one_file(
                 }
             }
         }
-        if file_hits > MAX_GREP_HITS_PER_FILE {
-            buf.push_str(&format!("  +{}h\n", file_hits - MAX_GREP_HITS_PER_FILE));
+        if file_hits > hit_cap {
+            buf.push_str(&format!("  +{}h\n", file_hits - hit_cap));
             hit_trunc = true;
         }
         buf
@@ -805,7 +828,24 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
         });
         let g = state.into_inner().unwrap();
         scan_capped = g.capped;
-        all_hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if opts.rank {
+            all_hits.sort_unstable_by(|a, b| {
+                (
+                    is_non_code_or_doc(&a.0),
+                    crate::graph::Graph::is_noise_path(&a.0),
+                    std::cmp::Reverse(a.1.file_hits),
+                    &a.0,
+                )
+                    .cmp(&(
+                        is_non_code_or_doc(&b.0),
+                        crate::graph::Graph::is_noise_path(&b.0),
+                        std::cmp::Reverse(b.1.file_hits),
+                        &b.0,
+                    ))
+            });
+        } else {
+            all_hits.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        }
         let mut flat: Vec<FileGrepRes> = all_hits.into_iter().map(|(_, r)| r).collect();
         for _ in 0..total_unreadable {
             flat.push(FileGrepRes {
@@ -879,7 +919,8 @@ pub fn cmd_grep_opts(pattern: &str, root: &Path, opts: &GrepOpts) -> Result<Grep
         notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
     }
     if hit_trunc_files > 0 {
-        notes.push(format!("{hit_trunc_files} files capped at {MAX_GREP_HITS_PER_FILE} hits (+Nh; -a for all)"));
+        let cap_used = if opts.per_file > 0 { opts.per_file } else { MAX_GREP_HITS_PER_FILE };
+        notes.push(format!("{hit_trunc_files} files capped at {cap_used} hits (+Nh; -a for all)"));
     }
     if more_files > 0 {
         notes.push(format!("{more_files} matching files not shown (+Nf)"));
@@ -1143,5 +1184,74 @@ mod tests {
         let got = unsafe { find_ci_ascii_avx2(hay.as_bytes(), needle) };
         assert_eq!(got, Some(40));
         assert_eq!(unsafe { find_ci_ascii_avx2(hay.as_bytes(), b"notfound") }, None);
+    }
+
+    #[test]
+    fn rank_and_per_file_prioritizes_code_and_caps_hits() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!("zincos_grep_rank_{}_{}", std::process::id(), nanos));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("tests")).unwrap();
+
+        fs::write(
+            tmp.join("a_doc.md"),
+            "# doc needle_tok\nsecond needle_tok\nthird needle_tok\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("b_cfg.json"),
+            "{\"a\": \"needle_tok\",\n \"b\": \"needle_tok\",\n \"c\": \"needle_tok\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("tests/t_case.rs"),
+            "fn t1() { /* needle_tok */ }\nfn t2() { /* needle_tok */ }\nfn t3() { /* needle_tok */ }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("z_src.rs"),
+            "fn main() { /* needle_tok */ }\nfn helper() { /* needle_tok */ }\n",
+        )
+        .unwrap();
+
+        let ranked = cmd_grep_opts(
+            "needle_tok",
+            &tmp,
+            &GrepOpts {
+                rank: true,
+                per_file: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(ranked.hits, 11);
+
+        let pos_src = ranked.out.find("z_src.rs").unwrap();
+        let pos_test = ranked.out.find("tests/t_case.rs").unwrap();
+        let pos_md = ranked.out.find("a_doc.md").unwrap();
+        let pos_json = ranked.out.find("b_cfg.json").unwrap();
+        assert!(pos_src < pos_test, "expected z_src.rs before tests/t_case.rs:\n{}", ranked.out);
+        assert!(pos_test < pos_json, "expected tests/t_case.rs before b_cfg.json:\n{}", ranked.out);
+        assert!(pos_json < pos_md, "expected b_cfg.json before a_doc.md:\n{}", ranked.out);
+
+        // Verify per_file: 1 caps rendered hit lines to 1 per file and shows +Nh truncation markers.
+        assert!(ranked.out.contains("  1:fn main()"), "missing first hit in z_src.rs:\n{}", ranked.out);
+        assert!(!ranked.out.contains("  2:fn helper()"), "second hit should be capped:\n{}", ranked.out);
+        assert!(ranked.out.contains("  +1h\n"), "missing +1h for z_src.rs:\n{}", ranked.out);
+        assert!(ranked.out.contains("  +2h\n"), "missing +2h for 3-hit files:\n{}", ranked.out);
+
+        // Default behavior (rank: false, per_file: 0) remains alphabetical and uncapped at 1.
+        let default_res = cmd_grep_opts("needle_tok", &tmp, &GrepOpts::default()).unwrap();
+        assert!(
+            default_res.out.find("a_doc.md").unwrap() < default_res.out.find("z_src.rs").unwrap(),
+            "expected alphabetical order when rank=false:\n{}",
+            default_res.out
+        );
+        assert!(default_res.out.contains("  2:fn helper()"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

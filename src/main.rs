@@ -381,6 +381,7 @@ fn main() -> ExitCode {
                 cascade: find_flag(&args[1..], "--cascade").and_then(|s| s.parse::<usize>().ok()),
                 casc_thresh: find_flag(&args[1..], "--casc-thresh").and_then(|s| s.parse::<f32>().ok()),
                 seen_path: find_flag(&args[1..], "--seen").map(PathBuf::from),
+                exact: args[1..].iter().any(|a| a == "--exact"),
             };
             match tools::cmd_loc(&args[1], &idx, limit, coarse || json, &loc_opts) {
                 Ok(out) => {
@@ -830,6 +831,13 @@ fn parse_grep_args(rest: &[String]) -> Result<(String, PathBuf, tools::GrepOpts)
             // No-op compatibility with rg/grep muscle memory (line numbers & recursion are always on).
         } else if !flags_done && a == "--code" {
             opts.code_only = true;
+        } else if !flags_done && a == "--rank" {
+            opts.rank = true;
+        } else if !flags_done && (a == "-m" || a == "--per-file") {
+            let n = rest.get(i + 1).ok_or_else(|| format!("missing value for {a}; {USAGE}"))?;
+            let val: usize = n.parse().map_err(|_| format!("invalid {a} value '{n}'; {USAGE}"))?;
+            opts.per_file = val.min(100);
+            i += 1;
         } else if !flags_done && a == "-C" {
             let n = rest.get(i + 1).ok_or_else(|| format!("missing value for -C; {USAGE}"))?;
             let val: usize = n.parse().map_err(|_| format!("invalid -C value '{n}'; {USAGE}"))?;

@@ -1056,12 +1056,14 @@ pub struct LocOpts {
     pub casc_thresh: Option<f32>,
     /// H128: optional session state file of already-seen paths to omit from output.
     pub seen_path: Option<std::path::PathBuf>,
+    /// Exact symbol name match mode: boost matching symbol definitions (even in noise/test paths) and relax cutoff.
+    pub exact: bool,
 }
 
 pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
     // Nível 2: if a live `zincos serve` Unix socket exists for standard queries, answer from RAM (~0.4ms).
     #[cfg(unix)]
-    if opts.cascade.is_none() && opts.casc_thresh.is_none() && opts.seen_path.is_none() {
+    if opts.cascade.is_none() && opts.casc_thresh.is_none() && opts.seen_path.is_none() && !opts.exact {
         if let Some(hit) = crate::serve::try_query_daemon(idx_path, goal, limit, coarse, opts.conf) {
             return Ok(hit);
         }
@@ -1739,7 +1741,36 @@ fn cmd_loc_inner(
             .and_then(|buf| Graph::query_node_inv_bytes(buf, goal, fg.n_nodes()))
             .unwrap_or_else(|| bm25_fast_loc(&fg, goal));
         let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
-        if !has_graph_seeds && body_ranked.is_empty() {
+        let exact_pids: Vec<usize> = if opts.exact {
+            let exact_toks: Vec<&str> = goal
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|t| t.len() >= 2)
+                .collect();
+            if exact_toks.is_empty() {
+                Vec::new()
+            } else {
+                let mut seen_pid = vec![false; fg.paths.len()];
+                let mut pids = Vec::new();
+                for i in 0..fg.n_nodes() {
+                    if fg.kinds[i] == b'm' || fg.kinds[i] == b'F' {
+                        continue;
+                    }
+                    if let Ok(name) = std::str::from_utf8(fg.names[i]) {
+                        if exact_toks.iter().any(|t| name.eq_ignore_ascii_case(t)) {
+                            let pid = fg.path_ids[i] as usize;
+                            if !seen_pid[pid] {
+                                seen_pid[pid] = true;
+                                pids.push(pid);
+                            }
+                        }
+                    }
+                }
+                pids
+            }
+        } else {
+            Vec::new()
+        };
+        if !has_graph_seeds && body_ranked.is_empty() && exact_pids.is_empty() {
             return Ok("0hit\n".to_string());
         }
         let ranks = if has_graph_seeds {
@@ -2175,6 +2206,9 @@ fn cmd_loc_inner(
                     }
                 }
             }
+            for &pid in &exact_pids {
+                *fused.entry(fg.paths[pid]).or_insert(0.0) += 2.0;
+            }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
             v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
             // H073+H076+H084: subtle co-change & commit-message boost from cached `idx.hist`.
@@ -2258,6 +2292,14 @@ fn cmd_loc_inner(
                 }
             }
             v
+        } else if !exact_pids.is_empty() {
+            let mut gmap: crate::graph::FxHashMap<&str, f32> = graph_ranked.into_iter().collect();
+            for &pid in &exact_pids {
+                *gmap.entry(fg.paths[pid]).or_insert(0.0) += 2.0;
+            }
+            let mut v: Vec<(&str, f32)> = gmap.into_iter().collect();
+            v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
+            v
         } else {
             graph_ranked
         };
@@ -2296,7 +2338,7 @@ fn cmd_loc_inner(
                 }
             }
         }
-        let cutoff = top_score * 0.15;
+        let cutoff = top_score * if opts.exact { 0.05 } else { 0.15 };
         let top_paths: Vec<&str> = ranked
             .into_iter()
             .filter(|(p, _)| !seen_set.contains(*p))
@@ -2451,7 +2493,7 @@ fn cmd_loc_inner(
     let Some(&(_, top_score)) = ranked.first() else {
         return Ok("0hit\n".to_string());
     };
-    let cutoff = top_score * 0.15;
+    let cutoff = top_score * if opts.exact { 0.05 } else { 0.15 };
     let mut out = String::new();
     for (path, score) in ranked.into_iter().take(limit.clamp(1, 20)) {
         if score < cutoff && !out.is_empty() {
@@ -2918,6 +2960,94 @@ mod tests {
         let out_ram = cmd_loc_ram("test kodi_browse_menu", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, false, false).unwrap();
         assert!(out_ram.contains("app/tests/kodi_browse.rs"), "expected test file in ram: {out_ram}");
         assert!(!out_ram.contains("vendor/kodi_browse.rs"), "vendor must remain filtered in ram: {out_ram}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn exact_surfaces_symbol_in_test_and_peripheral_file() {
+        let tmp = std::env::temp_dir().join(format!("zincos_exact_loc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::create_dir_all(tmp.join("tests")).unwrap();
+        fs::create_dir_all(tmp.join("examples")).unwrap();
+        fs::write(tmp.join("src/core.rs"), "pub fn core_entry() {}\n").unwrap();
+        fs::write(
+            tmp.join("tests/helper_suite.rs"),
+            "pub fn obscure_exact_probe() {}\n",
+        ).unwrap();
+        fs::write(
+            tmp.join("examples/demo_usage.rs"),
+            "pub fn example_exact_runner() {}\n",
+        ).unwrap();
+        let idx = tmp.join("idx");
+        let inv_path = std::path::PathBuf::from(format!("{}.inv", idx.display()));
+        crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path)).save(&idx).unwrap();
+
+        let raw_idx = fs::read(&idx).unwrap();
+        let raw_inv = fs::read(&inv_path).unwrap();
+        let raw_ninv = fs::read(format!("{}.ninv", idx.display())).ok();
+
+        let out_default = cmd_loc_mem(
+            "obscure_exact_probe",
+            &raw_idx,
+            Some(&raw_inv),
+            raw_ninv.as_deref(),
+            None,
+            5,
+            false,
+            &LocOpts::default(),
+        ).unwrap();
+        assert!(
+            !out_default.contains("tests/helper_suite.rs"),
+            "default opts must filter test file: {out_default}"
+        );
+
+        let exact_opts = LocOpts { exact: true, ..Default::default() };
+        let out_exact_test = cmd_loc_mem(
+            "OBSCURE_EXACT_PROBE",
+            &raw_idx,
+            Some(&raw_inv),
+            raw_ninv.as_deref(),
+            None,
+            5,
+            false,
+            &exact_opts,
+        ).unwrap();
+        assert!(
+            out_exact_test.contains("tests/helper_suite.rs") && out_exact_test.contains("obscure_exact_probe"),
+            "exact opts must surface test file symbol: {out_exact_test}"
+        );
+
+        let out_exact_peripheral = cmd_loc_mem(
+            "example_exact_runner",
+            &raw_idx,
+            Some(&raw_inv),
+            raw_ninv.as_deref(),
+            None,
+            5,
+            false,
+            &exact_opts,
+        ).unwrap();
+        assert!(
+            out_exact_peripheral.contains("examples/demo_usage.rs") && out_exact_peripheral.contains("example_exact_runner"),
+            "exact opts must surface peripheral file symbol: {out_exact_peripheral}"
+        );
+
+        let out_exact_no_inv = cmd_loc_mem(
+            "obscure_exact_probe",
+            &raw_idx,
+            None,
+            raw_ninv.as_deref(),
+            None,
+            5,
+            false,
+            &exact_opts,
+        ).unwrap();
+        assert!(
+            out_exact_no_inv.contains("tests/helper_suite.rs"),
+            "exact opts without inv must surface test file symbol: {out_exact_no_inv}"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

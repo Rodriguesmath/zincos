@@ -57,20 +57,42 @@ fn zincos_bin() -> PathBuf {
             return pb;
         }
     }
+    let exe_name = format!("zincos{}", std::env::consts::EXE_SUFFIX);
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(target_dir) = exe.parent().and_then(|p| p.parent()) {
-            let candidate = target_dir.join("zincos");
+        if let Some(profile_dir) = exe.parent().and_then(|p| p.parent()) {
+            let candidate = profile_dir.join(&exe_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+            static BUILD_BIN_ONCE: std::sync::Once = std::sync::Once::new();
+            let is_release = profile_dir.file_name().and_then(|n| n.to_str()) == Some("release");
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            BUILD_BIN_ONCE.call_once(|| {
+                let mut cmd = Command::new(env!("CARGO"));
+                cmd.args(["build", "--locked", "--bin", "zincos"]);
+                if is_release {
+                    cmd.arg("--release");
+                }
+                if let Some(target_dir) = profile_dir.parent() {
+                    cmd.env("CARGO_TARGET_DIR", target_dir);
+                }
+                let status = cmd
+                    .current_dir(&manifest)
+                    .status()
+                    .expect("build zincos bin for tests");
+                assert!(status.success(), "cargo build --bin zincos failed");
+            });
             if candidate.is_file() {
                 return candidate;
             }
         }
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let debug = manifest.join("target").join("debug").join("zincos");
+    let debug = manifest.join("target").join("debug").join(&exe_name);
     if debug.is_file() {
         return debug;
     }
-    manifest.join("target").join("release").join("zincos")
+    manifest.join("target").join("release").join(exe_name)
 }
 
 fn as_arr(v: &Value) -> Option<&[Value]> {

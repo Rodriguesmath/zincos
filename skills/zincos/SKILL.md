@@ -60,3 +60,11 @@ Call `call_mcp_tool(ServerName="zincos", ...)` directly without reading schema J
 Use `rg`/`find` **only** when you specifically need:
 1. PCRE2-only features: multiline regex (`rg -U`), lookaround (`(?=...)`/`(?<=...)`), or backreferences (`\1`).
 2. Gitignored, binary, log, or secret files excluded by `.gitignore`/secret protection, or persistent `rc=1` / `-- low conf`.
+
+## 5. Known Limits (By Design)
+
+- **Regex engine (`g -E`):** bounded Thompson-NFA (ReDoS-safe, `0` crates); no multiline `-U`, lookaround, or backreferences. Literal `0 hits` with regex markers prints `; pattern looks like regex; try -E`.
+- **Semantic graph (`<idx>.sem`, `ZSEM` v2):** Rust and C use Tier-1 specialist extractors; the other 10 languages (Python, TS/JS, Go, Java, C#, Kotlin, PHP, Ruby, Swift, C++) use shared brace/indent extractors whose `scoped` edges are not a replacement for the language's compiler/type-checker (`cargo check`, `basedpyright`, `tsc`, etc.).
+- **Dynamic runtime wiring:** string-based dispatch, reflection, eval, dependency-injection containers, and hardware ISRs outside static/typed references still require `zincos g` or runtime inspection.
+- **Sidecar size on large monorepos:** `.git/zincos/idx.sem` stores full provenance/canonical keys (~`2.5 MB` on a 1,707-file Python+TS monorepo); `text` output compacts keys (`[xN]` dedup) while `--format json` and `explain` keep full FQNs.
+- **Security & signal exclusions:** `.git`, secrets (`.env`, `*.key`, `*.pem`), gitignored/build dirs, and files >`1 MB` (in `g`) are excluded by default.

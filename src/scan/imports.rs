@@ -146,6 +146,52 @@ pub(super) fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
                 }
             }
         }
+        Lang::Java | Lang::Kotlin | Lang::Swift => {
+            if let Some(r) = t.strip_prefix("import ") {
+                let r = r.strip_prefix("static ").unwrap_or(r).trim_end_matches(';').trim();
+                if let Some(last) = r.rsplit('.').next() {
+                    if let Some(id) = take_ident(last) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+        Lang::CSharp => {
+            if let Some(r) = t.strip_prefix("using ") {
+                let r = r.strip_prefix("static ").unwrap_or(r).trim_end_matches(';').trim();
+                if let Some(last) = r.rsplit('.').next() {
+                    if let Some(id) = take_ident(last) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+        Lang::Php => {
+            if let Some(r) = t.strip_prefix("use ") {
+                let r = r.trim_end_matches(';').trim();
+                if let Some(last) = r.rsplit('\\').next() {
+                    let clean = last.split_whitespace().next().unwrap_or(last);
+                    if let Some(id) = take_ident(clean) {
+                        out.push(id);
+                    }
+                }
+            }
+        }
+        Lang::Ruby => {
+            if let Some(r) = t.strip_prefix("require_relative ").or_else(|| t.strip_prefix("require ")) {
+                if let Some(pos) = r.rfind(['\'', '"']) {
+                    if let Some(start) = r[..pos].rfind(['\'', '"']) {
+                        let spec = &r[start + 1..pos];
+                        if let Some(stem) = spec.rsplit('/').next() {
+                            let clean = stem.trim_end_matches(".rb");
+                            if !clean.is_empty() {
+                                out.push(clean.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         _ => {}
     }
     out
@@ -187,6 +233,30 @@ pub(super) fn extract_extend(t: &str, lang: Lang) -> Option<String> {
                     return take_ident(base);
                 }
             }
+        Lang::Java | Lang::Php => {
+            if let Some(pos) = t.find(" extends ") {
+                return take_ident(t[pos + 9..].trim());
+            }
+            if let Some(pos) = t.find(" implements ") {
+                return take_ident(t[pos + 12..].trim());
+            }
+        }
+        Lang::CSharp | Lang::Kotlin | Lang::Swift => {
+            if (t.contains("class ") || t.contains("struct ") || t.contains("interface ") || t.contains("protocol "))
+                && t.contains(':')
+            {
+                if let Some((_, rhs)) = t.split_once(':') {
+                    return take_ident(rhs.trim());
+                }
+            }
+        }
+        Lang::Ruby => {
+            if let Some(r) = t.strip_prefix("class ") {
+                if let Some((_, rhs)) = r.split_once('<') {
+                    return take_ident(rhs.trim());
+                }
+            }
+        }
         _ => {}
     }
     None

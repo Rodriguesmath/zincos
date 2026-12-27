@@ -202,10 +202,14 @@ pub fn cmd_find_in_repo_with_opts(
     }
     let canon_root = crate::security::canonicalize_clean(repo_root)
         .map_err(|_| format!("path not found: {}", repo_root.display()))?;
-    let needles: Vec<String> = pattern
+    let needles: Vec<(String, bool)> = pattern
         .split('|')
         .map(|s| s.to_lowercase())
         .filter(|s| !s.is_empty())
+        .map(|s| {
+            let is_glob = s.contains('*') || s.contains('?');
+            (s, is_glob)
+        })
         .collect();
     if needles.is_empty() && opts.globs.is_empty() {
         return Err("empty pattern".to_string());
@@ -261,7 +265,16 @@ pub fn cmd_find_in_repo_with_opts(
             continue;
         }
         let low = rel.to_lowercase();
-        if needles.is_empty() || needles.iter().any(|n| low.contains(n.as_str())) {
+        let name = low.rsplit('/').next().unwrap_or(low.as_str());
+        let matched = needles.is_empty()
+            || needles.iter().any(|(n, is_glob)| {
+                if *is_glob {
+                    crate::scan::glob_match(n, &low) || crate::scan::glob_match(n, name)
+                } else {
+                    low.contains(n.as_str())
+                }
+            });
+        if matched {
             hits.push(rel);
         }
     }

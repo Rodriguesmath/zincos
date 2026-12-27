@@ -131,6 +131,7 @@ impl MiniGraph {
             unresolved: Vec::new(),
             cached_rust_meta: Vec::new(),
             cached_c_meta: Vec::new(),
+            cached_generic_meta: Vec::new(),
         };
         Self {
             graph,

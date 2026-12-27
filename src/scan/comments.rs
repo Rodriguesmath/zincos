@@ -6,7 +6,7 @@ pub fn strip_comments_line(line: &str, lang: Lang, in_block: &mut bool) -> Strin
     if matches!(lang, Lang::Md | Lang::Toml) {
         return line.to_string();
     }
-    if lang == Lang::Py {
+    if matches!(lang, Lang::Py | Lang::Ruby) {
         let mut out = String::with_capacity(line.len());
         let bytes = line.as_bytes();
         let mut i = 0;

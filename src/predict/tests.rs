@@ -294,6 +294,12 @@ fn counterfactual_zero_cost_define_hop_and_indirect_module_blind_spot() {
     assert!(cb_rep.direct_callers.is_empty());
     assert_eq!(cb_rep.indirect_module_callers, vec!["Core/Src/main.c"]);
     assert!(cb_rep.format_report().contains("indirect_via_module:Core/Src/main.c"));
+    assert!(cb_rep.format_report_with_hint(false).contains("SEMANTIC_HINT: run `zincos sem-impact stm32_i2c_read`"));
+    assert!(!rep.format_report_with_hint(false).contains("SEMANTIC_HINT:"));
+    assert!(rep.format_report_with_hint(true).contains("SEMANTIC_HINT: run `zincos sem-impact validate_gtin`"));
+    let pub_c_rep = simulate_counterfactual(&fg_cb, None, "bmp280_init_default", 2);
+    assert!(!pub_c_rep.format_report_with_hint(false).contains("SEMANTIC_HINT:"));
+    assert!(pub_c_rep.format_report_with_hint(true).contains("SEMANTIC_HINT: run `zincos sem-impact bmp280_init_default`"));
 
     // Support Python `Class.method` and `file:symbol` notations in counterfactual target resolution
     let fg_notations = build_fast_loc(|g| {

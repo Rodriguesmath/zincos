@@ -1,6 +1,6 @@
 use super::codec::{save_atomic, SEM_SCHEMA_VER};
 use super::query::{
-    format_json, load_or_build_sem_graph, query_explain, query_relations, query_sem_impact,
+    format_json, format_text, load_or_build_sem_graph, query_explain, query_relations, query_sem_impact,
     resolve_query_symbol, sem_path_for, ExplainOpts, QueryError, RelationsOpts, SemImpactOpts,
 };
 use super::{build_full, build_graph_full};
@@ -530,4 +530,64 @@ fn f7_c_stm32_cli_smoke_if_present() {
             .map(|v| v as u32),
         Some(SEM_SCHEMA_VER as u32)
     );
+}
+
+#[test]
+fn format_text_compacts_keys_and_dedups_adjacent_edges() {
+    use super::query::{EdgeView, LocationView, QueryResult, SymbolSummary};
+    let make_edge = |loc_line: u32| EdgeView {
+        relation: "possible_target".to_string(),
+        evidence: "ambiguous".to_string(),
+        resolution: "indirect_possible_target".to_string(),
+        source: "myrepo::src/drv.c::src/drv::drv::fn::init@90#0".to_string(),
+        source_path: "src/drv.c".to_string(),
+        source_line: 90,
+        target: "myrepo::src/drv.c::src/drv::drv::fn::read_cb@366#0".to_string(),
+        target_path: "src/drv.c".to_string(),
+        target_line: 366,
+        location: LocationView {
+            path: "src/drv.c".to_string(),
+            line: loc_line,
+            end_line: loc_line,
+        },
+        extraction_rule: "c_call".to_string(),
+        resolution_rule: "c_fnptr".to_string(),
+        reason: "fnptr".to_string(),
+        scope: "file".to_string(),
+        alternative_targets: vec![],
+    };
+    let res = QueryResult {
+        command: "sem-impact",
+        symbol: SymbolSummary {
+            id: 1,
+            canonical_key: "myrepo::src/drv.c::src/drv::drv::fn::read_cb@366#0".to_string(),
+            name: "read_cb".to_string(),
+            path: "src/drv.c".to_string(),
+            line: 366,
+            kind: "fn".to_string(),
+        },
+        direction: "incoming",
+        depth: 2,
+        limit: 50,
+        truncated: false,
+        edges: vec![make_edge(105), make_edge(120)],
+        unresolved: vec![],
+    };
+    let txt = format_text(&res);
+    assert!(txt.contains("sem-impact drv::fn::read_cb (src/drv.c:366 [fn])"), "got:\n{txt}");
+    assert!(txt.contains("(drv::fn::init -> drv::fn::read_cb) [x2]"), "got:\n{txt}");
+    assert!(!txt.contains("myrepo::src/drv.c"), "redundant repo/path leaked:\n{txt}");
+    let js = format_json(&res);
+    assert!(js.contains("myrepo::src/drv.c::src/drv::drv::fn::read_cb@366#0"));
+}
+
+#[test]
+fn not_found_explains_rust_c_only_coverage_on_empty_or_python_query() {
+    let empty_dir = TempDir::new("py_only_sem");
+    fs::write(empty_dir.path().join("app.py"), "class Gate:\n    def audit(self): pass\n").unwrap();
+    let g = build_graph_full(empty_dir.path(), "py_only_sem").unwrap();
+    let ok = query_sem_impact(&g, "Gate.audit", &SemImpactOpts::default()).expect("Python Gate.audit resolved");
+    assert_eq!(ok.symbol.name, "audit");
+    let err = query_sem_impact(&g, "NonExistentSym", &SemImpactOpts::default()).unwrap_err();
+    assert!(err.format_text().starts_with("ERR:symbol_not_found:NonExistentSym"));
 }

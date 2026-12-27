@@ -357,7 +357,7 @@ fn render_block(
             continue;
         }
         let rendered = if lean { lean_line(&text) } else { text };
-        if prev_text.as_deref() == Some(rendered.as_str()) {
+        if lean && prev_text.as_deref() == Some(rendered.as_str()) {
             rep += 1;
             continue;
         }
@@ -365,7 +365,7 @@ fn render_block(
             out.push_str(&format!("  [x{}]\n", rep + 1));
             rep = 0;
         }
-        prev_text = Some(rendered.clone());
+        prev_text = if lean { Some(rendered.clone()) } else { None };
         out.push_str(&format!("{ln}|{rendered}\n"));
     }
     if rep > 0 {

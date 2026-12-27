@@ -547,6 +547,41 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
         "inline props truncated:\n{tsx_sig}"
     );
 
+    // Non-lean extract stays 100% verbatim on consecutive duplicate lines (safe for edit_file);
+    // --lean keeps [xN] run-length deduplication.
+    let dup = tmp.join("dup.rs");
+    fs::write(
+        &dup,
+        "fn repeated() {\n    call(\n        &repo,\n        &repo,\n    );\n}\n",
+    )
+    .unwrap();
+    let verbatim = cmd_extract(
+        &format!("{}:repeated", dup.display()),
+        Path::new("nope"),
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        verbatim.contains("3|        &repo,\n4|        &repo,\n"),
+        "non-lean extract collapsed duplicate lines:\n{verbatim}"
+    );
+    assert!(!verbatim.contains("[x2]"), "unexpected [x2] in verbatim extract:\n{verbatim}");
+
+    let lean_dup = cmd_extract(
+        &format!("{}:repeated", dup.display()),
+        Path::new("nope"),
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        lean_dup.contains("[x2]"),
+        "lean extract should preserve [x2] deduplication:\n{lean_dup}"
+    );
+
     // CLI target validator blocks .env secrets
     assert!(validate_cli_file_path(&tmp, Path::new(".env")).is_err());
     assert!(validate_cli_file_path(&tmp, Path::new("private.pem")).is_err());

@@ -223,3 +223,58 @@ fn rust_midfile_cfg_test_fn_does_not_truncate_and_slint_global_indexed() {
     assert!(names.contains(&"Icon"), "Slint component missing: {names:?}");
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn monorepo_call_disambiguation_avoids_cross_package_homonym_spray() {
+    let tmp = std::env::temp_dir().join(format!("zincos_monorepo_homonym_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("marketplace/src")).unwrap();
+    fs::create_dir_all(tmp.join("lakehouse/scripts")).unwrap();
+    fs::create_dir_all(tmp.join("lakehouse/tests")).unwrap();
+    fs::write(
+        tmp.join("marketplace/src/safety_gate.py"),
+        "class ClinicalSafetyGateService:\n    def audit(self):\n        return True\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("marketplace/src/validator.py"),
+        "from safety_gate import ClinicalSafetyGateService\ndef run():\n    return audit()\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("lakehouse/scripts/audit_bronze.py"),
+        "def audit():\n    return 1\nresult = audit()\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("lakehouse/tests/test_bronze_audit.py"),
+        "from audit_bronze import audit\ndef test_it():\n    assert audit() == 1\n",
+    )
+    .unwrap();
+
+    let g = scan_dir_with_inv(&tmp, None);
+    let mkt_audit = g
+        .nodes
+        .iter()
+        .position(|n| n.name == "audit" && n.path == "marketplace/src/safety_gate.py")
+        .expect("marketplace audit node") as u32;
+    let callers_of_mkt: Vec<&str> = g
+        .edges
+        .iter()
+        .filter(|e| e.op == Op::Call && e.dst == mkt_audit)
+        .map(|e| g.nodes[e.src as usize].path.as_str())
+        .collect();
+    assert!(
+        callers_of_mkt.contains(&"marketplace/src/validator.py"),
+        "expected marketplace validator caller: {callers_of_mkt:?}"
+    );
+    assert!(
+        !callers_of_mkt.contains(&"lakehouse/scripts/audit_bronze.py"),
+        "local self-call in lakehouse sprayed into marketplace: {callers_of_mkt:?}"
+    );
+    assert!(
+        !callers_of_mkt.contains(&"lakehouse/tests/test_bronze_audit.py"),
+        "lakehouse test sprayed into marketplace: {callers_of_mkt:?}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

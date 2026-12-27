@@ -442,6 +442,7 @@ pub(super) fn handle_graph_tool<S: RamStore>(
             return ToolDispatch::Early(mcp_tool_result(id, &e, true));
         }
         session.ledger.record_query();
+        let has_sem = crate::semantic::query::sem_path_for(target_idx).is_file();
         if let Some(report) = ram.active(target_idx).and_then(|r| {
             r.fast_loc().map(|fg| {
                 crate::predict::simulate_counterfactual_in_repo(
@@ -451,7 +452,7 @@ pub(super) fn handle_graph_tool<S: RamStore>(
                     target,
                     depth,
                 )
-                .format_report()
+                .format_report_with_hint(has_sem)
             })
         }) {
             Ok(report)
@@ -469,7 +470,7 @@ pub(super) fn handle_graph_tool<S: RamStore>(
                             target,
                             depth,
                         )
-                        .format_report())
+                        .format_report_with_hint(has_sem))
                     }
                     None => Err(format!(
                         "Counterfactual requires Z2C index at {}",

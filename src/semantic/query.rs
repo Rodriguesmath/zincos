@@ -78,6 +78,7 @@ pub struct QueryResult {
 pub enum QueryError {
     NotFound {
         query: String,
+        hint: Option<&'static str>,
     },
     Ambiguous {
         query: String,
@@ -103,7 +104,10 @@ impl QueryError {
 
     pub fn message(&self) -> String {
         match self {
-            Self::NotFound { query } => format!("ERR:symbol_not_found:{query}"),
+            Self::NotFound { query, hint } => match hint {
+                Some(h) => format!("ERR:symbol_not_found:{query} ({h})"),
+                None => format!("ERR:symbol_not_found:{query}"),
+            },
             Self::Ambiguous { query, candidates } => {
                 let mut msg = format!(
                     "ERR:symbol_ambiguous:{query} ({} candidates):",
@@ -398,8 +402,14 @@ fn finalize_symbol_matches(
     matches: Vec<SymbolId>,
 ) -> Result<SymbolId, QueryError> {
     if matches.is_empty() {
+        let hint = if graph.table.symbols.is_empty() {
+            Some("semantic graph has 0 symbols; try `zincos b .` or `zincos g`")
+        } else {
+            None
+        };
         return Err(QueryError::NotFound {
             query: query.to_string(),
+            hint,
         });
     }
     if matches.len() == 1 {
@@ -783,12 +793,39 @@ pub fn query_sem_impact(
     })
 }
 
+fn compact_sym_key(canonical: &str) -> String {
+    // canonical_key format: {repo}::{file_path}::{module_path}::{owner_chain}::{kind}::{name}@{line}#{disambig}
+    let mut rest = canonical;
+    for _ in 0..3 {
+        let Some((_, tail)) = rest.split_once("::") else {
+            return canonical.to_string();
+        };
+        rest = tail;
+    }
+    let rest = rest.trim_start_matches(':');
+    if let Some((head, tail)) = rest.rsplit_once('@') {
+        if let Some((_, dis)) = tail.split_once('#') {
+            if dis == "0" {
+                return head.to_string();
+            }
+            return format!("{head}#{dis}");
+        }
+        return head.to_string();
+    }
+    rest.to_string()
+}
+
 pub fn format_text(res: &QueryResult) -> String {
     let mut out = String::new();
+    let header_sym = if res.command == "explain" {
+        res.symbol.canonical_key.clone()
+    } else {
+        compact_sym_key(&res.symbol.canonical_key)
+    };
     out.push_str(&format!(
         "{} {} ({}:{} [{}]) dir={} depth={} edges={} unresolved={}{}\n",
         res.command,
-        res.symbol.canonical_key,
+        header_sym,
         res.symbol.path,
         res.symbol.line,
         res.symbol.kind,
@@ -798,8 +835,8 @@ pub fn format_text(res: &QueryResult) -> String {
         res.unresolved.len(),
         if res.truncated { " truncated=true" } else { "" }
     ));
-    for e in &res.edges {
-        if res.command == "explain" {
+    if res.command == "explain" {
+        for e in &res.edges {
             out.push_str(&format!(
                 "  [{}|{}|{}] {} -> {} @{}:{}-{} rule={}/{} reason={} scope={}\n",
                 e.relation,
@@ -821,24 +858,51 @@ pub fn format_text(res: &QueryResult) -> String {
                     e.alternative_targets.join(", ")
                 ));
             }
-        } else {
-            out.push_str(&format!(
-                "  [{}|{}] {}:{} -> {}:{} ({} -> {})\n",
+        }
+    } else {
+        let mut prev_line: Option<String> = None;
+        let mut rep = 1usize;
+        let flush = |out: &mut String, prev: &mut Option<String>, rep: &mut usize| {
+            if let Some(line) = prev.take() {
+                if *rep > 1 {
+                    out.push_str(&format!("{line} [x{}]\n", *rep));
+                } else {
+                    out.push_str(&line);
+                    out.push('\n');
+                }
+                *rep = 1;
+            }
+        };
+        for e in &res.edges {
+            let line = format!(
+                "  [{}|{}] {}:{} -> {}:{} ({} -> {})",
                 e.relation,
                 e.evidence,
                 e.source_path,
                 e.source_line,
                 e.target_path,
                 e.target_line,
-                e.source,
-                e.target
-            ));
+                compact_sym_key(&e.source),
+                compact_sym_key(&e.target)
+            );
+            if prev_line.as_deref() == Some(line.as_str()) {
+                rep += 1;
+            } else {
+                flush(&mut out, &mut prev_line, &mut rep);
+                prev_line = Some(line);
+            }
         }
+        flush(&mut out, &mut prev_line, &mut rep);
     }
     for u in &res.unresolved {
+        let src = if res.command == "explain" {
+            u.source.clone()
+        } else {
+            compact_sym_key(&u.source)
+        };
         out.push_str(&format!(
             "  [unresolved|{}] {} -> {} @{}:{} reason={}\n",
-            u.relation, u.source, u.raw_target, u.location.path, u.location.line, u.reason
+            u.relation, src, u.raw_target, u.location.path, u.location.line, u.reason
         ));
     }
     out

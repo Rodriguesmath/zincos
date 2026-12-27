@@ -212,6 +212,15 @@ fn cmd_grep_regex_in_repo(
     Ok(GrepOut { out, hits: total_hits, matches })
 }
 
+fn looks_like_regex(pattern: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "\\s", "\\S", "\\d", "\\D", "\\w", "\\W", "\\b", "\\B", ".*", ".+", ".?",
+    ];
+    MARKERS.iter().any(|m| pattern.contains(m))
+        || pattern.starts_with('^')
+        || pattern.ends_with('$')
+}
+
 fn is_non_code_or_doc(p: &str) -> bool {
     let Some(ext) = Path::new(p).extension().and_then(|e| e.to_str()) else {
         return false;
@@ -611,6 +620,9 @@ pub fn cmd_grep_in_repo(
         format!("-- {total_hits} hits in {matched_files} / {scanned} files")
     };
     let mut notes: Vec<String> = Vec::new();
+    if total_hits == 0 && !opts.regex && looks_like_regex(pattern) {
+        notes.push("pattern looks like regex; try -E".to_string());
+    }
     if snip_trunc > 0 {
         notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
     }

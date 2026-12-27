@@ -52,6 +52,12 @@ pub enum Lang {
     Rs,
     Go,
     C,
+    Java,
+    CSharp,
+    Kotlin,
+    Php,
+    Ruby,
+    Swift,
     Md,
     Sql,
     Toml,
@@ -259,12 +265,14 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
 
     // Pass 2: imports (relative + ts aliases first!), barrel re-exports, extends/impl, calls
     let mut seen_call_targets: FxHashSet<u32> = FxHashSet::default();
+    let mut imported_file_ids: FxHashSet<u32> = FxHashSet::default();
     for fd in &files_data {
         if fd.lang == Lang::Md {
             continue;
         }
         let mut emitted = 0usize;
         seen_call_targets.clear();
+        imported_file_ids.clear();
         for line in fd.content.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || is_comment(trimmed, fd.lang) {
@@ -275,6 +283,7 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                 if let Some(tid) = resolve_rel_spec(&fd.rel, &rel_spec, &file_by_rel) {
                     let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
                     g.add_edge(fd.file_id, op, tid);
+                    imported_file_ids.insert(tid);
                     matched_rel = true;
                 }
             } else if fd.lang == Lang::Js && !ts_aliases.is_empty() {
@@ -285,6 +294,7 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                             if let Some(tid) = resolve_rel_spec("", &target, &file_by_rel) {
                                 let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
                                 g.add_edge(fd.file_id, op, tid);
+                                imported_file_ids.insert(tid);
                                 matched_rel = true;
                                 break;
                             }
@@ -296,6 +306,7 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                 for imp in extract_imports(trimmed, fd.lang) {
                     if let Some(&target_file) = file_by_stem.get(&imp) {
                         g.add_edge(fd.file_id, Op::Import, target_file);
+                        imported_file_ids.insert(target_file);
                         // In C/C++, `#include "Foo.hpp"` also implies dependency on `class Foo`
                         // when header and class share the same stem (e.g. DspEngine.hpp -> DspEngine).
                         if fd.lang == Lang::C {
@@ -315,6 +326,9 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                     } else if let Some(ids) = sym_by_name.get(&imp) {
                         if ids.len() == 1 {
                             g.add_edge(fd.file_id, Op::Import, ids[0]);
+                            if let Some(&fid) = file_by_rel.get(g.nodes[ids[0] as usize].path.as_str()) {
+                                imported_file_ids.insert(fid);
+                            }
                         }
                     }
                 }
@@ -337,11 +351,60 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                     }
                     if let Some(ids) = sym_by_name.get(ident) {
                         if ids.len() <= 2 {
-                            for &tid in ids {
-                                if (g.nodes[tid as usize].kind == Kind::Fn
-                                    || g.nodes[tid as usize].kind == Kind::Class)
-                                    && seen_call_targets.insert(tid)
-                                {
+                            let cands: Vec<u32> = ids
+                                .iter()
+                                .copied()
+                                .filter(|&tid| {
+                                    let k = g.nodes[tid as usize].kind;
+                                    k == Kind::Fn || k == Kind::Class
+                                })
+                                .collect();
+                            // Disambiguate 2-way homonyms: same file > imported file > unique top-level package.
+                            let resolved: Vec<u32> = if cands.len() == 2 {
+                                let local: Vec<u32> = cands
+                                    .iter()
+                                    .copied()
+                                    .filter(|&tid| g.nodes[tid as usize].path == fd.rel)
+                                    .collect();
+                                if !local.is_empty() {
+                                    local
+                                } else {
+                                    let imported: Vec<u32> = cands
+                                        .iter()
+                                        .copied()
+                                        .filter(|&tid| {
+                                            file_by_rel
+                                                .get(g.nodes[tid as usize].path.as_str())
+                                                .is_some_and(|fid| imported_file_ids.contains(fid))
+                                        })
+                                        .collect();
+                                    if !imported.is_empty() {
+                                        imported
+                                    } else if let Some((caller_pkg, _)) = fd.rel.split_once('/') {
+                                        let same_pkg: Vec<u32> = cands
+                                            .iter()
+                                            .copied()
+                                            .filter(|&tid| {
+                                                g.nodes[tid as usize]
+                                                    .path
+                                                    .split_once('/')
+                                                    .is_some_and(|(p, _)| p == caller_pkg)
+                                            })
+                                            .collect();
+                                        if same_pkg.len() == 1 {
+                                            same_pkg
+                                        } else {
+                                            cands
+                                        }
+                                    } else {
+                                        cands
+                                    }
+                                }
+                            } else {
+                                cands
+                            };
+                            for tid in resolved {
+                                if seen_call_targets.insert(tid) {
                                     g.add_edge(fd.file_id, Op::Call, tid);
                                     emitted += 1;
                                 }

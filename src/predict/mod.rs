@@ -47,6 +47,7 @@ pub struct CounterfactualReport {
     pub cochange_peers: Vec<(String, f32)>,
     pub indirect_module_callers: Vec<String>,
     pub risk: RiskLevel,
+    pub has_sem_lang_target: bool,
 }
 
 /// Historical and co-change structural profile for a repository file.

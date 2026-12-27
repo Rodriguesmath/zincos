@@ -342,11 +342,22 @@ pub fn simulate_counterfactual_in_repo(
         }
     }
 
-    let cochange_peers = if let Some(h) = hist {
-        let seed_paths: Vec<&str> = seed_pids
+    let seed_paths: Vec<&str> = seed_pids
+        .iter()
+        .filter_map(|&pid| fg.paths.get(pid).map(String::as_str))
+        .collect();
+    let has_sem_lang_target = seed_paths.is_empty()
+        || seed_paths.iter().any(|p| {
+            let low = p.to_ascii_lowercase();
+            [
+                ".rs", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".py", ".pyi",
+                ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".java", ".cs", ".kt", ".kts",
+                ".php", ".rb", ".swift",
+            ]
             .iter()
-            .filter_map(|&pid| fg.paths.get(pid).map(String::as_str))
-            .collect();
+            .any(|ext| low.ends_with(ext))
+        });
+    let cochange_peers = if let Some(h) = hist {
         parse_hist_cochanges(h, &seed_paths)
     } else {
         Vec::new()
@@ -373,6 +384,7 @@ pub fn simulate_counterfactual_in_repo(
         cochange_peers,
         indirect_module_callers,
         risk,
+        has_sem_lang_target,
     }
 }
 
@@ -437,6 +449,19 @@ impl CounterfactualReport {
             co_str,
             blind_str
         )
+    }
+
+    pub fn format_report_with_hint(&self, has_sem_index: bool) -> String {
+        let mut out = self.format_report();
+        if self.has_sem_lang_target
+            && (has_sem_index || (self.direct_callers.is_empty() && self.transitive_callers.is_empty()))
+        {
+            out.push_str(&format!(
+                "\nSEMANTIC_HINT: run `zincos sem-impact {}` for dyn Trait / C fn-ptr edges",
+                self.target
+            ));
+        }
+        out
     }
 }
 

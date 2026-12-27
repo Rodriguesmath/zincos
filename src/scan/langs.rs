@@ -164,11 +164,17 @@ pub(super) fn detect_lang(path: &Path) -> Option<Lang> {
         return None;
     }
     match path.extension()?.to_str()? {
-        "py" => Some(Lang::Py),
+        "py" | "pyi" => Some(Lang::Py),
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::Js),
         "rs" => Some(Lang::Rs),
         "go" => Some(Lang::Go),
         "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "hh" | "hxx" => Some(Lang::C),
+        "java" => Some(Lang::Java),
+        "cs" => Some(Lang::CSharp),
+        "kt" | "kts" => Some(Lang::Kotlin),
+        "php" => Some(Lang::Php),
+        "rb" => Some(Lang::Ruby),
+        "swift" => Some(Lang::Swift),
         "md" => Some(Lang::Md),
         "sql" => Some(Lang::Sql),
         "toml" => Some(Lang::Toml),
@@ -180,7 +186,8 @@ pub(super) fn detect_lang(path: &Path) -> Option<Lang> {
 
 pub(super) fn is_comment(trimmed: &str, lang: Lang) -> bool {
     match lang {
-        Lang::Py => trimmed.starts_with('#'),
+        Lang::Py | Lang::Ruby => trimmed.starts_with('#'),
+        Lang::Php => trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('#'),
         Lang::Md => false,
         _ => trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*'),
     }
@@ -485,6 +492,175 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                 let clean = inner.trim().trim_matches(['[', ']']);
                 if !clean.is_empty() && !clean.contains(' ') {
                     return Some((Kind::Type, clean.to_string(), false));
+                }
+            }
+            None
+        }
+        Lang::Java | Lang::CSharp => {
+            let mut is_pub = false;
+            let mut s = t;
+            loop {
+                if let Some(r) = s.strip_prefix("public ") {
+                    is_pub = true;
+                    s = r;
+                } else if let Some(r) = s
+                    .strip_prefix("private ")
+                    .or_else(|| s.strip_prefix("protected "))
+                    .or_else(|| s.strip_prefix("internal "))
+                    .or_else(|| s.strip_prefix("static "))
+                    .or_else(|| s.strip_prefix("final "))
+                    .or_else(|| s.strip_prefix("abstract "))
+                    .or_else(|| s.strip_prefix("sealed "))
+                    .or_else(|| s.strip_prefix("partial "))
+                    .or_else(|| s.strip_prefix("async "))
+                    .or_else(|| s.strip_prefix("override "))
+                    .or_else(|| s.strip_prefix("virtual "))
+                {
+                    s = r;
+                } else {
+                    break;
+                }
+            }
+            for (kw, kind) in [
+                ("class ", Kind::Class),
+                ("interface ", Kind::Class),
+                ("record ", Kind::Class),
+                ("struct ", Kind::Class),
+                ("enum ", Kind::Type),
+            ] {
+                if let Some(r) = s.strip_prefix(kw) {
+                    return take_ident(r).map(|n| (kind, n, is_pub));
+                }
+            }
+            if !s.starts_with("return ")
+                && !s.starts_with("if ")
+                && !s.starts_with("for ")
+                && !s.starts_with("while ")
+                && !s.starts_with("switch ")
+                && !s.starts_with("new ")
+                && !s.contains('=')
+            {
+                if let Some(paren) = s.find('(') {
+                    let before = s[..paren].trim_end();
+                    let name = before.split_whitespace().last().unwrap_or("");
+                    if before.contains(' ')
+                        && !name.is_empty()
+                        && name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        return Some((Kind::Fn, name.to_string(), is_pub));
+                    }
+                }
+            }
+            None
+        }
+        Lang::Kotlin => {
+            let is_pub = !t.starts_with("private ") && !t.starts_with("protected ");
+            let mut s = t;
+            for _ in 0..4 {
+                if let Some(r) = s
+                    .strip_prefix("public ")
+                    .or_else(|| s.strip_prefix("private "))
+                    .or_else(|| s.strip_prefix("protected "))
+                    .or_else(|| s.strip_prefix("internal "))
+                    .or_else(|| s.strip_prefix("open "))
+                    .or_else(|| s.strip_prefix("abstract "))
+                    .or_else(|| s.strip_prefix("sealed "))
+                    .or_else(|| s.strip_prefix("data "))
+                    .or_else(|| s.strip_prefix("suspend "))
+                    .or_else(|| s.strip_prefix("override "))
+                    .or_else(|| s.strip_prefix("inline "))
+                {
+                    s = r;
+                } else {
+                    break;
+                }
+            }
+            for (kw, kind) in [
+                ("fun ", Kind::Fn),
+                ("class ", Kind::Class),
+                ("interface ", Kind::Class),
+                ("object ", Kind::Class),
+                ("typealias ", Kind::Type),
+            ] {
+                if let Some(r) = s.strip_prefix(kw) {
+                    let r = r.strip_prefix('<').and_then(|x| x.split_once('>').map(|(_, rest)| rest.trim_start())).unwrap_or(r);
+                    return take_ident(r).map(|n| (kind, n, is_pub));
+                }
+            }
+            None
+        }
+        Lang::Php => {
+            let is_pub = !t.starts_with("private ") && !t.starts_with("protected ");
+            let mut s = t;
+            for _ in 0..4 {
+                if let Some(r) = s
+                    .strip_prefix("public ")
+                    .or_else(|| s.strip_prefix("private "))
+                    .or_else(|| s.strip_prefix("protected "))
+                    .or_else(|| s.strip_prefix("static "))
+                    .or_else(|| s.strip_prefix("final "))
+                    .or_else(|| s.strip_prefix("abstract "))
+                {
+                    s = r;
+                } else {
+                    break;
+                }
+            }
+            for (kw, kind) in [
+                ("function ", Kind::Fn),
+                ("class ", Kind::Class),
+                ("interface ", Kind::Class),
+                ("trait ", Kind::Class),
+                ("enum ", Kind::Type),
+            ] {
+                if let Some(r) = s.strip_prefix(kw) {
+                    return take_ident(r.trim_start_matches('&')).map(|n| (kind, n, is_pub));
+                }
+            }
+            None
+        }
+        Lang::Ruby => {
+            if let Some(r) = t.strip_prefix("def ") {
+                let r = r.strip_prefix("self.").unwrap_or(r);
+                return take_ident(r).map(|n| (Kind::Fn, n, true));
+            }
+            if let Some(r) = t.strip_prefix("class ").or_else(|| t.strip_prefix("module ")) {
+                return take_ident(r).map(|n| (Kind::Class, n, true));
+            }
+            None
+        }
+        Lang::Swift => {
+            let is_pub = t.starts_with("public ") || t.starts_with("open ");
+            let mut s = t;
+            for _ in 0..4 {
+                if let Some(r) = s
+                    .strip_prefix("public ")
+                    .or_else(|| s.strip_prefix("open "))
+                    .or_else(|| s.strip_prefix("private "))
+                    .or_else(|| s.strip_prefix("fileprivate "))
+                    .or_else(|| s.strip_prefix("internal "))
+                    .or_else(|| s.strip_prefix("static "))
+                    .or_else(|| s.strip_prefix("final "))
+                    .or_else(|| s.strip_prefix("override "))
+                    .or_else(|| s.strip_prefix("mutating "))
+                {
+                    s = r;
+                } else {
+                    break;
+                }
+            }
+            for (kw, kind) in [
+                ("func ", Kind::Fn),
+                ("class ", Kind::Class),
+                ("struct ", Kind::Class),
+                ("protocol ", Kind::Class),
+                ("actor ", Kind::Class),
+                ("enum ", Kind::Type),
+                ("typealias ", Kind::Type),
+            ] {
+                if let Some(r) = s.strip_prefix(kw) {
+                    return take_ident(r).map(|n| (kind, n, is_pub));
                 }
             }
             None

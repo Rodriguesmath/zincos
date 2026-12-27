@@ -662,5 +662,68 @@ fn b05_context_marks_adjacent_matches_with_colon_in_literal_and_regex_and_m01_fi
     )
     .is_err());
 
+    // Positional glob patterns (* and ?) work directly in find alongside alternation and substrings.
+    let pos_glob = cmd_find_in_repo_with_opts(
+        &repo,
+        &repo,
+        "*.sql",
+        &[PathBuf::from(".")],
+        &FindOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(pos_glob.hits, 1);
+    assert!(pos_glob.out.contains("db/001_init.sql"));
+    assert!(!pos_glob.out.contains("app.slint"));
+
+    let pos_alt_glob = cmd_find_in_repo_with_opts(
+        &repo,
+        &repo,
+        "*.sql|*.slint",
+        &[PathBuf::from(".")],
+        &FindOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(pos_alt_glob.hits, 2);
+    assert!(pos_alt_glob.out.contains("db/001_init.sql"));
+    assert!(pos_alt_glob.out.contains("app.slint"));
+
+    let pos_dir_glob = cmd_find_in_repo_with_opts(
+        &repo,
+        &repo,
+        "db/*.sql",
+        &[PathBuf::from(".")],
+        &FindOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(pos_dir_glob.hits, 1);
+    assert!(pos_dir_glob.out.contains("db/001_init.sql"));
+
+    // Literal 0-hit grep hints `-E` when pattern looks like regex, stays quiet on plain literals.
+    let regex_forgot = cmd_grep_in_repo(
+        &repo,
+        &repo,
+        r"FirstRow\s*\{",
+        &[PathBuf::from(".")],
+        &GrepOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(regex_forgot.hits, 0);
+    assert!(
+        regex_forgot.out.contains("pattern looks like regex; try -E"),
+        "expected -E hint:\n{}",
+        regex_forgot.out
+    );
+
+    let plain_miss = cmd_grep_in_repo(
+        &repo,
+        &repo,
+        "DEFINITELY_NOT_HERE",
+        &[PathBuf::from(".")],
+        &GrepOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(plain_miss.hits, 0);
+    assert!(!plain_miss.out.contains("try -E"));
+
     let _ = fs::remove_dir_all(&repo);
 }

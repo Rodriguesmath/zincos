@@ -5,6 +5,7 @@ use super::extract_c::{
 };
 use super::extract_rust::{RawCallSite, RawImplHeader, RawUseImport};
 use super::identity::{FileId, SemanticSymbolTable, StringId, SymbolId};
+use super::lang_ir::{GenericLang, RawGenericCall, RawGenericImport, RawInherit, RawTypeBinding};
 use crate::graph::FxHashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -250,12 +251,23 @@ pub(crate) struct CachedCFileMeta {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct CachedGenericFileMeta {
+    pub rel_path: String,
+    pub lang: GenericLang,
+    pub imports: Vec<RawGenericImport>,
+    pub inherits: Vec<RawInherit>,
+    pub type_bindings: Vec<RawTypeBinding>,
+    pub calls: Vec<RawGenericCall>,
+}
+
+#[derive(Clone, Debug)]
 pub struct SemanticGraph {
     pub table: SemanticSymbolTable,
     pub edges: Vec<SemanticEdge>,
     pub unresolved: Vec<UnresolvedRef>,
     pub(crate) cached_rust_meta: Vec<CachedRustFileMeta>,
     pub(crate) cached_c_meta: Vec<CachedCFileMeta>,
+    pub(crate) cached_generic_meta: Vec<CachedGenericFileMeta>,
 }
 
 impl PartialEq for SemanticGraph {

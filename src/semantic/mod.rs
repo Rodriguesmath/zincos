@@ -2,12 +2,16 @@
 
 pub mod codec;
 pub mod edges;
+pub mod extract_brace;
 pub mod extract_c;
+pub mod extract_indent;
 pub mod extract_rust;
 pub mod identity;
+pub mod lang_ir;
 pub mod query;
 pub mod resolve_c;
 pub mod resolve_dispatch;
+pub mod resolve_generic;
 pub mod resolve_rust;
 #[cfg(test)]
 mod tests;
@@ -17,6 +21,8 @@ mod tests_c_callbacks;
 mod tests_c_structs;
 #[cfg(test)]
 mod tests_edges;
+#[cfg(test)]
+mod tests_multi_lang;
 #[cfg(test)]
 mod tests_rust_dispatch;
 #[cfg(test)]
@@ -39,15 +45,19 @@ use crate::scan::{is_gitignored, is_skipped_dir, is_venv_dir, load_simple_gitign
 use crate::security::{
     canonicalize_clean, is_git_internal_component, is_sensitive_secret_file, repo_rel_path,
 };
+use extract_brace::extract_brace_file;
 use extract_c::{
     extract_c_file, CCallbackAssign, CCallbackRegCall, CFieldMeta, CFnPtrTypedefMeta,
     CFunctionMeta, CGlobalFnPtrMeta, CIncludeMeta, CIndirectCall,
 };
+use extract_indent::extract_indent_file;
 use extract_rust::{
     extract_rust_file, extract_rust_symbols, RawCallSite, RawImplHeader, RawSymbol, RawUseImport,
 };
+use lang_ir::{detect_generic_lang, GenericFileFacts, GenericLang};
 use resolve_c::{resolve_c_semantics, CFileResolutionInput};
 use resolve_dispatch::resolve_calls_and_dispatch;
+use resolve_generic::{resolve_generic_semantics, GenericFileResolutionInput};
 use resolve_rust::{resolve_traits_and_impls, FileResolutionInput};
 use std::collections::HashMap;
 use std::fs;
@@ -72,6 +82,14 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 fn is_c_rel_path(rel_path: &str) -> bool {
     rel_path.ends_with(".c") || rel_path.ends_with(".h")
+}
+
+fn extract_generic_file(rel_path: &str, content: &str, lang: GenericLang) -> GenericFileFacts {
+    if lang.is_indent_or_end() {
+        extract_indent_file(rel_path, content, lang)
+    } else {
+        extract_brace_file(rel_path, content, lang)
+    }
 }
 
 fn collect_files_with_ext(
@@ -127,7 +145,10 @@ fn collect_files_with_ext(
             subdirs.push(p);
         } else if ft.is_file() {
             let ext_ok = name.ends_with(".rs")
-                || (include_c && (name.ends_with(".c") || name.ends_with(".h")));
+                || (include_c
+                    && (name.ends_with(".c")
+                        || name.ends_with(".h")
+                        || detect_generic_lang(name).is_some()));
             if is_sensitive_secret_file(name) || !ext_ok {
                 continue;
             }
@@ -371,6 +392,7 @@ struct FileGraphEntry {
     c_callback_regs: Vec<CCallbackRegCall>,
     c_indirect_calls: Vec<CIndirectCall>,
     c_global_struct_vars: Vec<(String, String)>,
+    generic: Option<GenericFileFacts>,
 }
 
 struct FileMeta {
@@ -390,6 +412,7 @@ struct FileMeta {
     c_callback_regs: Vec<CCallbackRegCall>,
     c_indirect_calls: Vec<CIndirectCall>,
     c_global_struct_vars: Vec<(String, String)>,
+    generic: Option<GenericFileFacts>,
 }
 
 fn assemble_table_with_maps(
@@ -477,6 +500,7 @@ fn assemble_table_with_maps(
             c_callback_regs: entry.c_callback_regs,
             c_indirect_calls: entry.c_indirect_calls,
             c_global_struct_vars: entry.c_global_struct_vars,
+            generic: entry.generic,
         });
     }
 
@@ -498,6 +522,7 @@ fn build_graph_from_entries(repo_key: &str, entries: Vec<FileGraphEntry>) -> Sem
         unresolved: Vec::new(),
         cached_rust_meta: Vec::new(),
         cached_c_meta: Vec::new(),
+        cached_generic_meta: Vec::new(),
     };
 
     let c_file_ids: std::collections::HashSet<FileId> = file_meta
@@ -505,11 +530,16 @@ fn build_graph_from_entries(repo_key: &str, entries: Vec<FileGraphEntry>) -> Sem
         .filter(|m| m.is_c)
         .map(|m| m.file_id)
         .collect();
+    let generic_file_ids: std::collections::HashSet<FileId> = file_meta
+        .iter()
+        .filter(|m| m.generic.is_some())
+        .map(|m| m.file_id)
+        .collect();
 
     let n_sym = graph.table.symbols.len();
     for idx in 0..n_sym {
         let sym = graph.table.symbols[idx];
-        if c_file_ids.contains(&sym.file_id) {
+        if c_file_ids.contains(&sym.file_id) || generic_file_ids.contains(&sym.file_id) {
             continue;
         }
         let Some(owner_id) = sym.owner else {
@@ -568,7 +598,7 @@ fn build_graph_from_entries(repo_key: &str, entries: Vec<FileGraphEntry>) -> Sem
 
     let inputs: Vec<FileResolutionInput<'_>> = file_meta
         .iter()
-        .filter(|m| !m.is_c)
+        .filter(|m| !m.is_c && m.generic.is_none())
         .map(|m| FileResolutionInput {
             file_id: m.file_id,
             local_to_global: m.local_to_global.as_slice(),
@@ -579,6 +609,24 @@ fn build_graph_from_entries(repo_key: &str, entries: Vec<FileGraphEntry>) -> Sem
         .collect();
     resolve_traits_and_impls(&mut graph, &mut intern, &inputs);
     resolve_calls_and_dispatch(&mut graph, &mut intern, &inputs);
+
+    let g_inputs: Vec<GenericFileResolutionInput<'_>> = file_meta
+        .iter()
+        .filter_map(|m| {
+            let gf = m.generic.as_ref()?;
+            Some(GenericFileResolutionInput {
+                file_id: m.file_id,
+                rel_path: m.rel_path.as_str(),
+                _lang: gf.lang,
+                local_to_global: m.local_to_global.as_slice(),
+                imports: gf.imports.as_slice(),
+                inherits: gf.inherits.as_slice(),
+                type_bindings: gf.type_bindings.as_slice(),
+                calls: gf.calls.as_slice(),
+            })
+        })
+        .collect();
+    resolve_generic_semantics(&mut graph, &mut intern, &g_inputs);
 
     let c_inputs: Vec<CFileResolutionInput<'_>> = file_meta
         .iter()
@@ -612,6 +660,15 @@ fn build_graph_from_entries(repo_key: &str, entries: Vec<FileGraphEntry>) -> Sem
                 callback_regs: m.c_callback_regs,
                 indirect_calls: m.c_indirect_calls,
                 global_struct_vars: m.c_global_struct_vars,
+            });
+        } else if let Some(gf) = m.generic {
+            graph.cached_generic_meta.push(edges::CachedGenericFileMeta {
+                rel_path: m.rel_path,
+                lang: gf.lang,
+                imports: gf.imports,
+                inherits: gf.inherits,
+                type_bindings: gf.type_bindings,
+                calls: gf.calls,
             });
         } else {
             graph.cached_rust_meta.push(edges::CachedRustFileMeta {
@@ -665,6 +722,30 @@ pub fn build_graph_full(root: &Path, repo_key: &str) -> Result<SemanticGraph, io
                 c_callback_regs: parsed.callback_regs,
                 c_indirect_calls: parsed.indirect_calls,
                 c_global_struct_vars: parsed.global_struct_vars,
+                generic: None,
+            });
+        } else if let Some(glang) = detect_generic_lang(&rel_path) {
+            let parsed = extract_generic_file(&rel_path, &content, glang);
+            let raw_symbols = parsed.symbols.clone();
+            entries.push(FileGraphEntry {
+                rel_path,
+                content_hash,
+                file_len,
+                raw_symbols,
+                imports: Vec::new(),
+                impl_headers: Vec::new(),
+                call_sites: Vec::new(),
+                is_c: false,
+                c_includes: Vec::new(),
+                c_fn_ptr_typedefs: Vec::new(),
+                c_fields: Vec::new(),
+                c_global_fn_ptrs: Vec::new(),
+                c_functions: Vec::new(),
+                c_callback_assigns: Vec::new(),
+                c_callback_regs: Vec::new(),
+                c_indirect_calls: Vec::new(),
+                c_global_struct_vars: Vec::new(),
+                generic: Some(parsed),
             });
         } else {
             let parsed = extract_rust_file(&rel_path, &content);
@@ -686,6 +767,7 @@ pub fn build_graph_full(root: &Path, repo_key: &str) -> Result<SemanticGraph, io
                 c_callback_regs: Vec::new(),
                 c_indirect_calls: Vec::new(),
                 c_global_struct_vars: Vec::new(),
+                generic: None,
             });
         }
     }
@@ -719,6 +801,10 @@ pub fn update_graph_incremental(
     for m in &prev.cached_c_meta {
         cached_c.insert(m.rel_path.as_str(), m);
     }
+    let mut cached_generic: FxHashMap<&str, &edges::CachedGenericFileMeta> = FxHashMap::default();
+    for m in &prev.cached_generic_meta {
+        cached_generic.insert(m.rel_path.as_str(), m);
+    }
 
     let mut stats = IncrementalStats {
         files_reused: 0,
@@ -733,6 +819,7 @@ pub fn update_graph_incremental(
         let file_len = bytes.len() as u64;
         let content_hash = fnv1a_64(&bytes);
         let is_c = is_c_rel_path(&rel_path);
+        let glang = if is_c { None } else { detect_generic_lang(&rel_path) };
 
         if let Some((prev_key, prev_rec)) = prev_files.get_key_value(rel_path.as_str()) {
             seen_prev.insert(*prev_key);
@@ -798,6 +885,44 @@ pub fn update_graph_incremental(
                         c_callback_regs,
                         c_indirect_calls,
                         c_global_struct_vars,
+                        generic: None,
+                    });
+                    continue;
+                } else if let Some(lang) = glang {
+                    let gf = if let Some(cm) = cached_generic.get(rel_path.as_str()) {
+                        GenericFileFacts {
+                            lang: cm.lang,
+                            symbols: raw_symbols.clone(),
+                            imports: cm.imports.clone(),
+                            inherits: cm.inherits.clone(),
+                            type_bindings: cm.type_bindings.clone(),
+                            calls: cm.calls.clone(),
+                        }
+                    } else {
+                        let content = String::from_utf8_lossy(&bytes);
+                        extract_generic_file(&rel_path, &content, lang)
+                    };
+                    let syms = gf.symbols.clone();
+                    stats.files_reused += 1;
+                    entries.push(FileGraphEntry {
+                        rel_path,
+                        content_hash,
+                        file_len,
+                        raw_symbols: syms,
+                        imports: Vec::new(),
+                        impl_headers: Vec::new(),
+                        call_sites: Vec::new(),
+                        is_c: false,
+                        c_includes: Vec::new(),
+                        c_fn_ptr_typedefs: Vec::new(),
+                        c_fields: Vec::new(),
+                        c_global_fn_ptrs: Vec::new(),
+                        c_functions: Vec::new(),
+                        c_callback_assigns: Vec::new(),
+                        c_callback_regs: Vec::new(),
+                        c_indirect_calls: Vec::new(),
+                        c_global_struct_vars: Vec::new(),
+                        generic: Some(gf),
                     });
                     continue;
                 } else {
@@ -832,6 +957,7 @@ pub fn update_graph_incremental(
                         c_callback_regs: Vec::new(),
                         c_indirect_calls: Vec::new(),
                         c_global_struct_vars: Vec::new(),
+                        generic: None,
                     });
                     continue;
                 }
@@ -860,6 +986,31 @@ pub fn update_graph_incremental(
                 c_callback_regs: parsed.callback_regs,
                 c_indirect_calls: parsed.indirect_calls,
                 c_global_struct_vars: parsed.global_struct_vars,
+                generic: None,
+            });
+        } else if let Some(lang) = glang {
+            let parsed = extract_generic_file(&rel_path, &content, lang);
+            let raw_symbols = parsed.symbols.clone();
+            stats.files_reparsed += 1;
+            entries.push(FileGraphEntry {
+                rel_path,
+                content_hash,
+                file_len,
+                raw_symbols,
+                imports: Vec::new(),
+                impl_headers: Vec::new(),
+                call_sites: Vec::new(),
+                is_c: false,
+                c_includes: Vec::new(),
+                c_fn_ptr_typedefs: Vec::new(),
+                c_fields: Vec::new(),
+                c_global_fn_ptrs: Vec::new(),
+                c_functions: Vec::new(),
+                c_callback_assigns: Vec::new(),
+                c_callback_regs: Vec::new(),
+                c_indirect_calls: Vec::new(),
+                c_global_struct_vars: Vec::new(),
+                generic: Some(parsed),
             });
         } else {
             let parsed = extract_rust_file(&rel_path, &content);
@@ -882,6 +1033,7 @@ pub fn update_graph_incremental(
                 c_callback_regs: Vec::new(),
                 c_indirect_calls: Vec::new(),
                 c_global_struct_vars: Vec::new(),
+                generic: None,
             });
         }
     }

@@ -530,6 +530,7 @@ pub fn decode_graph(bytes: &[u8]) -> Result<SemanticGraph, CodecError> {
         unresolved,
         cached_rust_meta: Vec::new(),
         cached_c_meta: Vec::new(),
+        cached_generic_meta: Vec::new(),
     };
     graph
         .validate()

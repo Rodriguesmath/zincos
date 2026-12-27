@@ -861,7 +861,8 @@ fn main() -> ExitCode {
                 target,
                 depth,
             );
-            println!("{}", report.format_report());
+            let has_sem = semantic::query::sem_path_for(&idx).is_file();
+            println!("{}", report.format_report_with_hint(has_sem));
             ExitCode::SUCCESS
         }
         "temporal" => {

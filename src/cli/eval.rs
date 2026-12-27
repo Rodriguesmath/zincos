@@ -271,7 +271,8 @@ pub(crate) fn subcommand_help(cmd: &str) -> Option<&'static str> {
         "cf" => {
             "usage: zincos cf <target> [-d depth] [-i idx]\n\
              \n\
-             Simulate reverse-dependency blast radius, tests, co-change peers, and blind spots."
+             Simulate reverse-dependency blast radius, tests, co-change peers, and blind spots.\n\
+             For Rust dyn Trait and C fn-ptr/callback edges, use `zincos sem-impact <sym>`."
         }
         "temporal" => {
             "usage: zincos temporal <path> [-n limit] [-i idx]\n\

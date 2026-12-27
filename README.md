@@ -4,7 +4,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-1.6.3-2563eb.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/version-1.7.0-2563eb.svg)](Cargo.toml)
 [![Dependencies](https://img.shields.io/badge/crates-0_external-0d9488.svg)](Cargo.toml)
 [![SWE-bench Full](https://img.shields.io/badge/SWE--bench_Full-59.50%25_%401_%7C_91.33%25_%4010-d97706.svg)](bench_out/audit_report.md)
 [![DeepSWE-113](https://img.shields.io/badge/DeepSWE--113-61.9%25_%401_%7C_94.7%25_%4010-4f46e5.svg)](bench_out/deepswe113/results_v151_zinv3.jsonl)
@@ -32,7 +32,7 @@ src/serve/daemon.rs -> f:json_esc_local@8, f:handle_line@13, f:serve_stdio@48, f
 
 Automated software engineering agents consume substantial context budgets and latency locating relevant files and symbols before producing edits. Prevailing solutions rely on multi-turn LLM exploration or GPU-backed neural retrieval stacks, introducing non-determinism, external service dependencies, and high per-task token cost.
 
-**Zincos** examines the upper practical boundary of **deterministic, zero-LLM, zero-GPU, zero-dependency** code localization and context compression. Implemented in ~23.3k lines of pure Rust (32.4k LOC incl. tests across 83 modules, `std`, single ~1.4–1.5 MB stripped binary), it fuses (i) a three-field BM25F inverted index (`ZINV3`) with $q$-log IDF deformation, (ii) adaptive issue-level query processing (`DQP`) with entity and IDF-reduction probes, (iii) confidence-gated Personalized PageRank (`PPR`) over a flat CSR code graph (`Z2C`), and (iv) version-history co-change and semantic commit memory (`idx.hist`).
+**Zincos** examines the upper practical boundary of **deterministic, zero-LLM, zero-GPU, zero-dependency** code localization and context compression. Implemented in pure Rust (`v1.6.3` baseline: ~23.3k LOC / 32.4k incl. tests across 83 modules, ~1.4–1.5 MB stripped binary; `v1.7.0`: 100 modules including the opt-in `src/semantic/` layer, ~2.65 MB / `2,654,888` B stripped release binary, `0` external crates), it fuses (i) a three-field BM25F inverted index (`ZINV3`) with $q$-log IDF deformation, (ii) adaptive issue-level query processing (`DQP`) with entity and IDF-reduction probes, (iii) confidence-gated Personalized PageRank (`PPR`) over a flat CSR code graph (`Z2C`), and (iv) version-history co-change and semantic commit memory (`idx.hist`).
 
 Across exact-`base_commit` **SWE-bench Full (`n=2294`)**, `zincos v240` achieves **59.50% Any@1, 85.48% Any@5, and 91.33% Any@10 (MRR@10 0.7043)**—a statistically significant improvement of **+4.27pp Any@1 ($p = 1.10 \times 10^{-10}$)** and **+5.25pp on uncited issues ($p = 1.24 \times 10^{-7}$)** over the `dqp2` baseline, cutting `Miss@10` by **21.3%** (`253 → 199`). On a stratified **`n=282`** evaluation tokenized with **`tiktoken/cl100k_base`** against a count-ranked `ripgrep` (`rg -c`) baseline under identical hard token ceilings, `zincos` raises `Any@5k tokens` from **2.5% to 81.2%** (`+222/-0`, $p = 2.97 \times 10^{-67}$) and reduces entry token consumption by **18.8×** (paired median **94.9%**, 95% bootstrap CI `[94.2%, 95.3%]`, Cliff's $\delta = +0.9919$). Using an atomic RAM-resident bundle (`ZBND1` + Unix `mmap` + `std::thread::scope`), `zincos` executes all 2,294 SWE-bench Full queries in **1.07s** (**1.03s** with PGO) with bit-for-bit parity (`diff = 0/850` on `django__django`).
 
@@ -56,7 +56,7 @@ This repository is organized around four explicit research questions:
 | **C1** | **Deterministic hybrid ranker (`ZINV3` + `DQP` + `PPR` + Repo Memory)** combining 3-field BM25F, $q$-log IDF, entity/IDF probes, confidence-gated graph expansion, and commit decay memory. | [`src/intel/`](src/intel/mod.rs), [`src/graph/`](src/graph/mod.rs), [`src/tools/`](src/tools/mod.rs) | SWE-bench Full **`59.50% / 85.48% / 91.33%`**, MRR **`0.7043`**, `+4.27pp @1` ($p=1.10\times10^{-10}$). |
 | **C2** | **Hypothesis-driven experimental ledger (`H001–H174`)** documenting both accepted mechanisms and falsified hypotheses (including negative ablations). | [`docs/hypotheses_150.md`](docs/hypotheses_150.md), [`bench_out/audit_report.md`](bench_out/audit_report.md) | 6 sealed Full `n=2294` checkpoints (`e3adbe0 → v240`) + paired McNemar logs. |
 | **C3** | **Peer-review token evaluation protocol** with exact `tiktoken/cl100k_base` counts, equal hard token budgets, Wilcoxon signed-rank, Bonferroni correction, Cliff's $\delta$, bootstrap 95% CI, and scale stratification. | [`scripts/bench_vs_rg.py`](scripts/bench_vs_rg.py), [`bench_out/token_eval_vs_rg.jsonl`](bench_out/token_eval_vs_rg.jsonl) | `n=282`, `Any@5k`: **`81.2%` vs `2.5%`** (`+222/-0`), Entry **`18.8×`**, $\delta=+0.9919$. |
-| **C4** | **Zero-dependency RAM-resident runtime & MCP server** (`ZBND1` atomic `tmp+rename()`, Unix `mmap`, `FlatInv3`, `serve --batch`, `zincos mcp`). | [`src/serve/`](src/serve/mod.rs), [`src/main.rs`](src/main.rs) | Full 2,294 batch in **`1.03s` (PGO)**; Django `0.364s` (`diff=0/850`); 13 MCP tools. |
+| **C4** | **Zero-dependency RAM-resident runtime & MCP server** (`ZBND1` atomic `tmp+rename()`, Unix `mmap`, `FlatInv3`, `serve --batch`, `zincos mcp`). | [`src/serve/`](src/serve/mod.rs), [`src/main.rs`](src/main.rs) | Full 2,294 batch in **`1.03s` (PGO)**; Django `0.364s` (`diff=0/850`); 16 MCP tools. |
 
 ---
 
@@ -110,7 +110,7 @@ flowchart LR
         CLI["CLI\nloc · ctx · sig · x · g · f"]
         STDIO["serve --stdio / --sock\nJSONL (~0.97ms MISS, 16µs HIT)"]
         BATCH["serve --batch --threads N\nstd::thread::scope"]
-        MCP["zincos mcp\nJSON-RPC 2.0 (13 tools)"]
+        MCP["zincos mcp\nJSON-RPC 2.0 (16 tools)"]
     end
 
     SRC --> SCAN --> GRAPH --> BND
@@ -279,6 +279,7 @@ To avoid conflating **retrieval-phase token savings (`18.8×`)** with **end-to-e
 - **Internal Validity:** Fast screening (`eval_full_ram.py`) and the `n=282` `ripgrep` comparison use cached `HEAD` indexes where all gold files exist (`103/2294` SWE-bench gold files are absent at `HEAD`). Official localization claims rely exclusively on exact `base_commit` evaluations (Section 4.1).
 - **Construct Validity:** The `rg` baseline executes a single automated OR query rather than an interactive multi-turn LLM agent refining queries; conversely, `zincos` is also evaluated in a single shot. Token cost `$/1k tasks` assumes an illustrative `$3.00 / 1M` input-token rate.
 - **External Validity:** Primary benchmarks skew toward Python (`SWE-bench`, 12 repos). Fresh `DeepSWE-113` evaluation (`v1.5.1`, `ZINV3`) verifies generalization across 92 unseen repos in 5 languages (`94.7% Any@10`, `46.3% Rec@10`), though Go (`@1 44.1%`, `@10 85.3%`) lags Python/TS/JS. Notice that `Any@1` on `DeepSWE-113` is lower under fresh `ZINV3` (`61.9%`) than an earlier cached `ZINV2` run (`66.4%`), reflecting the trade-off of dropping the coordination factor (`coord`) for SWE-bench Full gains while still improving `DeepSWE` `Any@10` (`+1.8pp`) and `Rec@10` (`+3.0pp`).
+- **Semantic Graph (`v1.7.0-rc`, sidecar `<idx>.sem`):** Adds conservative typed symbol/edge queries (`relations`, `explain`, `sem-impact` / `zincos_relations`, `zincos_explain`, `zincos_sem_impact`) stored in a versioned sidecar `<idx>.sem` (`ZSEM`, `SEM_SCHEMA_VER = 2`). Legacy `Z2C`/`ZINV3`/`ZBND1` formats and ranking (`BM25`/`DQP`/`PPR`) remain frozen and untouched (ranking integration is deferred to `v1.8`), with `0` external crates and `0` new `unsafe` (`10` prod lines == G0). **Conservative limitations:** no macro expansion, no full Rust type inference or borrow checking, no loose C typedef alias coercion (e.g., `u8`/`uint8_t`), no unexpanded `HAL_*_RegisterCallback` macros, and no global typedef function pointers or file-scope initializers. `SemanticBench` evaluates small annotated real-corpus checks (zero SOTA claim).
 - **Safety Disclosure (`unsafe` Rust):** This branch does **not** claim `0 unsafe`. Isolated `unsafe` blocks exist in [`src/serve/bundle.rs`](src/serve/bundle.rs) (`MappedBuf` Unix RO `mmap`/`munmap`; `write_bundle` uses atomic `tmp + fs::rename()`), [`src/grep/literal.rs`](src/grep/literal.rs) (runtime-dispatched AVX2 helpers `find_ci_ascii_avx2` and `count_newlines_avx2`), and [`src/main.rs`](src/main.rs) (single localized `SIGPIPE` call).
 - **Operational Scope (`zincos` vs `ripgrep`):** `zincos` is designed as the primary **discovery, symbol-outline, and budget-bounded search** tool (`brief`, `ctx`, `loc`, `sig`, `x`, `cf`, `g`, `f`), where it outperforms `rg` on ranking and token efficiency. `zincos g` supports multiple paths, repeatable `--glob` (with `!` exclusions), `-a`/`--all`, `--no-trunc`, `-C 1..5`, `--hidden` (with `.github`/`.gitlab`/`.circleci`/`.vscode`/`.devcontainer` allowlisted by default while always excluding `.git` and secrets), and opt-in bounded Thompson-NFA regex (`-E`, including `(...)`/`(?:...)` grouping). `zincos sig` and `zincos x` support C/C++ headers (`.h`/`.hpp`), qualified symbols (`Type::method`, `Class.method`), explicit ambiguity errors with deterministic candidates, and structural ranges. Keep `rg` as a targeted fallback only for:
   1. **PCRE2-only features:** multiline regex (`rg -U`), lookaround (`(?=...)`/`(?<=...)`), or backreferences (`\1`).
@@ -297,6 +298,7 @@ To avoid conflating **retrieval-phase token savings (`18.8×`)** with **end-to-e
 | [`src/json.rs`](src/json.rs) | Zero-dep strict RFC 8259 JSON parser (`\uXXXX` + surrogates, `MAX_DEPTH=64`) |
 | [`src/grep/`](src/grep/mod.rs) | Repo-relative `g` (AVX2 + bounded Thompson-NFA `-E`), `f`, `d`, hidden/secret policy |
 | [`src/tools/`](src/tools/mod.rs) | `brief`, `loc`, `sig`, `x` (qualified symbols, disambiguation, `SymbolSpan`), `trace`, `log`, `check`, `impact`, `gain` |
+| [`src/semantic/`](src/semantic/mod.rs) | Conservative Semantic Graph (`<idx>.sem` / `ZSEM`, `SEM_SCHEMA_VER = 2`), Rust/C extractors, `relations`/`explain`/`sem-impact` |
 | [`src/planner.rs`](src/planner.rs) · [`src/predict/`](src/predict/mod.rs) | Retrieval planner, uncertainty assessment, counterfactual blast-radius (`cf`), temporal profile |
 | [`src/session/`](src/session/mod.rs) · [`src/serve/`](src/serve/mod.rs) | Stateful context runtime (`ContextLedger`, `DeltaEnvelope`), `ZBND1` mmap `RamPool`, `serve`, `zincos mcp` |
 | [`src/security.rs`](src/security.rs) | Shared secret-file and hidden-directory allowlist policy for CLI and MCP |
@@ -362,14 +364,17 @@ zincos anchor <file:line|file:sym>                                # minimal uniq
 zincos x <spec> [--file p --sym s] [--lean] [--slice v] [--hint g] [--deps]
 zincos f [--json] [--hidden] <pat> [dir ...]                      # repo-relative path finder (a|b)
 zincos g [-l|-c|-w|-s|-a|-E|--no-trunc|--code|--hidden] [-C n] [--glob p] <pat> [dir|file ...]
-zincos d [args] | impact [--topo] | check -- <cmd...>             # diff / impact / folded test logs
+zincos d [args] | impact [--topo] | check -- <cmd...>             # diff / git-diff impact / folded test logs
+zincos relations <sym> [--incoming] [--format json]               # semantic graph edges (<idx>.sem, ZSEM v2)
+zincos explain <sym> [--target s] [--format json]                 # semantic edge provenance & rules
+zincos sem-impact <sym> [--depth d] [--format json]               # semantic graph blast radius (distinct from git-diff `impact`)
 zincos cf <target> [-d 2] | temporal <path> | q "<dsl>" | sim <sym> | mem | s | gain
 zincos serve [-i idx] --stdio | --sock p | --batch f [--threads 6]
 zincos mcp [-i idx]                                               # MCP JSON-RPC 2.0 server (stdio)
 zincos init claude|gemini [--print] | eval <cases.jsonl>          # agent rules / local self-eval
 ```
 
-**MCP configuration (`mcpServers`)** — exposes 13 tools (`zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_sig`, `zincos_extract`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, `zincos_find`, `zincos_memory`, `zincos_counterfactual`, `zincos_temporal`, `zincos_session`) with unified `repo` precedence (`explicit repo > session > error`), `sid` stateful sessions, `files_only`/`count`/`hidden`/`regex` on `zincos_grep`, and `paths`/`hidden` on `zincos_find`:
+**MCP configuration (`mcpServers`)** — exposes 16 tools (`zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_sig`, `zincos_extract`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, `zincos_find`, `zincos_memory`, `zincos_counterfactual`, `zincos_temporal`, `zincos_relations`, `zincos_explain`, `zincos_sem_impact`, `zincos_session`) with unified `repo` precedence (`explicit repo > session > error`), `sid` stateful sessions, `files_only`/`count`/`hidden`/`regex` on `zincos_grep`, and `paths`/`hidden` on `zincos_find` (`zincos_sem_impact` queries the `<idx>.sem` semantic graph; `zincos_impact` remains git-diff impact):
 
 ```json
 { "mcpServers": { "zincos": { "command": "zincos", "args": ["mcp"] } } }
@@ -400,9 +405,19 @@ zincos init claude|gemini [--print] | eval <cases.jsonl>          # agent rules 
 
 ## Stateful Context Runtime (Opt-in)
 
-Zincos's MCP server supports opt-in stateful sessions (`zincos_session` `open`/`close`/`metrics`/`save`/`load`), a 4-repo `RamPool` (`mmap` `ZBND1`), and structured `DeltaEnvelope` v1 delivery (`sid`, `envelope`, `ack_seq`, `mode`, `scope`, `requires_resync`), while keeping stateless calls unchanged (`164/164` unit/integration tests passing, `0` external crates).
+Zincos's MCP server supports opt-in stateful sessions (`zincos_session` `open`/`close`/`metrics`/`save`/`load`), a 4-repo `RamPool` (`mmap` `ZBND1`), and structured `DeltaEnvelope` v1 delivery (`sid`, `envelope`, `ack_seq`, `mode`, `scope`, `requires_resync`), while keeping stateless calls unchanged (`v1.6.3` baseline: `164/164` tests; `v1.7.0`: `229 passed; 5 ignored`, `0` external crates).
 In the 100-turn longitudinal evaluation on `ferrum-media-center` (3 repetitions per arm/scenario, `tokens = NOT_MEASURED`), `C_DELTA` eliminated duplicate deliveries (`0` dups) and reduced wire bytes vs `B_FULL` (`+85.85%` on `high_overlap`, `+64.21%` on `low_overlap`, `+57.90%` on `forced_resync` with 9 resyncs included, `+16.53%` on `freq_edits`), while preserving full state equivalence (`eq_final_keys = True`).
 See [`docs/CONTEXT_RUNTIME.md`](docs/CONTEXT_RUNTIME.md), [`docs/stateful-context-roadmap.md`](docs/stateful-context-roadmap.md), [`docs/stateful-baseline.md`](docs/stateful-baseline.md), [`docs/stateful-benchmark.md`](docs/stateful-benchmark.md), [`docs/stateful-certification.md`](docs/stateful-certification.md), and [`docs/stateful-final-validation.md`](docs/stateful-final-validation.md).
+
+---
+
+## Experimental Semantic Graph (`v1.7.0`, Opt-in, Frozen Ranking)
+
+`v1.7.0` adds an **experimental, conservative, opt-in** semantic graph layer (`src/semantic/`, persisted in a separate `<idx>.sem` `ZSEM` v2 sidecar) exposed via CLI (`relations`, `explain`, `sem-impact`) and MCP (`zincos_relations`, `zincos_explain`, `zincos_sem_impact`, `16` tools total). Existing `Z2C`/`ZINV3`/`ZBND1` formats, git-diff `impact`/`zincos_impact`, and `BM25`/`DQP`/`PPR` ranking remain **frozen** (ranking integration is deferred to `v1.8`).
+
+- **Supported conservative subset:** Rust traits/impls/ownership, method calls and dispatch (`&dyn Trait` / generic bounds emit `POSSIBLE_TARGET`/`AMBIGUOUS`, never `EXACT`), C `struct`/`typedef struct` fields, function pointers, direct callback assignments, simple registration calls, and indirect call candidates.
+- **Explicit limitations:** no macro expansion, no full Rust type inference/borrow checking, no loose C typedef alias coercion (`u8`/`uint8_t`), no unexpanded `HAL_*_RegisterCallback` macros, no global typedef function pointers or file-scope initializers, and no Python/TS/Go semantic extraction yet.
+- **Evaluation framing (not universal 100% precision):** `SemanticBench` ([`bench_out/semantic_graph/reports/semanticbench_raw.md`](bench_out/semantic_graph/reports/semanticbench_raw.md)) validated **`30` annotated positive checks and `15` negative checks** (`15` synthetic + `15` real across `zincos`, `stm32f411_bmp280`, `ferrum_media_center`, `nucleo_f767zi_bmp280_mpu6050`) with `0` false `EXACT` and `5/5` SHA-256 determinism, **without exhaustive audit of all unannotated graph edges**.
 
 ---
 
@@ -413,7 +428,7 @@ See [`docs/CONTEXT_RUNTIME.md`](docs/CONTEXT_RUNTIME.md), [`docs/stateful-contex
   author  = {Lima, Rodrigues},
   title   = {Zincos: Deterministic Zero-LLM Codebase Graph Indexer and Hybrid Localization Engine},
   year    = {2026},
-  version = {1.6.3},
+  version = {1.7.0},
   url     = {https://github.com/Rodriguesmath/zincos}
 }
 ```

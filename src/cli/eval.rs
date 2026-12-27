@@ -178,6 +178,21 @@ pub(crate) fn subcommand_help(cmd: &str) -> Option<&'static str> {
              \n\
              Show change impact, callers, co-changed peers, and untested files for git diff."
         }
+        "relations" => {
+            "usage: zincos relations <symbol> [--incoming] [--kind <k>] [--limit <n>] [--format text|json] [--rebuild] [--repo <dir>] [-i <idx>]\n\
+             \n\
+             List outgoing or incoming semantic graph edges for a symbol (canonical order)."
+        }
+        "explain" => {
+            "usage: zincos explain <symbol> [--target <sym>] [--kind <k>] [--limit <n>] [--format text|json] [--rebuild] [--repo <dir>] [-i <idx>]\n\
+             \n\
+             Explain provenance, resolution rule, evidence, and alternatives for semantic edges."
+        }
+        "sem-impact" => {
+            "usage: zincos sem-impact <symbol> [--depth <d>] [--limit <n>] [--format text|json] [--rebuild] [--repo <dir>] [-i <idx>]\n\
+             \n\
+             Traverse incoming semantic graph edges up to depth 1..6 to find impacted symbols."
+        }
         "f" | "find" => {
             "usage: zincos f [--json] [--hidden] [-a|--all] [--glob pat] [<pat>] [dir ...]\n\
              \n\
@@ -289,6 +304,9 @@ pub(crate) fn print_help() {
          zincos f [--json] [--hidden] [-a|--all] [--glob pat] <pat> [dir ...]  find repo-relative files\n\
          zincos g [-l|-c|-w|-s|-a|-E|--no-trunc|--code|--hidden] [-C n] [--glob p] <pat> [dir|file ...]\n\
          zincos d [args] | impact [--topo]                      compact diff / change-impact\n\
+         zincos relations <sym> [--incoming] [--format json]    semantic graph edges\n\
+         zincos explain <sym> [--target s] [--format json]      edge provenance & rules\n\
+         zincos sem-impact <sym> [--depth d] [--format json]    semantic graph blast radius\n\
          zincos cf <target> [-d depth] [-i idx]                 counterfactual blast radius + blind spots\n\
          zincos temporal <path> [-n limit] [-i idx]             co-change + hist tokens + recent commits\n\
          zincos init claude|gemini [--print]                    agent instruction snippet\n\

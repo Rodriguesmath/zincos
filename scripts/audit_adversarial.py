@@ -143,7 +143,7 @@ def block_1_cli_git(audit: Audit, root: Path) -> None:
         "sym_git_refs",
     ]
     for tgt in blocked_targets:
-        for cmd in ("sig", "m", "temporal"):
+        for cmd in ("sig", "m", "temporal", "relations", "explain", "sem-impact"):
             rc, out, err, _ = run_cli([cmd, tgt], repo)
             ok = rc != 0 and no_leak(out, err)
             audit.check(f"b1.{cmd}.block[{tgt}]", ok, f"rc={rc} out={out[:80]!r} err={err[:80]!r}")
@@ -317,7 +317,7 @@ def mcp_text(resp: dict[str, Any]) -> str:
 
 
 def block_3_mcp(audit: Audit, root: Path) -> None:
-    print("\n=== BLOCK 3: MCP JSON-RPC (13 tools) ===")
+    print("\n=== BLOCK 3: MCP JSON-RPC (16 tools) ===")
     multi = root / "multi_parent"
     repo_a = multi / "repo_a"
     repo_b = multi / "repo_b"
@@ -373,10 +373,10 @@ def block_3_mcp(audit: Audit, root: Path) -> None:
             str(r_unk)[:120],
         )
 
-        # Verify all 13 tools present
+        # Verify all 16 tools present
         tl = client.call("tools/list", {})
         tools = [t["name"] for t in tl.get("result", {}).get("tools", [])]
-        expected_13 = {
+        expected_16 = {
             "zincos_brief",
             "zincos_loc",
             "zincos_ctx",
@@ -390,10 +390,13 @@ def block_3_mcp(audit: Audit, root: Path) -> None:
             "zincos_counterfactual",
             "zincos_temporal",
             "zincos_session",
+            "zincos_relations",
+            "zincos_explain",
+            "zincos_sem_impact",
         }
-        audit.check("b3.tools_count_13", set(tools) == expected_13, f"got={sorted(tools)}")
+        audit.check("b3.tools_count_16", set(tools) == expected_16, f"got={sorted(tools)}")
 
-        # Base valid-shaped args for each of the 13 tools
+        # Base valid-shaped args for each of the 16 tools
         base_args: dict[str, dict[str, Any]] = {
             "zincos_brief": {"query": "alpha"},
             "zincos_loc": {"query": "alpha"},
@@ -408,9 +411,12 @@ def block_3_mcp(audit: Audit, root: Path) -> None:
             "zincos_counterfactual": {"target": "alpha_fn"},
             "zincos_temporal": {"path": "src/main.rs"},
             "zincos_session": {"action": "open"},
+            "zincos_relations": {"symbol": "alpha_fn"},
+            "zincos_explain": {"symbol": "alpha_fn"},
+            "zincos_sem_impact": {"symbol": "alpha_fn"},
         }
 
-        # 1) Reject repo="/etc" and bare repo="/tmp" across all 13 tools
+        # 1) Reject repo="/etc" and bare repo="/tmp" across all 16 tools
         for bad_repo in ("/etc", "/tmp"):
             for tname, args in base_args.items():
                 targs = dict(args)
@@ -499,6 +505,14 @@ def block_3_mcp(audit: Audit, root: Path) -> None:
             r_tmp = client.tool("zincos_temporal", {"repo": str(repo_a), "path": bp})
             audit.check(f"b3.temporal.reject[{bp}]", mcp_is_rejected(r_tmp) and no_leak(mcp_text(r_tmp), ""), str(r_tmp)[:100])
 
+            for sem_tool in ("zincos_relations", "zincos_explain", "zincos_sem_impact"):
+                r_sem = client.tool(sem_tool, {"repo": str(repo_a), "symbol": bp})
+                audit.check(
+                    f"b3.{sem_tool}.reject[{bp}]",
+                    mcp_is_rejected(r_sem) and no_leak(mcp_text(r_sem), ""),
+                    str(r_sem)[:100],
+                )
+
         # 5) Non-git dir must NEVER create a fake .git/ directory
         for action in ("open", "status", "save", "load", "reset"):
             client.tool("zincos_session", {"action": action, "repo": str(nongit), "sid": 2})
@@ -578,6 +592,7 @@ def block_4_edge(audit: Audit, root: Path) -> None:
     subcmds = [
         "b", "ctx", "sim", "brief", "loc", "q", "m", "sig", "anchor", "x",
         "trace", "log", "check", "mem", "f", "g", "d", "impact", "cf",
+        "relations", "explain", "sem-impact",
         "temporal", "init", "serve", "mcp", "eval", "s", "gain",
     ]
     for sub in subcmds:

@@ -548,6 +548,108 @@ pub(super) fn handle_graph_tool<S: RamStore>(
         )
         .format_profile())
     }
+    "zincos_relations" | "zincos_explain" | "zincos_sem_impact" => {
+        use crate::semantic::query;
+        let symbol = match req_str(args, "symbol") {
+            Ok(s) => s,
+            Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+        };
+        let limit = match opt_usize(args, "limit", query::DEFAULT_QUERY_LIMIT) {
+            Ok(v) => v,
+            Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+        };
+        let rebuild = match opt_bool(args, "rebuild", false) {
+            Ok(v) => v,
+            Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+        };
+        let format = match opt_str(args, "format") {
+            Ok(Some("text")) => "text",
+            Ok(Some("json")) | Ok(None) => "json",
+            Ok(Some(other)) => {
+                return ToolDispatch::Early(mcp_error(
+                    id,
+                    -32602,
+                    &format!("invalid param 'format': expected 'json' or 'text', got '{other}'"),
+                ));
+            }
+            Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+        };
+        let incoming = if tool == "zincos_relations" {
+            match opt_bool(args, "incoming", false) {
+                Ok(v) => v,
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            }
+        } else {
+            false
+        };
+        let kind = if tool == "zincos_relations" || tool == "zincos_explain" {
+            match opt_str(args, "kind") {
+                Ok(v) => v,
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            }
+        } else {
+            None
+        };
+        let target = if tool == "zincos_explain" {
+            match opt_str(args, "target") {
+                Ok(v) => v,
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            }
+        } else {
+            None
+        };
+        let depth = if tool == "zincos_sem_impact" {
+            match opt_usize(args, "depth", query::DEFAULT_QUERY_DEPTH) {
+                Ok(v) => v,
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            }
+        } else {
+            query::DEFAULT_QUERY_DEPTH
+        };
+        resolve_repo_here!();
+        let format_err = |e: query::QueryError| {
+            if format == "json" {
+                e.format_json()
+            } else {
+                e.format_text()
+            }
+        };
+        let sem_repo_key = query::repo_key_for(repo_root);
+        let graph = match query::load_or_build_sem_graph(repo_root, target_idx, &sem_repo_key, rebuild) {
+            Ok(g) => g,
+            Err(e) => return ToolDispatch::Early(mcp_tool_result(id, &format_err(e), true)),
+        };
+        session.ledger.record_query();
+        let qres = match tool {
+            "zincos_relations" => query::query_relations(
+                &graph,
+                symbol,
+                &query::RelationsOpts {
+                    incoming,
+                    kind,
+                    limit,
+                },
+            ),
+            "zincos_explain" => query::query_explain(
+                &graph,
+                symbol,
+                &query::ExplainOpts {
+                    target,
+                    kind,
+                    limit,
+                },
+            ),
+            _ => query::query_sem_impact(&graph, symbol, &query::SemImpactOpts { depth, limit }),
+        };
+        match qres {
+            Ok(r) => Ok(if format == "json" {
+                query::format_json(&r)
+            } else {
+                query::format_text(&r)
+            }),
+            Err(e) => Err(format_err(e)),
+        }
+    }
         other => Err(format!("unknown tool: {other}")),
     };
     ToolDispatch::Done(res)

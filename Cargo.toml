@@ -1,6 +1,6 @@
 [package]
 name = "zincos"
-version = "1.6.3"
+version = "1.7.0"
 edition = "2021"
 description = "Deterministic, zero-LLM codebase graph indexer and hybrid localization engine"
 license = "MIT"
@@ -8,6 +8,16 @@ repository = "https://github.com/Rodriguesmath/zincos"
 readme = "README.md"
 keywords = ["code-localization", "bm25f", "pagerank", "swe-bench", "cli"]
 categories = ["command-line-utilities", "development-tools"]
+include = [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/LICENSE",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/CITATION.cff",
+    "/src/**/*.rs",
+    "/tests/fixtures/reliability/**",
+]
 
 [profile.release]
 opt-level = 3

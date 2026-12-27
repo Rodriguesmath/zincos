@@ -144,6 +144,9 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                 | "zincos_impact"
                 | "zincos_counterfactual"
                 | "zincos_temporal"
+                | "zincos_relations"
+                | "zincos_explain"
+                | "zincos_sem_impact"
                 | "zincos_memory" => {
                     let sid = match opt_sid(args) {
                         Ok(s) => s,
@@ -172,7 +175,8 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                 };
                 match tool {
                     "zincos_brief" | "zincos_loc" | "zincos_ctx" | "zincos_impact"
-                    | "zincos_counterfactual" | "zincos_temporal" => {
+                    | "zincos_counterfactual" | "zincos_temporal" | "zincos_relations"
+                    | "zincos_explain" | "zincos_sem_impact" => {
                         tools_graph::handle_graph_tool(tool, &mut ctx)
                     }
                     "zincos_sig" | "zincos_extract" | "zincos_anchor" => {

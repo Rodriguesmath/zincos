@@ -35,7 +35,7 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
     // tools/list validates as strict JSON and exposes plan, prefetch, memory, counterfactual, temporal, session.
     let parsed_tools = crate::json::parse(mcp_tools_list_json()).unwrap();
     let tools_arr = parsed_tools.get("tools").unwrap();
-    assert!(matches!(tools_arr, crate::json::Value::Arr(a) if a.len() == 13));
+    assert!(matches!(tools_arr, crate::json::Value::Arr(a) if a.len() == 16));
 
     // Turn 1: zincos_brief with plan=true -> cache miss, populates CompositionalCache + appends [plan=...] and [conf=...].
     let br_1 = mcp_handle_line(

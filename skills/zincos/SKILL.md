@@ -28,22 +28,32 @@ zincos b . --force  # force full rebuild
   - Emits repo-relative paths (`--json` separates `path`, `line`, `column` in `"matches"`). `-l` and `-c` are mutually exclusive.
   - Supports multiple paths (deduplicated, root-contained), repeatable `--glob` (`!pat` to exclude), context (`-C 1..5`), `--no-trunc`, `-a` (uncapped hits), and opt-in bounded Thompson-NFA regex (`-E`, supporting `(...)`/`(?:...)` grouping up to depth 8, `{m}`/`{m,}`/`{m,n}` quantifiers, and `\b`/`\B` word boundaries, immune to ReDoS).
 - **Symbol outline & extraction (`sig`, `x`, `anchor`) before `read_file`:**
-  - Implementations & headers (`.rs`, `.py`, `.ts`, `.tsx`, `.c`, `.h`, `.cpp`, `.hpp`): run `zincos sig <file>` or `zincos x <file:sym> --lean` first (`--lean` preserves symbols `<25L` verbatim; C `typedef struct` extracts full `typedef ... ;`, prototypes stop at `;`, Python multiline `def`/decorators extract full declaration + body; >120L marked `[truncated]`).
+  - **Decision rule (saves tokens):**
+    1. **Known symbol (`fn`/`struct`/`Type::method`)** → call `zincos x <file:sym> --lean` directly (or `zincos_extract{specs:[...]}` in MCP) instead of `read_file`. Call `read_file(StartLine, EndLine)` only when preparing `edit_file` (exact whitespace match) or if `x` returns `[truncated]` (>120L).
+    2. **Unknown file layout** → run `zincos sig <file>` first, then extract targeted symbols with `zincos x <file:sym> --lean` (or targeted `read_file` ranges).
+  - Implementations & headers (`.rs`, `.py`, `.ts`, `.tsx`, `.c`, `.h`, `.cpp`, `.hpp`): `--lean` preserves symbols `<25L` verbatim; C `typedef struct` extracts full `typedef ... ;`, prototypes stop at `;`, Python multiline `def`/decorators extract full declaration + body; >120L marked `[truncated]`.
   - Qualified symbols supported: `file.rs:Type::method`, `file.py:Class.method`. Ambiguous homonyms fail explicitly with deterministic candidates — disambiguate via `[kind:]sym[@line][#occ]` or `:line`. For literal `:` in paths, escape `\:` or pass `--file <path> --sym <sel>`.
+- **Frozen-index / benchmark guardrail:** `zincos brief` triggers in-place auto-rebuild (`rebuild_idx_if_git`) on `-- low conf` inside git repos; always run regression/benchmarks against a scratch copy of frozen `-i <idx>` files and from the target corpus `cwd`.
 - **Call flow (`cf`) & temporal profile:**
   - `zincos cf <Func|Type::method>` | `zincos temporal <path>`
   - Dynamic dispatch, function pointers, callbacks, and ISRs may not appear in static `cf` edges; trace them with `zincos g "<Callback|SetCallback>"`.
-- **Diagnostics & git impact:**
-  - `zincos check -- <cmd>` | `zincos impact`
+- **Diagnostics, git impact & semantic graph (`<idx>.sem`, `ZSEM`, `SEM_SCHEMA_VER = 2`):**
+  - `zincos check -- <cmd>` | `zincos impact` (git-diff impact)
+  - `zincos relations <sym> [--incoming] [--format json]` (semantic graph edges)
+  - `zincos explain <sym> [--target s] [--format json]` (edge provenance & rules)
+  - `zincos sem-impact <sym> [--depth d] [--format json]` (semantic graph blast radius; distinct from git-diff `impact`)
 
 ## 3. MCP Usage (Read-Only Agents / No Shell)
 
 Call `call_mcp_tool(ServerName="zincos", ...)` directly without reading schema JSONs:
-`zincos_brief`, `zincos_ctx`, `zincos_loc`, `zincos_sig`, `zincos_extract`, `zincos_anchor`, `zincos_grep`, `zincos_find`, `zincos_impact`, `zincos_memory`, `zincos_counterfactual`, `zincos_temporal`, `zincos_session`.
-- **Unified `repo` resolution (`explicit repo > session > error`):** `repo` and `sid` are supported and validated across all 13 tools (including `zincos_session` and `zincos_memory`). Always pass `repo` in multi-repo workspaces.
+`zincos_brief`, `zincos_ctx`, `zincos_loc`, `zincos_sig`, `zincos_extract`, `zincos_anchor`, `zincos_grep`, `zincos_find`, `zincos_impact`, `zincos_memory`, `zincos_counterfactual`, `zincos_temporal`, `zincos_relations`, `zincos_explain`, `zincos_sem_impact`, `zincos_session`.
+- **Unified `repo` resolution (`explicit repo > session > error`):** `repo` and `sid` are supported and validated across all 16 tools (including `zincos_session`, `zincos_memory`, and the 3 semantic graph tools). Always pass `repo` in multi-repo workspaces.
+- **Semantic graph vs git-diff impact:** `zincos_sem_impact` traverses `<idx>.sem` (`ZSEM`, `SEM_SCHEMA_VER = 2`) incoming edges; `zincos_impact` remains git-diff change impact.
 - `zincos_grep` supports `files_only`, `count` (mutually exclusive), `hidden`, `regex` (`(...)`/`(?:...)`, `{m,n}`, `\b`/`\B`), `paths`, `glob`/`globs`, `context`, `whole_word`, `case_sensitive`, `no_trunc`, `all`, `rank`, `per_file`.
 - `zincos_find` supports `repo`, `path`/`paths`, `hidden`, `glob`, `all`, `sid`.
-- Stateful delta parameters (`sid`, `mode`, `ack_seq`, `envelope`, `scope`) are exposed in the active MCP schema for `brief`/`loc`/`ctx`/`extract`.
+- **Stateful MCP workflow (≥3 MCP calls in the same repo):** open once with `zincos_session{action:"open", repo:"<abs_path>"}`, then pass `sid` (with `mode:"delta"`, `ack_seq` on follow-ups) to `zincos_brief`/`loc`/`ctx`/`extract` so already-seen snippets aren't re-sent (`DeltaEnvelope`). Skip session overhead for 1–2 shot lookups.
+- **Batch extraction in MCP:** pass `specs:["a.rs:Foo::bar","b.rs:baz"]` + `lean:true` to `zincos_extract` instead of multiple `read_file` calls.
+- **`zincos_memory`:** use for cross-session repo notes (`add`/`query`) when persisting architectural/debug findings; skip on empty/one-off tasks.
 
 ## 4. When to Fall Back to `rg` / `find`
 

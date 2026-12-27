@@ -5,8 +5,8 @@ type: software
 authors:
   - family-names: Lima
     given-names: Rodrigues
-version: 1.6.3
-date-released: "2026-12-26"
+version: 1.7.0
+date-released: "2026-12-27"
 license: MIT
 repository-code: "https://github.com/Rodriguesmath/zincos"
 url: "https://github.com/Rodriguesmath/zincos"
@@ -18,5 +18,6 @@ keywords:
   - pagerank
   - zero-llm
   - code-graph
+  - semantic-graph
   - information-retrieval
   - coding-agents

@@ -2,7 +2,28 @@
 
 All notable changes to `zincos` are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.7.0] — 2026-12-27 (Release Hardening — Pending Commit/Tag)
+
+### Added
+- **Experimental Conservative Semantic Graph (`src/semantic/`, `<idx>.sem`):** deterministic `ZSEM` sidecar (`SEM_MAGIC = b"ZSEM1\0"`, `SEM_SCHEMA_VER = 2`) with canonical symbol identity (`SymbolIdentity`), typed edges (`EdgeKind`, `EvidenceKind`, `ResolutionKind`), strict provenance validation, `UnresolvedRef`, and atomic writes (`tmp + sync_all + rename`).
+- **Conservative Rust & C Subset:** Rust traits/impls/ownership, method calls and dispatch (`&dyn Trait` / generic bounds → `POSSIBLE_TARGET`/`AMBIGUOUS`, never promoted to `EXACT`), C `struct`/`typedef struct` fields and function pointers, direct callback assignments, simple registration calls, and indirect call candidates.
+- **3 New CLI Subcommands:** `relations <sym> [--incoming] [--format json]`, `explain <sym> [--target s] [--format json]`, and `sem-impact <sym> [--depth d] [--format json]` (semantic graph blast radius — distinct from existing git-diff `impact`).
+- **3 New MCP Tools (total `16`):** `zincos_relations`, `zincos_explain`, and `zincos_sem_impact` (distinct from existing git-diff `zincos_impact`), routed through the unified `src/security.rs` repo/session gate.
+- **Packaging Whitelist (`Cargo.toml` `include`):** explicit whitelist preventing `bench_out/`, local indexes, `.sem` sidecars, caches, and logs from entering the crate tarball.
+
+### Compatibility & Frozen Baseline
+- `Z2C`/`ZINV3`/`ZBND1` formats and ranking (`BM25`/`DQP`/`PPR`) are **untouched**; ranking integration is deferred to `v1.8`.
+- **0 external crates**, **0 new `unsafe`** (`10` prod lines == G0; `0` in `src/semantic/`).
+
+### Limitations & Honest Evaluation Framing
+- Semantic Graph is **experimental, conservative, and limited**: no macro expansion, no full Rust type inference/borrow checking, no loose C typedef alias coercion (e.g., `u8`/`uint8_t`), no unexpanded `HAL_*_RegisterCallback` macros, no global typedef function pointers or file-scope initializers, and no Python/TS/Go semantic extraction yet.
+- Do **not** generalize precision to 100% universally: `SemanticBench` ([`bench_out/semantic_graph/reports/semanticbench_raw.md`](bench_out/semantic_graph/reports/semanticbench_raw.md)) validated **`30` annotated positive checks and `15` negative checks** (`15` synthetic + `15` real across `zincos`, `stm32f411_bmp280`, `ferrum_media_center`, `nucleo_f767zi_bmp280_mpu6050`) with `0` false `EXACT`, **without exhaustive audit of all unannotated edges** across whole repository graphs.
+- Pre-existing `cargo fmt --check` drift remains in legacy `src/` files; `src/semantic/*.rs` is `rustfmt`-clean.
+
+### Verified (G8–G9)
+- `SemanticBench` (targeted checks, 5 reps cold/warm): `0` false `EXACT`, `SHA-256` determinism `True` across all 5 corpora.
+- §18 retrieval regression: `ext_exact 9/9`, `fresh_exact 3/3`; MCP stateful `DeltaEnvelope`: `2/2 PASS`.
+- `scripts/audit_adversarial.py`: `364/364 passed`.
 
 ## [1.6.3] — 2026-12-26
 

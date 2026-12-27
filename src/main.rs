@@ -8,6 +8,7 @@ mod planner;
 mod predict;
 mod scan;
 mod security;
+mod semantic;
 mod serve;
 mod session;
 mod tools;
@@ -902,6 +903,238 @@ fn main() -> ExitCode {
             let profile = predict::temporal_profile(&repo_root, hist.as_deref(), target_path, limit);
             println!("{}", profile.format_profile());
             ExitCode::SUCCESS
+        }
+        "relations" | "explain" | "sem-impact" => {
+            use semantic::query;
+            let cmd = args[0].as_str();
+            let mut incoming = false;
+            let mut rebuild = false;
+            let mut format = "text";
+            let mut kind: Option<&str> = None;
+            let mut target: Option<&str> = None;
+            let mut repo_arg: Option<&str> = None;
+            let mut idx_arg: Option<&str> = None;
+            let mut depth = query::DEFAULT_QUERY_DEPTH;
+            let mut limit = query::DEFAULT_QUERY_LIMIT;
+            let mut symbol: Option<&str> = None;
+
+            let mut i = 1usize;
+            let mut parse_err: Option<String> = None;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--incoming" if cmd == "relations" => incoming = true,
+                    "--rebuild" => rebuild = true,
+                    "--format" => {
+                        i += 1;
+                        match args.get(i).map(String::as_str) {
+                            Some("text") => format = "text",
+                            Some("json") => format = "json",
+                            Some(other) => {
+                                parse_err = Some(format!("ERR:invalid_input:unknown format '{other}' (expected text|json)"));
+                                break;
+                            }
+                            None => {
+                                parse_err = Some("ERR:invalid_input:--format requires text|json".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    "--kind" if cmd != "sem-impact" => {
+                        i += 1;
+                        match args.get(i).map(String::as_str) {
+                            Some(v) => kind = Some(v),
+                            None => {
+                                parse_err = Some("ERR:invalid_input:--kind requires a value".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    "--target" if cmd == "explain" => {
+                        i += 1;
+                        match args.get(i).map(String::as_str) {
+                            Some(v) => target = Some(v),
+                            None => {
+                                parse_err = Some("ERR:invalid_input:--target requires a value".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    "--depth" if cmd == "sem-impact" => {
+                        i += 1;
+                        match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                            Some(v) => depth = v,
+                            None => {
+                                parse_err = Some("ERR:invalid_input:--depth requires a positive integer".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    "--limit" => {
+                        i += 1;
+                        match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                            Some(v) => limit = v,
+                            None => {
+                                parse_err = Some("ERR:invalid_input:--limit requires a positive integer".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    "--repo" => {
+                        i += 1;
+                        match args.get(i).map(String::as_str) {
+                            Some(v) => repo_arg = Some(v),
+                            None => {
+                                parse_err = Some("ERR:invalid_input:--repo requires a directory".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    "-i" => {
+                        i += 1;
+                        match args.get(i).map(String::as_str) {
+                            Some(v) => idx_arg = Some(v),
+                            None => {
+                                parse_err = Some("ERR:invalid_input:-i requires an index path".to_string());
+                                break;
+                            }
+                        }
+                    }
+                    a if a.starts_with('-') => {
+                        parse_err = Some(format!("ERR:invalid_input:unknown flag '{a}'"));
+                        break;
+                    }
+                    pos => {
+                        if symbol.is_none() {
+                            symbol = Some(pos);
+                        } else {
+                            parse_err = Some(format!("ERR:invalid_input:unexpected argument '{pos}'"));
+                            break;
+                        }
+                    }
+                }
+                i += 1;
+            }
+
+            let emit_err = |fmt: &str, err: &query::QueryError| {
+                if fmt == "json" {
+                    println!("{}", err.format_json());
+                } else {
+                    eprint!("{}", err.format_text());
+                }
+                ExitCode::from(err.exit_code())
+            };
+
+            if let Some(message) = parse_err {
+                return emit_err(format, &query::QueryError::InvalidInput { message });
+            }
+            let Some(sym) = symbol else {
+                return emit_err(
+                    format,
+                    &query::QueryError::InvalidInput {
+                        message: format!("ERR:invalid_input:missing required <symbol> for zincos {cmd}"),
+                    },
+                );
+            };
+
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            let repo_root = if let Some(r) = repo_arg {
+                match security::validate_cli_path(&cwd, Path::new(r)) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return emit_err(
+                            format,
+                            &query::QueryError::InvalidInput {
+                                message: format!("ERR:invalid_input:{e}"),
+                            },
+                        );
+                    }
+                }
+            } else if let Some(idx_s) = idx_arg {
+                security::infer_repo_root_or_cwd(Path::new(idx_s))
+            } else {
+                cwd.clone()
+            };
+
+            let idx_path = if let Some(idx_s) = idx_arg {
+                let p = Path::new(idx_s);
+                if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                    return emit_err(
+                        format,
+                        &query::QueryError::InvalidInput {
+                            message: format!("ERR:invalid_input:path traversal rejected in -i '{idx_s}'"),
+                        },
+                    );
+                }
+                if p.exists() {
+                    if let Err(e) = security::validate_cli_path(&cwd, p) {
+                        return emit_err(
+                            format,
+                            &query::QueryError::InvalidInput {
+                                message: format!("ERR:invalid_input:{e}"),
+                            },
+                        );
+                    }
+                } else {
+                    let mut anc = p.parent();
+                    while let Some(dir) = anc.filter(|pp| !pp.as_os_str().is_empty()) {
+                        if dir.exists() {
+                            if let Err(e) = security::validate_cli_path(&cwd, dir) {
+                                return emit_err(
+                                    format,
+                                    &query::QueryError::InvalidInput {
+                                        message: format!("ERR:invalid_input:{e}"),
+                                    },
+                                );
+                            }
+                            break;
+                        }
+                        anc = dir.parent();
+                    }
+                }
+                p.to_path_buf()
+            } else if repo_arg.is_some() {
+                default_build_idx(&repo_root)
+            } else {
+                default_read_idx()
+            };
+
+            let repo_key = query::repo_key_for(&repo_root);
+            let graph = match query::load_or_build_sem_graph(&repo_root, &idx_path, &repo_key, rebuild) {
+                Ok(g) => g,
+                Err(e) => return emit_err(format, &e),
+            };
+            let qres = match cmd {
+                "relations" => query::query_relations(
+                    &graph,
+                    sym,
+                    &query::RelationsOpts {
+                        incoming,
+                        kind,
+                        limit,
+                    },
+                ),
+                "explain" => query::query_explain(
+                    &graph,
+                    sym,
+                    &query::ExplainOpts {
+                        target,
+                        kind,
+                        limit,
+                    },
+                ),
+                _ => query::query_sem_impact(&graph, sym, &query::SemImpactOpts { depth, limit }),
+            };
+            match qres {
+                Ok(r) => {
+                    if format == "json" {
+                        println!("{}", query::format_json(&r));
+                    } else {
+                        print!("{}", query::format_text(&r));
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => emit_err(format, &e),
+            }
         }
         "gain" => {
             print!("{}", tools::show_gain());

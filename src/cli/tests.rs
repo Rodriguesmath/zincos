@@ -357,6 +357,7 @@ fn b06_subcommand_help_covers_all_cli_commands() {
         "b", "build", "q", "query", "m", "map", "x", "extract", "ctx", "sim", "trace", "log",
         "sig", "loc", "impact", "f", "find", "g", "grep", "d", "diff", "anchor", "mem", "check",
         "s", "stats", "init", "serve", "brief", "mcp", "eval", "cf", "temporal", "gain",
+        "relations", "explain", "sem-impact",
     ] {
         let help = super::subcommand_help(cmd).unwrap_or_else(|| panic!("missing help for {cmd}"));
         assert!(help.starts_with("usage: zincos "), "bad help header for {cmd}: {help}");

@@ -212,13 +212,37 @@ fn cmd_grep_regex_in_repo(
     Ok(GrepOut { out, hits: total_hits, matches })
 }
 
+/// Metacharacters that are plain literals in default mode but regex syntax under `-E`.
+const LITERAL_METACHARS: &[char] = &['[', ']', '(', ')', '{', '}', '+', '*', '?', '^', '$'];
+
 fn looks_like_regex(pattern: &str) -> bool {
+    const SUPPORTED_ESC: &str = "dDwWsSbBtnr";
     const MARKERS: &[&str] = &[
         "\\s", "\\S", "\\d", "\\D", "\\w", "\\W", "\\b", "\\B", ".*", ".+", ".?",
     ];
-    MARKERS.iter().any(|m| pattern.contains(m))
-        || pattern.starts_with('^')
-        || pattern.ends_with('$')
+    if MARKERS.iter().any(|m| pattern.contains(m)) {
+        return true;
+    }
+    if pattern.starts_with('^') || pattern.ends_with('$') {
+        return true;
+    }
+    // Bare metacharacters are literal here: `[A-Z]+`, `(a|b)` and `a{2,3}` would otherwise miss
+    // silently with no hint at all.
+    if pattern.chars().any(|c| LITERAL_METACHARS.contains(&c)) {
+        return true;
+    }
+    // Unknown escapes (`\p{`, `\A`, `\x41`) match nothing in default mode.
+    let chars: Vec<char> = pattern.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if *c == '\\' {
+            if let Some(&n) = chars.get(i + 1) {
+                if n.is_ascii_alphabetic() && !SUPPORTED_ESC.contains(n) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn is_non_code_or_doc(p: &str) -> bool {

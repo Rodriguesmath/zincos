@@ -755,3 +755,46 @@ fn r_regex_unsupported_escapes_fail_loudly_instead_of_matching_nothing() {
     assert!(!rx.is_match("fooXbar"));
     assert!(SimpleRegex::compile(r"[\]]", true).unwrap().is_match("]"));
 }
+
+#[test]
+fn r_literal_zero_hit_hint_covers_bare_metacharacters_and_unknown_escapes() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let repo = std::env::temp_dir().join(format!("zincos_hint_{}_{nanos}", std::process::id()));
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("mod.rs"), "pub fn alpha() -> u32 { 1 }\n").unwrap();
+
+    for pat in ["a+", "[A-Z]+", "a{2,3}", "(alpha|beta)", r"\p{L}", "(?i)alpha"] {
+        let out = cmd_grep_in_repo(
+            &repo,
+            &repo,
+            pat,
+            &[PathBuf::from(".")],
+            &GrepOpts::default(),
+        )
+        .unwrap();
+        assert_eq!(out.hits, 0, "pattern '{pat}' unexpectedly matched");
+        assert!(
+            out.out.contains("pattern looks like regex; try -E"),
+            "missing -E hint for '{pat}':\n{}",
+            out.out
+        );
+    }
+
+    // A plain literal miss must stay quiet.
+    let plain = cmd_grep_in_repo(
+        &repo,
+        &repo,
+        "NOT_A_SYMBOL",
+        &[PathBuf::from(".")],
+        &GrepOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(plain.hits, 0);
+    assert!(!plain.out.contains("try -E"), "{}", plain.out);
+
+    let _ = fs::remove_dir_all(&repo);
+}

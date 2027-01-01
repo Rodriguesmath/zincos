@@ -1,6 +1,6 @@
 use super::policy::{
     is_sensitive_secret_file, repo_rel_path, resolve_contained_target, should_include_file,
-    should_traverse_dir,
+    should_traverse_dir, SkipStats,
 };
 #[cfg(test)]
 use super::policy::canonical_root_for_standalone;
@@ -65,6 +65,7 @@ pub(super) fn collect_search_files(
     seen_files: &mut HashSet<String>,
     out: &mut Vec<(String, PathBuf)>,
     max: usize,
+    stats: &mut SkipStats,
 ) {
     if out.len() >= max {
         return;
@@ -100,7 +101,11 @@ pub(super) fn collect_search_files(
                     continue;
                 }
                 subdirs.push((rel, canon_p));
-            } else if canon_p.is_file() && should_include_file(&canon_p, canon_name, hidden) {
+            } else if canon_p.is_file() {
+                if !should_include_file(&canon_p, canon_name, hidden) {
+                    stats.record(canon_name);
+                    continue;
+                }
                 if has_ig && is_gitignored(ignored, canon_name, &rel) {
                     continue;
                 }
@@ -117,8 +122,12 @@ pub(super) fn collect_search_files(
                 continue;
             }
             subdirs.push((rel, p));
-        } else if ft.is_file() && should_include_file(&p, name, hidden) {
+        } else if ft.is_file() {
             let Some(rel) = repo_rel_path(canon_root, &p) else { continue };
+            if !should_include_file(&p, name, hidden) {
+                stats.record(name);
+                continue;
+            }
             if has_ig && is_gitignored(ignored, name, &rel) {
                 continue;
             }
@@ -140,7 +149,7 @@ pub(super) fn collect_search_files(
             return;
         }
         if visited_dirs.insert(sub.clone()) {
-            collect_search_files(canon_root, &sub, ignored, hidden, visited_dirs, seen_files, out, max);
+            collect_search_files(canon_root, &sub, ignored, hidden, visited_dirs, seen_files, out, max, stats);
         }
     }
 }
@@ -231,6 +240,7 @@ pub fn cmd_find_in_repo_with_opts(
     let mut files = Vec::new();
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
     let mut seen_files: HashSet<String> = HashSet::new();
+    let mut skips = SkipStats::default();
     for (canon, rel) in &resolved_targets {
         if files.len() > MAX_GREP_FILES {
             break;
@@ -250,6 +260,7 @@ pub fn cmd_find_in_repo_with_opts(
                 &mut seen_files,
                 &mut files,
                 MAX_GREP_FILES + 1,
+                &mut skips,
             );
         }
     }
@@ -292,6 +303,9 @@ pub fn cmd_find_in_repo_with_opts(
     let mut foot = format!("-- {total} / {scanned} files");
     if capped {
         foot.push_str(&format!("; scan stopped at {MAX_GREP_FILES} files"));
+    }
+    if let Some(note) = skips.note() {
+        foot.push_str(&format!("; {note}"));
     }
     out.push_str(&foot);
     out.push('\n');

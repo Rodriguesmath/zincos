@@ -798,3 +798,66 @@ fn r_literal_zero_hit_hint_covers_bare_metacharacters_and_unknown_escapes() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn r_footer_reports_files_skipped_by_extension_in_literal_regex_and_find() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let repo = std::env::temp_dir().join(format!("zincos_skip_{}_{nanos}", std::process::id()));
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("keep.py"), "NEEDLE\n").unwrap();
+    fs::write(repo.join("skip.log"), "NEEDLE\n").unwrap();
+
+    let lit = cmd_grep_in_repo(
+        &repo,
+        &repo,
+        "NEEDLE",
+        &[PathBuf::from(".")],
+        &GrepOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(lit.hits, 1, "{}", lit.out);
+    assert!(
+        lit.out.contains("1 file skipped (unsupported extension)"),
+        "literal footer lost the skip note:\n{}",
+        lit.out
+    );
+
+    let rx = cmd_grep_in_repo(
+        &repo,
+        &repo,
+        "NEEDLE",
+        &[PathBuf::from(".")],
+        &GrepOpts {
+            regex: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rx.hits, 1, "{}", rx.out);
+    assert!(
+        rx.out.contains("1 file skipped (unsupported extension)"),
+        "regex footer lost the skip note:\n{}",
+        rx.out
+    );
+
+    let found = cmd_find_in_repo_with_opts(
+        &repo,
+        &repo,
+        "skip",
+        &[PathBuf::from(".")],
+        &FindOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(found.hits, 0, "{}", found.out);
+    assert!(
+        found.out.contains("1 file skipped (unsupported extension)"),
+        "find footer lost the skip note:\n{}",
+        found.out
+    );
+
+    let _ = fs::remove_dir_all(&repo);
+}

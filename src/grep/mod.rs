@@ -70,7 +70,7 @@ use find::collect_search_files;
 pub use policy::resolve_search_repo_root;
 pub(crate) use policy::{
     find_repo_root_ancestry, is_sensitive_secret_file, path_touches_git_internal, repo_rel_path,
-    resolve_contained_target, should_include_file, should_traverse_dir,
+    resolve_contained_target, should_include_file, should_traverse_dir, SkipStats,
 };
 #[cfg(test)]
 use policy::canonical_root_for_standalone;
@@ -99,6 +99,7 @@ fn cmd_grep_regex_in_repo(
 ) -> Result<GrepOut, String> {
     let single_file_mode = resolved_targets.len() == 1 && resolved_targets[0].0.is_file();
     let ignored = load_simple_gitignore(canon_root);
+    let mut skips = SkipStats::default();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut seen_rel: HashSet<String> = HashSet::new();
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
@@ -119,6 +120,7 @@ fn cmd_grep_regex_in_repo(
                 &mut batch_seen,
                 &mut batch,
                 MAX_GREP_FILES.saturating_sub(files.len()),
+                &mut skips,
             );
             for (r, p) in batch {
                 if (!opts.code_only || !Graph::is_noise_path(&r))
@@ -197,8 +199,15 @@ fn cmd_grep_regex_in_repo(
     if hit_trunc {
         notes.push(format!("capped at {hit_cap} hits/file (+Nh; -a for all)"));
     }
+    if let Some(note) = skips.note() {
+        notes.push(note);
+    }
     let foot = if total_hits == 0 {
-        format!("-- 0 hits / {scanned} files")
+        if notes.is_empty() {
+            format!("-- 0 hits / {scanned} files")
+        } else {
+            format!("-- 0 hits / {scanned} files; {}", notes.join("; "))
+        }
     } else if notes.is_empty() {
         format!("-- {total_hits} hits in {matched_files} / {scanned} files")
     } else {
@@ -338,11 +347,11 @@ pub fn cmd_grep_in_repo(
     let needle_bytes: Vec<&[u8]> = needles.iter().map(|s| s.as_bytes()).collect();
     let single_file_mode = resolved_targets.len() == 1 && resolved_targets[0].0.is_file();
     let mut scan_capped = false;
-    let (scanned, results): (usize, Vec<FileGrepRes>) = if single_file_mode {
+    let (scanned, results, skips): (usize, Vec<FileGrepRes>, SkipStats) = if single_file_mode {
         let (ref full, ref rel) = resolved_targets[0];
         let mut raw_buf = Vec::new();
         let r = grep_one_file(rel, full, true, &needles, &needle_bytes, all_ascii, opts, &mut raw_buf);
-        (1, vec![r])
+        (1, vec![r], SkipStats::default())
     } else {
         use std::sync::{Condvar, Mutex};
         let ignored = load_simple_gitignore(&canon_root);
@@ -380,6 +389,10 @@ pub fn cmd_grep_in_repo(
             capped: init_scanned >= MAX_GREP_FILES,
         });
         let cv = Condvar::new();
+        // Walkers run on scoped threads, so policy skips are counted with relaxed atomics and
+        // folded into the footer after the scope joins.
+        let skipped_unsearchable = std::sync::atomic::AtomicUsize::new(0);
+        let skipped_secret = std::sync::atomic::AtomicUsize::new(0);
         let workers = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1)
@@ -401,6 +414,8 @@ pub fn cmd_grep_in_repo(
             let handles: Vec<_> = (0..workers)
                 .map(|_| {
                     let st = &state;
+                    let su = &skipped_unsearchable;
+                    let ss = &skipped_secret;
                     let cv_r = &cv;
                     let ig = &ignored;
                     let root_ref = &canon_root;
@@ -412,6 +427,11 @@ pub fn cmd_grep_in_repo(
                         let mut local_files: Vec<(String, PathBuf)> = Vec::new();
                         let mut local_dirs: Vec<PathBuf> = Vec::new();
                         let mut raw_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+                        // Count a policy exclusion so the footer can explain an empty result.
+                        let record_skip = |name: &str| {
+                            let counter = if is_sensitive_secret_file(name) { ss } else { su };
+                            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        };
                         loop {
                             let dir = {
                                 let mut g = st.lock().unwrap();
@@ -463,9 +483,12 @@ pub fn cmd_grep_in_repo(
                                                 continue;
                                             }
                                             local_dirs.push(canon_p);
-                                        } else if canon_p.is_file()
-                                            && should_include_file(&canon_p, canon_name, opts.hidden)
-                                        {
+                                        } else if canon_p.is_file() {
+                                            if !should_include_file(&canon_p, canon_name, opts.hidden)
+                                            {
+                                                record_skip(canon_name);
+                                                continue;
+                                            }
                                             if has_ig && is_gitignored(ig, canon_name, &rel) {
                                                 continue;
                                             }
@@ -488,8 +511,12 @@ pub fn cmd_grep_in_repo(
                                             continue;
                                         }
                                         local_dirs.push(p);
-                                    } else if ft.is_file() && should_include_file(&p, name, opts.hidden) {
+                                    } else if ft.is_file() {
                                         let Some(rel) = repo_rel_path(root_ref, &p) else { continue };
+                                        if !should_include_file(&p, name, opts.hidden) {
+                                            record_skip(name);
+                                            continue;
+                                        }
                                         if has_ig && is_gitignored(ig, name, &rel) {
                                             continue;
                                         }
@@ -586,7 +613,11 @@ pub fn cmd_grep_in_repo(
                 ..Default::default()
             });
         }
-        (g.scanned, flat)
+        let skips = SkipStats {
+            secret: skipped_secret.load(std::sync::atomic::Ordering::Relaxed),
+            unsearchable: skipped_unsearchable.load(std::sync::atomic::Ordering::Relaxed),
+        };
+        (g.scanned, flat, skips)
     };
 
     let mut out = String::new();
@@ -665,6 +696,9 @@ pub fn cmd_grep_in_repo(
     }
     if large_skipped > 0 {
         notes.push(format!("{large_skipped} files >1MB skipped"));
+    }
+    if let Some(note) = skips.note() {
+        notes.push(note);
     }
     if !notes.is_empty() {
         foot.push_str(&format!("; {}", notes.join("; ")));

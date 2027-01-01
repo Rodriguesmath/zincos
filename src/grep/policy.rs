@@ -54,6 +54,43 @@ pub(crate) fn should_include_file(p: &Path, name: &str, hidden: bool) -> bool {
     is_searchable_file(p)
 }
 
+/// Counts of files excluded by policy during a walk. Without this, a directory scan that drops
+/// every candidate (`.log`, `.csv`, extensionless, secrets) prints `0 hits` and looks conclusive.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct SkipStats {
+    pub(crate) secret: usize,
+    pub(crate) unsearchable: usize,
+}
+
+impl SkipStats {
+    /// Records one excluded file (call only after `should_include_file` returned `false`).
+    pub(crate) fn record(&mut self, name: &str) {
+        if is_sensitive_secret_file(name) {
+            self.secret += 1;
+        } else {
+            self.unsearchable += 1;
+        }
+    }
+
+    /// Terse footer clause, or `None` when nothing was skipped.
+    pub(crate) fn note(&self) -> Option<String> {
+        let plural = |n: usize| if n == 1 { "file" } else { "files" };
+        match (self.unsearchable, self.secret) {
+            (0, 0) => None,
+            (u, 0) => Some(format!(
+                "{u} {} skipped (unsupported extension)",
+                plural(u)
+            )),
+            (0, s) => Some(format!("{s} secret {} excluded", plural(s))),
+            (u, s) => Some(format!(
+                "{u} {} skipped (unsupported extension); {s} secret {} excluded",
+                plural(u),
+                plural(s)
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn canonical_root_for_standalone(target: &Path) -> Result<PathBuf, String> {
     let canon = crate::security::canonicalize_clean(target)

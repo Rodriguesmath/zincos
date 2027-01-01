@@ -727,3 +727,31 @@ fn b05_context_marks_adjacent_matches_with_colon_in_literal_and_regex_and_m01_fi
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn r_regex_unsupported_escapes_fail_loudly_instead_of_matching_nothing() {
+    // `\p{L}`, `\x41`, `\A`, `\z` used to compile as bare literals, which guarantees 0 hits.
+    for bad in [r"\p{L}", r"\P{L}", r"\x41", r"\A", r"\z", r"\cA", r"\Z"] {
+        let err = match SimpleRegex::compile(bad, true) {
+            Ok(_) => panic!("expected compile error for '{bad}'"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("unsupported regex escape"),
+            "unexpected error for '{bad}': {err}"
+        );
+    }
+    // A negated shorthand cannot be expressed as a range set inside a class.
+    for bad in [r"[\D]", r"[\W]", r"[\S]"] {
+        let err = SimpleRegex::compile(bad, true).unwrap_err();
+        assert!(
+            err.contains("negated escape") && err.contains("character class"),
+            "unexpected error for '{bad}': {err}"
+        );
+    }
+    // Escaped metacharacters still mean the literal character.
+    let rx = SimpleRegex::compile(r"foo\.bar", true).unwrap();
+    assert!(rx.is_match("foo.bar"));
+    assert!(!rx.is_match("fooXbar"));
+    assert!(SimpleRegex::compile(r"[\]]", true).unwrap().is_match("]"));
+}

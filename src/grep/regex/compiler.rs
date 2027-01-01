@@ -2,6 +2,9 @@ use super::{
     NfaFrag, NfaPatch, NfaState, RxAtom, MAX_REGEX_GROUP_DEPTH, MAX_REGEX_STATES, UNPATCHED,
 };
 
+/// Escapes that stay literal inside a character class (`[\]]`, `[\-]`, ...).
+const CLASS_LITERAL_ESCAPES: &str = ".*+?()[]{}|^$\\/-";
+
 pub(super) struct RegexCompiler<'a> {
     pub(super) chars: Vec<char>,
     pub(super) pos: usize,
@@ -318,7 +321,16 @@ impl<'a> RegexCompiler<'a> {
             't' => RxAtom::Lit('\t'),
             'n' => RxAtom::Lit('\n'),
             'r' => RxAtom::Lit('\r'),
-            other => RxAtom::Lit(if self.ci { other.to_ascii_lowercase() } else { other }),
+            // Escaped metacharacters stay literal (rg-compatible subset).
+            '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' | '\\'
+            | '/' | '-' => RxAtom::Lit(esc),
+            // Anything else is silently treated as a literal by a naive fallback, which turns
+            // `\p{L}` / `\x41` / `\A` into a guaranteed 0-hit query. Fail loudly instead.
+            other => {
+                return Err(format!(
+                    "unsupported regex escape '\\{other}' (supported: \\d \\D \\w \\W \\s \\S \\t \\n \\r and escaped metacharacters)"
+                ))
+            }
         })
     }
 
@@ -356,7 +368,27 @@ impl<'a> RegexCompiler<'a> {
                         ranges.push(('\t', '\t'));
                         continue;
                     }
+                    'n' => {
+                        ranges.push(('\n', '\n'));
+                        continue;
+                    }
+                    'r' => {
+                        ranges.push(('\r', '\r'));
+                        continue;
+                    }
+                    // A negated shorthand cannot be expressed as a range set; fail loudly instead of
+                    // silently matching the literal letters 'D' / 'W' / 'S'.
+                    'D' | 'W' | 'S' => {
+                        return Err(format!(
+                            "negated escape '\\{esc}' is not supported inside a character class"
+                        ))
+                    }
                     other => {
+                        if !CLASS_LITERAL_ESCAPES.contains(other) {
+                            return Err(format!(
+                                "unsupported regex escape '\\{other}' in character class"
+                            ));
+                        }
                         let lo = other;
                         if self.peek() == Some('-') && self.chars.get(self.pos + 1) != Some(&']') {
                             self.next();

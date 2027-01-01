@@ -422,6 +422,30 @@ fn main() -> ExitCode {
                 eprintln!("E:usage: zincos loc \"<goal>\" [-i idx] [-n limit] [--coarse]");
                 return ExitCode::FAILURE;
             }
+            // Reject unknown flags instead of silently ignoring them: a typo (`--cascad 50`) used to
+            // degrade the query with no signal at all.
+            const LOC_VALUE_FLAGS: &[&str] = &["-i", "-n", "--cascade", "--casc-thresh", "--seen"];
+            const LOC_BOOL_FLAGS: &[&str] = &["--coarse", "--json", "--conf", "--exact"];
+            const LOC_USAGE: &str = "usage: zincos loc \"<goal>\" [-i idx] [-n limit] [--cascade n] [--casc-thresh f] [--seen p] [--coarse] [--conf] [--exact] [--json]";
+            let mut j = 2usize;
+            while j < args.len() {
+                let a = args[j].as_str();
+                if LOC_VALUE_FLAGS.contains(&a) {
+                    if args.get(j + 1).is_none() {
+                        eprintln!("E:missing value for {a}; {LOC_USAGE}");
+                        return ExitCode::FAILURE;
+                    }
+                    j += 2;
+                } else if LOC_BOOL_FLAGS.contains(&a) {
+                    j += 1;
+                } else if a.starts_with('-') && a.len() > 1 {
+                    eprintln!("E:unknown flag '{a}'; {LOC_USAGE}");
+                    return ExitCode::FAILURE;
+                } else {
+                    // Extra positional args stay tolerated (pre-existing behaviour).
+                    j += 1;
+                }
+            }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
@@ -450,6 +474,10 @@ fn main() -> ExitCode {
                         println!("{{\"query\":\"{}\",\"results\":[{}],\"low_conf\":{low}}}", json_esc(&args[1]), items.join(","));
                     } else {
                         print!("{out}");
+                        if out.trim() == "0hit" {
+                            // Bare `0hit` reads as "the code does not exist"; name the next step.
+                            println!("-- no term matched the index; try `zincos g \"<pattern>\"`");
+                        }
                     }
                     ExitCode::SUCCESS
                 }

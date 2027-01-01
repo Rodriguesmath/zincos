@@ -2,6 +2,16 @@
 
 All notable changes to `zincos` are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **`zincos g -E`: unsupported escapes now fail loudly instead of matching nothing.** `\p{L}`, `\P{L}`, `\x41`, `\A`, `\z`, `\cA`, `\Z` and friends were compiled as bare literals (e.g. `\p` → `p`), so a valid-looking regex silently returned `0 hits`. They now return `ERR:unsupported regex escape '\X' (supported: ...)`. Escaped metacharacters (`\.`, `\*`, `\@`, `\\`, `\/`, `\-`, ...) keep their literal meaning.
+- **`zincos g -E`: negated shorthands inside a character class are rejected.** `[\D]`, `[\W]`, `[\S]` were folded into a literal `D`/`W`/`S`; they now error with `negated escape '\D' is not supported inside a character class`.
+- **`zincos g` (literal mode): the `-E` hint covers bare metacharacters.** The hint fired only for `\d`/`\b`/`^`/`$`/`.*`, so `a+`, `[A-Z]+`, `a{2,3}`, `(alpha|beta)`, `(?i)x` and `\p{...}` returned a bare `0 hits` with no explanation. The detector now also flags `[ ] ( ) { } + * ? ^ $` and unknown backslash escapes, while plain literal misses stay quiet.
+- **Search footers report files skipped by policy.** Directory scans silently dropped `.log`, `.csv`, `.tsv`, `.out`, `.err`, `.conf` and extensionless files, so `8 hits / 8 files` looked complete when 6 files were never opened. `g`, `g -E` and `f` now append `N files skipped (unsupported extension)` / `N secret files excluded`, which also explains `0 hits / 0 files` on log directories.
+- **`zincos loc`: unknown flags are rejected.** A typo such as `--cascad 50` was ignored with no signal; it now prints `ERR:unknown flag` plus usage and exits non-zero. All existing flags (`-i`, `-n`, `--cascade`, `--casc-thresh`, `--seen`, `--coarse`, `--conf`, `--exact`, `--json`) behave as before.
+- **`zincos loc`: a bare `0hit` now names the next step** (`-- no term matched the index; try zincos g "<pattern>"`), matching the guidance already emitted by `serve`/`brief`.
+
 ## [1.7.0] — 2026-12-27 (Release Hardening — Pending Commit/Tag)
 
 ### Added

@@ -76,12 +76,10 @@ fn no_answer_carries_an_absolute_path_for_a_file_under_the_cwd() {
 /// whose methods live in the following `impl` as running to the end of the file.
 #[test]
 fn every_signature_range_is_inside_the_file_and_never_one_line() {
-    let (root, scratch, idx) = fixture("ranges");
-    let idx_s = idx.to_string_lossy().to_string();
-    let (_code, stdout, stderr) = run(
-        &root,
-        &["sig", "src/grep/regex/compiler.rs", "-i", idx_s.as_str()],
-    );
+    let (root, scratch, _idx) = fixture("ranges");
+    // `sig` reads files, not an index: passing `-i` here used to be swallowed as a file name
+    // and answered `E:-i: path not found`, which this test never looked at.
+    let (_code, stdout, stderr) = run(&root, &["sig", "src/grep/regex/compiler.rs"]);
     assert!(!stdout.is_empty(), "stderr={stderr}");
     let total: usize = stdout
         .lines()

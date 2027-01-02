@@ -2,9 +2,14 @@
 
 All notable changes to `zincos` are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.7.0] — 2027-01-02
 
 ### Added
+- **Experimental Conservative Semantic Graph (`src/semantic/`, `<idx>.sem`):** deterministic `ZSEM` sidecar (`SEM_MAGIC = b"ZSEM1\0"`, `SEM_SCHEMA_VER = 2`) with canonical symbol identity (`SymbolIdentity`), typed edges (`EdgeKind`, `EvidenceKind`, `ResolutionKind`), strict provenance validation, `UnresolvedRef`, and atomic writes (`tmp + sync_all + rename`).
+- **Conservative Rust & C Subset:** Rust traits/impls/ownership, method calls and dispatch (`&dyn Trait` / generic bounds → `POSSIBLE_TARGET`/`AMBIGUOUS`, never promoted to `EXACT`), C `struct`/`typedef struct` fields and function pointers, direct callback assignments, simple registration calls, and indirect call candidates.
+- **3 New CLI Subcommands:** `relations <sym> [--incoming] [--format json]`, `explain <sym> [--target s] [--format json]`, and `sem-impact <sym> [--depth d] [--format json]` (semantic graph blast radius — distinct from existing git-diff `impact`).
+- **3 New MCP Tools (total `16`):** `zincos_relations`, `zincos_explain`, and `zincos_sem_impact` (distinct from existing git-diff `zincos_impact`), routed through the unified `src/security.rs` repo/session gate.
+- **Packaging Whitelist (`Cargo.toml` `include`):** explicit whitelist preventing `bench_out/`, local indexes, `.sem` sidecars, caches, and logs from entering the crate tarball.
 - **Ranking regression gate in `cargo test`.** 35 golden queries over this repository (`tests/fixtures/golden_queries.jsonl`) run through `zincos eval` against a throwaway index; the suite fails when `Any@1` drops below `57.0%` or `Any@5` below `82.0%` (measured baseline: `65.7%` / `88.6%`, `MRR 0.7583`). Until now no retrieval metric was asserted anywhere in CI.
 
 ### Changed
@@ -19,15 +24,6 @@ All notable changes to `zincos` are documented here. This project follows [Seman
 - **Search footers report files skipped by policy.** Directory scans silently dropped `.log`, `.csv`, `.tsv`, `.out`, `.err`, `.conf` and extensionless files, so `8 hits / 8 files` looked complete when 6 files were never opened. `g`, `g -E` and `f` now append `N files skipped (unsupported extension)` / `N secret files excluded`, which also explains `0 hits / 0 files` on log directories.
 - **`zincos loc`: unknown flags are rejected.** A typo such as `--cascad 50` was ignored with no signal; it now prints `ERR:unknown flag` plus usage and exits non-zero. All existing flags (`-i`, `-n`, `--cascade`, `--casc-thresh`, `--seen`, `--coarse`, `--conf`, `--exact`, `--json`) behave as before.
 - **`zincos loc`: a bare `0hit` now names the next step** (`-- no term matched the index; try zincos g "<pattern>"`), matching the guidance already emitted by `serve`/`brief`.
-
-## [1.7.0] — 2026-12-27 (Release Hardening — Pending Commit/Tag)
-
-### Added
-- **Experimental Conservative Semantic Graph (`src/semantic/`, `<idx>.sem`):** deterministic `ZSEM` sidecar (`SEM_MAGIC = b"ZSEM1\0"`, `SEM_SCHEMA_VER = 2`) with canonical symbol identity (`SymbolIdentity`), typed edges (`EdgeKind`, `EvidenceKind`, `ResolutionKind`), strict provenance validation, `UnresolvedRef`, and atomic writes (`tmp + sync_all + rename`).
-- **Conservative Rust & C Subset:** Rust traits/impls/ownership, method calls and dispatch (`&dyn Trait` / generic bounds → `POSSIBLE_TARGET`/`AMBIGUOUS`, never promoted to `EXACT`), C `struct`/`typedef struct` fields and function pointers, direct callback assignments, simple registration calls, and indirect call candidates.
-- **3 New CLI Subcommands:** `relations <sym> [--incoming] [--format json]`, `explain <sym> [--target s] [--format json]`, and `sem-impact <sym> [--depth d] [--format json]` (semantic graph blast radius — distinct from existing git-diff `impact`).
-- **3 New MCP Tools (total `16`):** `zincos_relations`, `zincos_explain`, and `zincos_sem_impact` (distinct from existing git-diff `zincos_impact`), routed through the unified `src/security.rs` repo/session gate.
-- **Packaging Whitelist (`Cargo.toml` `include`):** explicit whitelist preventing `bench_out/`, local indexes, `.sem` sidecars, caches, and logs from entering the crate tarball.
 
 ### Compatibility & Frozen Baseline
 - `Z2C`/`ZINV3`/`ZBND1` formats and ranking (`BM25`/`DQP`/`PPR`) are **untouched**; ranking integration is deferred to `v1.8`.

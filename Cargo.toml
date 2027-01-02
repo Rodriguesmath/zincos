@@ -2,6 +2,7 @@
 name = "zincos"
 version = "1.7.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Deterministic, zero-LLM codebase graph indexer and hybrid localization engine"
 license = "MIT"
 repository = "https://github.com/Rodriguesmath/zincos"
@@ -16,7 +17,8 @@ include = [
     "/CHANGELOG.md",
     "/CITATION.cff",
     "/src/**/*.rs",
-    "/tests/fixtures/reliability/**",
+    "/tests/*.rs",
+    "/tests/fixtures/**",
 ]
 
 [profile.release]

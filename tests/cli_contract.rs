@@ -651,3 +651,44 @@ fn impact_names_the_symbol_a_rename_orphaned() {
 const INITIAL_LIB: &str =
     "pub fn helper(x: u32) -> u32 {\n    x + 1\n}\n\npub fn caller() -> u32 {\n    helper(1)\n}\n";
 const RENAMED_LIB: &str = "pub fn helper_v2(x: u32) -> u32 {\n    x + 1\n}\n\npub fn caller() -> u32 {\n    helper(1)\n}\n";
+
+/// A model that hits `E:load: no index ... run zincos b .` spends two turns before it can ask
+/// its question, while the MCP server has always built the index on first use. The CLI now
+/// does the same -- for the default path only, since an explicit `-i` that does not exist is
+/// the caller's own file to fix.
+#[test]
+fn the_first_loc_in_a_git_repo_builds_the_index_instead_of_failing() {
+    let dir = std::env::temp_dir().join(format!("zincos_autobuild_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "pub fn parse_args() -> u8 {\n    0\n}\n",
+    )
+    .unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(&dir)
+            .output()
+            .is_ok_and(|o| o.status.success()),
+        "git init required"
+    );
+
+    let (code, out, err) = run(&dir, &["loc", "parse args"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("src/main.rs -> f:parse_args@1"),
+        "the first call must answer, not fail: {out}{err}"
+    );
+    assert!(
+        dir.join(".zincos/idx").is_file(),
+        "the index must exist after the answer"
+    );
+
+    // An explicit path is not built: the caller named a file that is not there.
+    let (code, out, err) = run(&dir, &["loc", "parse args", "-i", "nope.idx"]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert!(err.contains("no index at nope.idx"), "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

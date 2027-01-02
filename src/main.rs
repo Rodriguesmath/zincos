@@ -44,6 +44,39 @@ pub(crate) fn default_build_idx(root: &Path) -> PathBuf {
     }
 }
 
+/// Build the default index on first use when the tree is a git repository.
+///
+/// The MCP server already does this (`ensure_mcp_idx`), so a model that talks to the tool
+/// through MCP never sees `no index`, while the same model on the CLI spends two turns on
+/// `E:load: no index ... run zincos b .` before it can ask its question. The build is
+/// incremental and measured in hundreds of milliseconds, and it only happens for the default
+/// path: an explicit `-i /tmp/x.idx` that does not exist is the caller's business.
+fn autobuild_default_idx(idx: &Path) {
+    if idx.exists() || idx != default_read_idx() {
+        return;
+    }
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if !root.join(".git").exists() {
+        return;
+    }
+    if let Some(parent) = idx.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let inv = PathBuf::from(format!("{}.inv", idx.display()));
+    let t0 = std::time::Instant::now();
+    let g = crate::scan::scan_dir_with_inv(&root, Some(&inv));
+    if g.save(idx).is_ok() {
+        eprintln!(
+            "# built {} ({} files, {}ms)",
+            idx.display(),
+            g.files,
+            t0.elapsed().as_millis()
+        );
+    }
+}
+
 pub(crate) fn default_read_idx() -> PathBuf {
     let git_idx = Path::new(GIT_IDX);
     if git_idx.is_file() {
@@ -355,6 +388,7 @@ fn main() -> ExitCode {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
+            autobuild_default_idx(&idx);
             let limit = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
@@ -504,6 +538,7 @@ fn main() -> ExitCode {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
+            autobuild_default_idx(&idx);
             let limit = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(8);
@@ -833,6 +868,7 @@ fn main() -> ExitCode {
         }
         "serve" => {
             let idx = idx_path_arg(&args[1..]);
+            autobuild_default_idx(&idx);
             let stdio = args[1..].iter().any(|a| a == "--stdio");
             let batch_file = find_flag(&args[1..], "--batch").map(PathBuf::from);
             let threads = find_flag(&args[1..], "--threads")
@@ -883,6 +919,7 @@ fn main() -> ExitCode {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
+            autobuild_default_idx(&idx);
             let limit = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(3);
@@ -901,6 +938,7 @@ fn main() -> ExitCode {
         }
         "mcp" => {
             let idx = idx_path_arg(&args[1..]);
+            autobuild_default_idx(&idx);
             match serve::serve_mcp(&idx) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {

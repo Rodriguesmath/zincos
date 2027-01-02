@@ -111,6 +111,15 @@ pub fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) ->
         let t = raw.trim();
         let is_doc = match lang {
             Lang::Rs => t.starts_with("///") || t.starts_with("#["),
+            // Ruby documents a method with `#` above it; a shebang and the magic comments a
+            // file opens with are about the file, not the item below them.
+            Lang::Ruby => {
+                t.starts_with('#')
+                    && !t.starts_with("#!")
+                    && !t.starts_with("# frozen_string_literal")
+                    && !t.starts_with("# encoding")
+                    && !t.starts_with("# -*-")
+            }
             // Go, Java, TS, C#, Kotlin and Swift document with `//` right above the item, the
             // same way Rust uses `///`; missing those lines hides the only sentence that says
             // what the symbol is for.
@@ -124,14 +133,17 @@ pub fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) ->
         if !is_doc {
             break;
         }
-        let body = t
-            .trim_start_matches("/**")
-            .trim_start_matches("/*!")
-            .trim_start_matches("///")
-            .trim_start_matches("//")
-            .trim_start_matches('*')
-            .trim_end_matches("*/")
-            .trim();
+        let body = match lang {
+            Lang::Ruby => t.trim_start_matches('#').trim(),
+            _ => t
+                .trim_start_matches("/**")
+                .trim_start_matches("/*!")
+                .trim_start_matches("///")
+                .trim_start_matches("//")
+                .trim_start_matches('*')
+                .trim_end_matches("*/")
+                .trim(),
+        };
         if !body.is_empty() {
             text = Some(body.to_string());
         }
@@ -867,6 +879,20 @@ mod doc_tests {
         // Rust keeps `//` out of the doc: only `///` documents there.
         let rust_plain = vec!["// just a note", "pub fn f() {}"];
         assert_eq!(doc_summary_before(&rust_plain, 2, Some(Lang::Rs)), None);
+
+        // Ruby documents a method with `#` above it.
+        let rb = vec![
+            "# Close the handle and flush pending writes.",
+            "# Safe to call twice.",
+            "def close",
+        ];
+        assert_eq!(
+            doc_summary_before(&rb, 3, Some(Lang::Ruby)).as_deref(),
+            Some("Close the handle and flush pending writes.")
+        );
+        // A shebang is not a doc comment for the method below it.
+        let shebang = vec!["#!/usr/bin/env ruby", "def f", "end"];
+        assert_eq!(doc_summary_before(&shebang, 2, Some(Lang::Ruby)), None);
     }
 }
 

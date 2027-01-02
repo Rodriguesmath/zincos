@@ -183,12 +183,14 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
             return Err("bad path query".to_string());
         }
         let mut terminals = Vec::with_capacity(parts.len());
+        let mut raws: Vec<&str> = Vec::with_capacity(parts.len());
         for p in parts {
             terminals.push(from_b36(p).ok_or_else(|| {
                 format!(
                     "bad terminal id '{p}': a terminal is the base36 id in the first field of a q answer (e.g. '3yi~7ja')"
                 )
             })?);
+            raws.push(p);
         }
         if terminals.len() == 2 {
             match g.shortest_path(terminals[0], terminals[1]) {
@@ -201,7 +203,10 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
                     out.push_str(&fmt_subgraph(g, &nodes, &edges));
                     return Ok(out);
                 }
-                None => return Ok("0path\n".to_string()),
+                None => {
+                    let pairs: Vec<(u32, &str)> = terminals.iter().copied().zip(raws).collect();
+                    return Ok(zero_path_note(g, &pairs));
+                }
             }
         }
         // Greedy Steiner connector (G-Retriever-inspired)
@@ -241,7 +246,8 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
             }
         }
         if tree_nodes.len() <= 1 {
-            return Ok("0path\n".to_string());
+            let pairs: Vec<(u32, &str)> = terminals.iter().copied().zip(raws).collect();
+            return Ok(zero_path_note(g, &pairs));
         }
         let mut out = if any_undir {
             "~u\n".to_string()
@@ -510,6 +516,37 @@ fn split_limit(s: &str, default: usize) -> (&str, usize) {
 /// Compress repeated directory/file paths using a tiny header table:
 ///   p0=dir/sub/
 ///   id:K:name@p0file#line
+/// A path query that finds nothing says why, and what to type instead.
+///
+/// `0path` alone is four bytes answering "no" without saying whether the ids exist at all,
+/// which leaves the caller to guess between a typo, a stale index and a graph that never had
+/// the edge -- and the third case is the one where the literal scan is the answer.
+fn zero_path_note(g: &Graph, pairs: &[(u32, &str)]) -> String {
+    for &(id, raw) in pairs {
+        if id as usize >= g.nodes.len() {
+            return format!(
+                "0path (id {raw} is not in this index; ids are positional and change when the index is rebuilt, so copy the first field of a fresh q answer)\n"
+            );
+        }
+    }
+    let named: Vec<String> = pairs
+        .iter()
+        .map(|&(id, _)| g.nodes[id as usize].name.clone())
+        .collect();
+    let names = named.join(" and ");
+    if named.len() == 2 {
+        return format!(
+            "0path (no edge chain joins {names}, directed or undirected; `zincos g \"{a}|{b}\"` finds a file that names both)\n",
+            a = named[0],
+            b = named[1],
+        );
+    }
+    format!(
+        "0path (no edge chain joins {names}; `zincos g \"{n}\"` finds the files that name them)\n",
+        n = named.join("|")
+    )
+}
+
 pub fn fmt_nodes(g: &Graph, ids: &[u32], with_degree: bool) -> String {
     if ids.is_empty() {
         return String::new();
@@ -645,6 +682,30 @@ mod tests {
         assert!(t1.contains(&"v2".to_string()));
         let t2 = split_ident_tokens("parse_go_imports");
         assert_eq!(t2, vec!["parse", "go", "imports"]);
+    }
+
+    /// A path query that finds nothing has to separate "these ids are not in this index"
+    /// from "both exist and no edge chain joins them", because only the second one means the
+    /// literal scan is the next call.
+    #[test]
+    fn a_zero_path_says_which_kind_of_nothing_it_is() {
+        let mut g = Graph::default();
+        let a = g.add_node(Kind::File, "brief".into(), "src/tools/brief.rs".into(), 1);
+        let b = g.add_node(Kind::File, "loc".into(), "src/tools/loc.rs".into(), 1);
+
+        let disconnected = zero_path_note(&g, &[(a, "3yi"), (b, "7ja")]);
+        assert!(disconnected.starts_with("0path (no edge chain joins brief and loc"));
+        assert!(
+            disconnected.contains("zincos g \"brief|loc\""),
+            "must hand over the scan: {disconnected}"
+        );
+
+        let stale = zero_path_note(&g, &[(a, "3yi"), (999, "zzz")]);
+        assert!(
+            stale.contains("id zzz is not in this index"),
+            "must name the missing id: {stale}"
+        );
+        assert!(stale.contains("fresh q answer"), "{stale}");
     }
 
     #[test]

@@ -1,0 +1,116 @@
+src/main.rs#55-174 (main) [lean,truncated]
+55|fn main() -> ExitCode {
+56|  #[cfg(unix)]
+57|  restore_sigpipe();
+58|  let args: Vec<String> = env::args().skip(1).collect();
+59|  if args.is_empty() {
+60|    print_help();
+61|    return ExitCode::SUCCESS;
+62|  }
+64|  let before_dashdash = match args[1..].iter().position(|a| a == "--") {
+65|    Some(pos) => &args[1..1 + pos],
+66|    None => &args[1..],
+67|  };
+68|  if before_dashdash.iter().any(|a| a == "-h" || a == "--help") {
+69|    if let Some(help) = subcommand_help(&args[0]) {
+70|      println!("{help}");
+71|      return ExitCode::SUCCESS;
+72|    }
+73|  }
+75|  match args[0].as_str() {
+76|    "b" | "build" => {
+77|      let (root, out_path, force) = match parse_build_args(&args[1..]) {
+78|        Ok(v) => v,
+79|        Err(e) => {
+80|          eprintln!("ERR: {e}");
+81|          return ExitCode::from(2);
+82|        }
+83|      };
+84|      let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+85|      if let Err(e) = security::validate_cli_path(&cwd, &root) {
+86|        eprintln!("ERR: {e}");
+87|        return ExitCode::from(2);
+88|      }
+89|      let t0 = Instant::now();
+90|      let mt_path = PathBuf::from(format!("{}.mtimes", out_path.display()));
+91|      let inv_path = PathBuf::from(format!("{}.inv", out_path.display()));
+92|      let bnd_path = serve::bundle_path_for(&out_path);
+93|      let cur_manifest = format!(
+94|        "{}{}",
+95|        security::format_mtimes_header(&root, INDEX_SCHEMA_VER),
+96|        intel::compute_manifest(&root)
+97|      );
+98|      if !force && out_path.is_file() && mt_path.is_file() && inv_path.is_file() && bnd_path.is_file() {
+99|        if let Ok(prev) = fs::read_to_string(&mt_path) {
+100|          if prev == cur_manifest {
+101|            if let Ok(g) = Graph::load(&out_path) {
+102|              let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+103|              println!(
+104|                "UP2DATE N{} E{} F{} {}B {}ms",
+  ...[+3L sim]
+108|                bytes,
+109|                t0.elapsed().as_millis()
+110|              );
+111|              return ExitCode::SUCCESS;
+112|            }
+113|          }
+114|        }
+115|      }
+116|      let g = scan::scan_dir_with_inv(&root, Some(&inv_path));
+117|      if let Err(e) = g.save(&out_path) {
+118|        eprintln!("E:save:{e}");
+119|        return ExitCode::FAILURE;
+120|      }
+121|      let hist_path = PathBuf::from(format!("{}.hist", out_path.display()));
+122|      intel::build_hist_index(&root, &hist_path);
+123|      if let Err(e) = serve::write_bundle(&out_path) {
+124|        let _ = fs::remove_file(serve::bundle_path_for(&out_path));
+125|        eprintln!("W:bundle:{e}");
+126|      }
+127|      let _ = fs::write(&mt_path, cur_manifest);
+128|      let bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+129|      println!(
+130|        "N{} E{} F{} {}B {}ms",
+  ...[+3L sim]
+134|        bytes,
+135|        t0.elapsed().as_millis()
+136|      );
+137|      ExitCode::SUCCESS
+138|    }
+139|    "q" | "query" => {
+140|      if args.len() < 2 {
+141|        eprintln!("E:missing query");
+142|        return ExitCode::FAILURE;
+143|      }
+144|      let idx = find_flag(&args[1..], "-i")
+145|        .map(PathBuf::from)
+146|        .unwrap_or_else(default_read_idx);
+147|      let expr = &args[1];
+148|      let g = match Graph::load(&idx) {
+149|        Ok(g) => g,
+150|        Err(e) => {
+151|          if e.kind() == std::io::ErrorKind::NotFound {
+152|            eprintln!("E:load:{e} (hint: run 'zincos b' to build the index)");
+153|          } else {
+154|            eprintln!("E:load:{e}");
+155|          }
+156|          return ExitCode::FAILURE;
+157|        }
+158|      };
+159|      match dsl::eval(&g, expr) {
+160|        Ok(out) => {
+161|          print!("{out}");
+162|          ExitCode::SUCCESS
+163|        }
+164|        Err(e) => {
+165|          eprintln!("E:{e}");
+166|          ExitCode::FAILURE
+167|        }
+168|      }
+169|    }
+170|    "m" | "map" => {
+171|      let target = args
+172|        .get(1)
+173|        .filter(|s| !s.starts_with('-'))
+174|        .map(PathBuf::from)
+  ...[truncated at 120L; full L55-L923]

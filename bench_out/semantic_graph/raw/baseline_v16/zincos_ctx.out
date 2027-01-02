@@ -1,0 +1,38 @@
+CTX:build inverted index [U-shape,1200t]
+@ scripts/bench_agent_tasks.py
+  9w:C@48 class StepResult:
+  9x:C@56 class ArmResult:
+  9y:C@71 class StatefulResult:
+  9z:f@95 def tokenize_batch(texts: list[str]) -> tuple[str, list[int]]:
+@ src/intel/hist.rs
+  g1:f@7 pub(super) fn is_hist_stop(t: &str) -> bool
+  5q:f@25 pub fn build_hist_index(root: &Path, hist_path: &Path)
+  9m:f@141 pub fn query_hist_boost(hist_path: &Path, query: &str, seeds: &[&str]) -> Vec<(String, f32)>
+  3s:f@149 pub fn query_hist_boost_str(raw: &str, query: &str, seeds: &[&str]) -> Vec<(String, f32)>
+@ scripts/rerank_pipe.py
+  9t:f@13 def build_prompt(query, candidates):
+  hf:f@27 def main():
+@ src/main.rs
+  j5:f@28 fn restore_sigpipe()
+  j6:f@30 fn signal(sig: i32, handler: usize) -> usize;
+  57:f@38 pub(crate) fn default_build_idx(root: &Path) -> PathBuf
+  95:f@46 pub(crate) fn default_read_idx() -> PathBuf
+@ src/serve/bundle.rs
+  3x:f@14 pub fn bundle_path_for(idx_path: &Path) -> PathBuf
+  3v:f@19 pub fn sock_path_for(idx_path: &Path) -> PathBuf
+  3z:f@24 pub fn write_bundle(idx_path: &Path) -> io::Result<PathBuf>
+  h6:C@82 pub struct BundleSpans
+@ src/session/mod.rs
+  6h:f@38 pub fn fnv1a64_bytes(parts: &[&[u8]]) -> u64
+  fg:C@58 pub struct IndexGeneration(pub u64);
+  da:C@63 pub struct SessionId(pub u64);
+  fh:C@68 pub struct ResponseSeq(pub u64);
+DEPS:
+  load@src/graph/codec.rs#312
+  load@src/serve/bundle.rs#215
+  summary@src/session/ledger.rs#439
+  split_ident_tokens@src/dsl.rs#222
+  default@src/serve/bundle.rs#468
+  default@src/session/ledger.rs#98
+TGT:cargo test
+AGG: 6f 10c 0t

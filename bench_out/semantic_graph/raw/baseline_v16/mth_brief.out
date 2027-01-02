@@ -1,0 +1,41 @@
+LOC:
+lakehouse/src/pipeline/extractors/downloaders/base.py -> C:HttpDownloader@16, f:__init__@21, f:can_download@27, f:_ensure_auth_headers@31, f:_get@53
+runtime/lightrag/api/auth.py -> C:TokenPayload@18, C:AuthHandler@25, f:__init__@26, f:verify_password@66, f:create_token@83
+runtime/lightrag_webui/src/features/LoginPage.tsx -> f:LoginPage@15
+runtime/lightrag_webui/src/App.tsx -> f:App@24
+runtime/lightrag_webui/src/stores/state.ts -> t:BackendState@7, t:AuthState@28, f:useBackendStateStoreBase@47, f:initAuthState@242, f:useAuthStore@281
+-- low conf (top=0.82); try zincos g
+
+SLICE (lakehouse/src/pipeline/extractors/downloaders/base.py:31):
+/home/rodrigues/Documentos/mytrustyhealth/lakehouse/src/pipeline/extractors/downloaders/base.py#31-51 (_ensure_auth_headers) [lean,hint:auth session]
+31|  def _ensure_auth_headers(self, request: DownloadRequest, headers: dict[str, str]) -> None:
+32|    """Inject Authorization header for configured auth mechanisms."""
+33|    auth = request.auth or {}
+34|    if auth.get("type") == "oauth2_client_credentials":
+35|      with self._auth_lock:
+36|        if not self._oauth2_token:
+37|          token_url = auth["token_url"]
+38|          client_id = auth.get("client_id")
+39|          client_secret = auth.get("client_secret")
+40|          scope = auth.get("scope", "basic")
+41|          token_resp = self.session.post(
+42|            token_url,
+43|            data={"grant_type": "client_credentials", "scope": scope},
+44|            auth=(client_id, client_secret),
+45|            headers={"User-Agent": DEFAULT_USER_AGENT},
+46|            timeout=request.timeout_seconds,
+47|          )
+48|          token_resp.raise_for_status()
+49|          self._oauth2_token = token_resp.json().get("access_token")
+50|        if self._oauth2_token:
+51|          headers["Authorization"] = f"Bearer {self._oauth2_token}"
+
+SIG (lakehouse/src/pipeline/extractors/downloaders/base.py):
+/home/rodrigues/Documentos/mytrustyhealth/lakehouse/src/pipeline/extractors/downloaders/base.py 122L [sig]
+L16:C: class HttpDownloader(BaseDownloader):
+L21:f: def __init__(self, session: Any) -> None:
+L27:f: def can_download(self, request: DownloadRequest) -> bool:
+L31:f: def _ensure_auth_headers(self, request: DownloadRequest, headers: dict[str, str]) -> None:
+L53:f: def _get( self, request: DownloadRequest, params: dict[str, Any] | None = None, url_override: str | None = None, ) -> Any:
+L94:f: def _not_modified_payload( request: DownloadRequest, response: Any, ) -> DownloadedPayload | None:
+L113:f: def _get_nested(data: Any, path: str) -> Any:

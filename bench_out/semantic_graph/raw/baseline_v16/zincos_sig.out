@@ -1,0 +1,6 @@
+src/main.rs 924L [sig]
+L28:f: fn restore_sigpipe()
+L30:f: fn signal(sig: i32, handler: usize) -> usize;
+L38:f: pub(crate) fn default_build_idx(root: &Path) -> PathBuf
+L46:f: pub(crate) fn default_read_idx() -> PathBuf
+L55:f: fn main() -> ExitCode

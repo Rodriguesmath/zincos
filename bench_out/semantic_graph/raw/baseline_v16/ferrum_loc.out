@@ -1,0 +1,8 @@
+crates/player-engine/src/lib.rs -> f:malloc_trim@23, f:reclaim_process_memory@26, f:audio_snapshot@944, f:play@1000, f:set_audio_track@1075
+app/src/actions.rs -> t:ProviderRef@19, f:for_url@25, f:back_target@282, f:handle_back@1020, f:play_spotlight_flow@1764
+crates/app-core/src/storage.rs -> f:default_true@7, C:AppSettings@12, f:default@27, f:record_playback@96, f:get_playback_record@101
+crates/storage/src/lib.rs -> C:SqliteStorage@24, f:open@30, f:playback_row@171, f:record_playback@394, f:get_playback_record@438
+crates/app-core/src/input.rs -> t:SemanticAction@17, f:all@53, f:label@87, f:fmt@123, t:NormalizedInput@134
+app/src/main.rs -> f:main@30, f:FcInit@34, f:db_path@607, f:open_storage_with_recovery@618, f:db_path_for@648
+crates/app-core/src/player.rs -> t:PlayerState@7, C:PlayerEngine@17, f:load@18, f:play@19, f:set_audio_track@25
+crates/app-core/src/models.rs -> C:AddonManifest@7, C:CatalogDef@30, C:ExtraProp@39, C:MetaItem@50, C:PlaybackRecord@139

@@ -230,8 +230,8 @@ impl SimpleRegex {
         let at_end = next_char.is_none();
         let at_wb = Self::is_word_char(c) != next_char.is_some_and(Self::is_word_char);
         let mut next = BitSet512::new();
-        for word_idx in 0..self.word_count {
-            let mut w = cur.0[word_idx];
+        for (word_idx, &word) in cur.0.iter().take(self.word_count).enumerate() {
+            let mut w = word;
             while w != 0 {
                 let bit = w.trailing_zeros() as usize;
                 w &= w - 1;

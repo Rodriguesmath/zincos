@@ -1,0 +1,6 @@
+# Toolchain pinned deliberately: the clippy gate runs with `-D warnings`, so a new
+# stable release must not turn the pipeline red without a code change. Bump this
+# file and `.github/workflows/ci.yml` together, fix the new lints, and land it.
+[toolchain]
+channel = "1.101.0"
+components = ["clippy", "rustfmt"]

@@ -298,6 +298,9 @@ pub fn cmd_log(input_path: Option<&str>, max_lines: usize) -> Result<String, Str
 }
 
 /// Helper used by tools::cmd_map for density ranking (LongCodeZip value/cost).
+///
+/// Returns `(value, defs, names)`: the value of every definition weighted by [`sym_tier`], how
+/// many definitions the file has, and the few names worth printing for it.
 pub fn file_value_density(path: &Path) -> (usize, usize, Vec<String>) {
     let Ok(content) = fs::read_to_string(path) else {
         return (0, 1, Vec::new());
@@ -306,17 +309,50 @@ pub fn file_value_density(path: &Path) -> (usize, usize, Vec<String>) {
     let Some(lang) = detect_lang_pub(path) else {
         return (0, bytes, Vec::new());
     };
-    let mut syms = Vec::new();
+    let mut scored: Vec<(u32, String)> = Vec::new();
     let mut score = 0usize;
     for line in content.lines() {
-        if let Some((_k, name, is_exp)) = extract_def_pub(line, lang) {
-            score += if is_exp { 3 } else { 1 };
-            if (is_exp || syms.len() < 4) && syms.len() < 6 {
-                syms.push(name);
-            }
+        let Some((_k, name, mut is_exp)) = extract_def_pub(line, lang) else {
+            continue;
+        };
+        // Python has no `pub`; its convention is the leading underscore.
+        if lang == crate::scan::Lang::Py {
+            is_exp = !name.starts_with('_');
         }
+        let tier = sym_tier(line, &name, is_exp);
+        score += tier as usize;
+        scored.push((tier, name));
     }
-    (score, bytes, syms)
+    // A map row is a table of contents, not a dump. The names that survive are the ones
+    // that carry information about the file: `is_noise_path` says where you are, `fmt`
+    // says nothing because every type has one.
+    let mut order: Vec<usize> = (0..scored.len()).collect();
+    order.sort_by(|&a, &b| scored[b].0.cmp(&scored[a].0).then(a.cmp(&b)));
+    let defs = scored.len();
+    let syms = order
+        .into_iter()
+        .take(MAX_MAP_SYMS)
+        .map(|i| std::mem::take(&mut scored[i].1))
+        .collect();
+    let _ = bytes;
+    (score, defs, syms)
+}
+
+const MAX_MAP_SYMS: usize = 6;
+
+/// How much a single definition line says about the file that holds it.
+///
+/// Three cheap signals, no stoplist: an exported item beats a private one; a name made of
+/// several words beats a one-word name (`code_token_density` vs `fmt`); and a line indented
+/// under an `impl` is a member of something already named above it, so it is narrower than a
+/// module-level item.
+fn sym_tier(line: &str, name: &str, is_exp: bool) -> u32 {
+    let words = name.split('_').filter(|w| !w.is_empty()).count().max(1);
+    let mut tier: u32 = if is_exp { 3 } else { 1 };
+    if line.starts_with([' ', '\t']) {
+        tier = tier.saturating_sub(2).max(1);
+    }
+    tier + (words.min(3) as u32 - 1) * 2
 }
 
 /// `zincos anchor <file:line|file:sym>` — minimal unique contiguous block for 1st-try edits.

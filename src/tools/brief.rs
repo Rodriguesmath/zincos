@@ -76,40 +76,48 @@ pub fn cmd_map(
         // `is_noise_path` marks tests, vendored trees and fixtures. They belong in a map,
         // after the code that they exercise: density alone puts a file of twenty tiny test
         // helpers first, which is the opposite of an orientation.
-        let mut rows: Vec<(bool, f32, String)> = Vec::new();
+        let mut rows: Vec<(bool, bool, usize, String, String)> = Vec::new();
         for (rel, full) in &files {
             // A heading is not a symbol. A map built for code should not spend its first
             // lines on `CHANGELOG.md: Changelog,[Unreleased],Changed,Added`.
             if matches!(detect_lang_pub(full), Some(crate::scan::Lang::Md)) {
                 continue;
             }
-            let (score, _bytes, syms) = crate::intel::file_value_density(full);
-            let row = if syms.is_empty() {
-                format!("{rel}\n")
-            } else {
-                format!("{rel}: {}\n", syms.join(","))
+            let (value, defs, syms) = crate::intel::file_value_density(full);
+            let rest = defs.saturating_sub(syms.len());
+            let entry = is_entry_path(rel);
+            let mut row = match (syms.is_empty(), rest) {
+                (true, _) => format!("{rel}\n"),
+                // `(+N)` is what stops a row from lying: six names out of forty looks like a
+                // file with six definitions, and the caller then under-reads a fat module.
+                (false, 0) => format!("{rel}: {}\n", syms.join(",")),
+                (false, rest) => format!("{rel}: {} (+{rest})\n", syms.join(",")),
             };
-            let density = (score as f32) / (row.len().max(1) as f32);
-            rows.push((Graph::is_noise_path(rel), density, row));
+            if entry {
+                // `main.rs` has one definition and therefore no value by any symbol count,
+                // yet it is the file an orientation is supposed to start at.
+                row = format!("{} [entry]\n", row.trim_end());
+            }
+            rows.push((Graph::is_noise_path(rel), !entry, value, rel.clone(), row));
         }
         // The order is the whole value of a map: filesystem order put `tests_*` first.
-        rows.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-        });
+        rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
         let mut out = String::new();
-        for (shown, (_, _, row)) in rows.iter().enumerate() {
+        let mut shown = 0usize;
+        for (_, _, _, _, row) in rows.iter() {
             if shown >= limit {
-                out.push_str(&format!("+{}\n", rows.len() - shown));
                 break;
             }
             if let Some(bb) = budget_bytes {
                 if out.len() + row.len() > bb {
-                    out.push_str(&format!("+{}\n", rows.len() - shown));
                     break;
                 }
             }
             out.push_str(row);
+            shown += 1;
+        }
+        if shown < rows.len() {
+            out.push_str(&hidden_dirs_line(&rows[shown..]));
         }
         // No gain log: no equivalent baseline (nobody reads every file to get a map).
         return Ok(out);
@@ -663,4 +671,57 @@ fn floor_char_boundary(s: &str, max_len: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+/// Entry points, by the names the toolchains themselves agree on. A repo map that buries
+/// `main.rs` under `(+34)` modules has told the caller nothing about how the program starts.
+fn is_entry_path(rel: &str) -> bool {
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    let depth = rel.matches('/').count();
+    match file {
+        "main.rs" | "lib.rs" | "main.go" | "main.py" | "__main__.py" | "manage.py" | "app.py" => {
+            true
+        }
+        "index.ts" | "index.js" | "index.tsx" => depth <= 1,
+        _ => false,
+    }
+}
+
+/// What the cut-off hid, grouped the way the caller would ask for it next: one `m src/cli`
+/// per directory. A bare `+106` says the map is incomplete but not where to continue.
+fn hidden_dirs_line(hidden: &[(bool, bool, usize, String, String)]) -> String {
+    let mut dirs: Vec<(String, usize)> = Vec::new();
+    for (_, _, _, rel, _) in hidden {
+        let dir = group_dir(rel);
+        match dirs.iter_mut().find(|(d, _)| *d == dir) {
+            Some((_, n)) => *n += 1,
+            None => dirs.push((dir, 1)),
+        }
+    }
+    dirs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let total = hidden.len();
+    let plural = if dirs.len() == 1 { "dir" } else { "dirs" };
+    let mut line = format!("+{total} more in {} {plural}:", dirs.len());
+    for (i, (dir, n)) in dirs.iter().take(6).enumerate() {
+        line.push_str(if i == 0 { " " } else { ", " });
+        line.push_str(&format!("{dir} {n}"));
+    }
+    if dirs.len() > 6 {
+        line.push_str(&format!(", +{} dirs", dirs.len() - 6));
+    }
+    line.push('\n');
+    line
+}
+
+/// Two path components is the granularity a caller descends at: `src/cli` before `src/cli/x`.
+fn group_dir(rel: &str) -> String {
+    let Some((head, _)) = rel.rsplit_once('/') else {
+        return ".".to_string();
+    };
+    let mut parts = head.split('/');
+    match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) => format!("{a}/{b}"),
+        (Some(a), None) => a.to_string(),
+        _ => ".".to_string(),
+    }
 }

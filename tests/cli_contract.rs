@@ -554,3 +554,60 @@ fn the_repo_map_starts_with_code_and_leaves_docs_out() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A map is an orientation, so it has to say where the program starts and what the cut-off
+/// left out. Before this, `main.rs` ranked below every module that had more definitions and
+/// `+106` named nothing.
+#[test]
+fn the_repo_map_names_the_entry_point_and_where_the_cut_ends() {
+    let scratch = std::env::temp_dir().join(format!("zincos_map_entry_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("src/deep")).unwrap();
+    std::fs::write(
+        scratch.join("src/main.rs"),
+        "fn main() {\n    let _ = helper(1);\n}\n\nfn helper(x: u32) -> u32 {\n    x\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.join("src/big.rs"),
+        "pub fn parse_build_args() {}\npub fn parse_grep_args() {}\npub fn validate_sorted() {}\n\
+         pub fn encode_table_body() {}\npub fn read_symbol_id_vec() {}\n",
+    )
+    .unwrap();
+    std::fs::write(scratch.join("src/deep/mod_a.rs"), "pub fn a_one() {}\n").unwrap();
+    std::fs::write(scratch.join("src/deep/mod_b.rs"), "pub fn b_one() {}\n").unwrap();
+
+    let (code, out, err) = run(&scratch, &["m", ".", "2"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines[0].starts_with("src/main.rs") && lines[0].ends_with("[entry]"),
+        "the map must open at the entry point: {out}"
+    );
+    let last = lines.last().copied().unwrap_or("");
+    assert!(
+        last.starts_with('+') && last.contains("more in") && last.contains("src/deep 2"),
+        "the cut-off must say where to continue: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// Six names out of forty is a lie unless the row says so.
+#[test]
+fn a_map_row_counts_the_names_it_did_not_print() {
+    let scratch = std::env::temp_dir().join(format!("zincos_map_rest_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("src")).unwrap();
+    let body: String = (0..9)
+        .map(|i| format!("pub fn parse_step_{i}() {{}}\n"))
+        .collect();
+    std::fs::write(scratch.join("src/steps.rs"), body).unwrap();
+
+    let (code, out, err) = run(&scratch, &["m", ".", "10"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("(+3)"),
+        "nine definitions minus the six printed must be declared: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

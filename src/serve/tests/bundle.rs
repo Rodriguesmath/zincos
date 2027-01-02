@@ -502,3 +502,60 @@ fn mcp_ensure_idx_auto_upgrades_legacy_index_without_bnd() {
     assert!(out.contains("src/engine.rs"), "got: {out}");
     let _ = fs::remove_dir_all(&base);
 }
+
+/// The daemon answers `loc` with the raw text, and the estimate used to exist only inside
+/// the `-- low conf` line of that text. A caller that reads JSON never saw it. This pins
+/// the field to the same function the CLI uses, over the scores the daemon already emits.
+#[test]
+fn the_daemon_reports_the_estimate_with_the_answer() {
+    let tmp =
+        fresh_canon_dir(std::env::temp_dir().join(format!("zincos_srvp_{}", std::process::id())));
+    fs::create_dir_all(tmp.join("src")).unwrap();
+    fs::write(
+        tmp.join("src/auth.rs"),
+        "pub fn check_token(tok: &str) -> bool { !tok.is_empty() }\n\
+         pub fn revoke_token(tok: &str) -> bool { tok.is_empty() }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/session.rs"),
+        "pub fn session_token(token: &str) -> String { token.into() }\n",
+    )
+    .unwrap();
+    let idx = tmp.join("idx");
+    let inv = PathBuf::from(format!("{}.inv", idx.display()));
+    let g = crate::scan::scan_dir_with_inv(&tmp, Some(&inv));
+    g.save(&idx).unwrap();
+    let mut ram = RamIndex::load(&idx).unwrap();
+
+    let (resp, _) = handle_line(
+        &mut ram,
+        r#"{"cmd":"loc","q":"token","n":3,"coarse":true,"scores":true}"#,
+    );
+    assert!(resp.contains("\"ok\":true"), "got: {resp}");
+    // Either a calibrated number or an explicit null -- never a missing field and never a
+    // default that a caller cannot tell from a real estimate.
+    assert!(
+        resp.contains("\"p\":") && !resp.contains("\"p\":,"),
+        "no estimate field: {resp}"
+    );
+    let out = resp
+        .split("\"out\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split("\"}").next())
+        .unwrap_or("")
+        .to_string();
+    let expected =
+        crate::tools::confidence_from_answer(&out.replace("\\t", "\t").replace("\\n", "\n"));
+    // The fixture has two scored candidates, so this exercises the calibrated branch and
+    // not only the `null` one -- otherwise the test would pass with the fit removed.
+    assert!(
+        expected.is_some(),
+        "the fixture must produce a margin: {resp}"
+    );
+    match expected {
+        Some(p) => assert!(resp.contains(&format!("\"p\":{p:.4}")), "got: {resp}"),
+        None => assert!(resp.contains("\"p\":null"), "got: {resp}"),
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}

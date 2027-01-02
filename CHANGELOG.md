@@ -37,6 +37,17 @@ All notable changes to `zincos` are documented here. This project follows [Seman
   Duplication was measured before it was touched: 42.3% of the overlapping region was *literally* identical (`275` of `650` lines), and the rest differs because the two read the index differently (borrowed `mmap` views with varint decode vs owned arrays with no varint). Merging that part would mean a trait over the data-access layer — exactly the abstraction the duplication exists to avoid — so it stays. What is now single-source is everything that happens to a score *after* it is read: `RRF_K`, `RRF_GRAPH_DEPTH`, `PROD_VOTE`, `ALPHA`, `SHARP_PEAK_RATIO`, `W_SHARP`, `W_FLAT`, `HINT_EXACT`, `HINT_NEAR`, `HINT_JACCARD`.
   `disk.rs` `975 → 796` lines, `ram.rs` `759 → 590`, `policy.rs` `+291`: `377` duplicated lines become `30` call sites, net `−57` lines. Equivalence is empirical and checked twice per step, not assumed: the 2294-case bench is bit-identical (`Any@1 56.84% / @5 81.52% / @10 87.10% / MRR 0.6729` before and after) and `tests/loc_parity.rs` stays green — which is now a real check, because it compares the two backends against each other rather than trusting one.
   Deliberately not merged: the noise predicates and the output formatting. They look duplicated but sit closest to the two data representations, and moving them buys no protection the parity gate does not already give.
+- **The BM25F field weights are at a flat optimum, and that is the useful answer.** A 3x
+  change in any one of the three weights moves rank-1 by `0.1` to `0.6pp` on the 2197-case
+  screen, against a sampling error of roughly `1pp` there: `W_PATH` `2.8 -> 1.0` gives
+  `59.35% -> 59.44%`, `W_SYM` `3.2 -> 1.4` gives `59.44% -> 59.54%`, `W_BODY` `1.6 -> 0.6`
+  gives `58.76% -> 59.76%`, and every one of those is inside the noise while trading
+  something at rank 5. The table lives in `bench_out/tune_weights_flat.py` with the method.
+  This closes the weight-tuning direction: the remaining loss is structural -- a file that
+  no field mentions -- and no redistribution between fields reaches it. The experiment
+  briefly carried a `ZINCOS_W_*` environment override to avoid a rebuild per point; it was
+  removed rather than shipped, because an environment variable that silently re-weights
+  ranking is not something a deterministic tool should keep for a nil effect.
 - **The framing is named: AIX (AI Experience), not DX.** The user of this tool is a language model, so the interface is optimised for what a model must do with it — parse it inside a token budget, act on it without a second round-trip, and cache it because it does not drift — rather than for a human who reads the output once. There was no `DX` claim to remove: the repository contained zero occurrences. This names a thesis the measurements already followed, and the new `README.md` section holds it to them (`Any@5k tokens` `2.5% → 81.2%`, `DeltaEnvelope` `+27.1%` tokens on the 9-task agent bench, `diff = 0/850` determinism, `E:path not found` / `0hit` + next step written for a caller). `CITATION.cff` gains the `ai-experience` keyword. No behaviour change.
 
 ### Fixed

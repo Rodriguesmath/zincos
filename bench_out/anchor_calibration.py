@@ -117,6 +117,19 @@ def anchor(row, fine, data):
     return (bool(first), anywhere)
 
 
+def covered_within(row, fine, data, k):
+    """Does one of the first `k` candidates hold a hunk? The widening curve."""
+    h = hunks(data[row["instance_id"]]["patch"])
+    rows = delivered(fine.get(row["instance_id"], ""))[:k]
+    if not h or not rows:
+        return None
+    for path, syms in rows:
+        hk = h.get(path)
+        if hk and syms and covers(spans(syms), hk):
+            return True
+    return False
+
+
 def build_fine(bin_path, rows, out_path):
     by_repo = collections.defaultdict(list)
     for row in rows:
@@ -254,6 +267,17 @@ def main():
     print(f"  anchor@1    = {first_hits / n * 100:5.2f}%")
     print(f"  anchor@list = {list_hits / n * 100:5.2f}%")
     print(f"  cost        = {chars / n / 4:.0f} tokens/query (loc lines only)")
+
+    # The low-confidence marker fires below this score, and its advice is a claim about
+    # exactly this group: widening the reading list instead of falling back to grep.
+    low = [r for r in rows if r["top10_scores"][0] < 0.96]
+    if low:
+        print(f"\nlow-confidence marker fires (top_score < 0.96), n={len(low)}")
+        for k in (1, 3, 10):
+            got = [covered_within(r, fine, data, k) for r in low]
+            got = [g for g in got if g is not None]
+            if got:
+                print(f"  anchor within first {k:2d} candidates = {sum(got) / len(got) * 100:5.2f}%")
 
     train = [i for i, h in enumerate(is_holdout) if not h]
     hold = [i for i, h in enumerate(is_holdout) if h]

@@ -318,7 +318,7 @@ fn main() -> ExitCode {
                 args[1].clone()
             } else {
                 eprintln!("E:usage: zincos ctx \"<task>\" | --from-stdin [-i idx] [-b tokens]");
-                return ExitCode::FAILURE;
+                return ExitCode::from(2);
             };
             if let Err(e) = reject_unknown_flags(
                 &args[1..],
@@ -386,7 +386,7 @@ fn main() -> ExitCode {
         "sim" => {
             if args.len() < 2 {
                 eprintln!("E:usage: zincos sim <symbol_or_term> [-i idx] [-n limit]");
-                return ExitCode::FAILURE;
+                return ExitCode::from(2);
             }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
@@ -465,14 +465,14 @@ fn main() -> ExitCode {
                         "E:unknown flag '{}'; usage: zincos sig <file...> [-b tokens] [--compact] (-i belongs to loc, brief, ctx and x)",
                         args[i]
                     );
-                    return ExitCode::FAILURE;
+                    return ExitCode::from(2);
                 }
                 files.push(&args[i]);
                 i += 1;
             }
             if files.is_empty() {
                 eprintln!("E:usage: zincos sig <file...> [-b tokens] [--compact]");
-                return ExitCode::FAILURE;
+                return ExitCode::from(2);
             }
             let budget_bytes = budget_tok.map(|t| t.saturating_mul(4));
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -520,7 +520,7 @@ fn main() -> ExitCode {
         "loc" => {
             if args.len() < 2 {
                 eprintln!("E:usage: zincos loc \"<goal>\" [-i idx] [-n limit] [--coarse]");
-                return ExitCode::FAILURE;
+                return ExitCode::from(2);
             }
             // Reject unknown flags instead of silently ignoring them: a typo (`--cascad 50`) used to
             // degrade the query with no signal at all.
@@ -762,7 +762,7 @@ fn main() -> ExitCode {
         "anchor" => {
             if args.len() < 2 {
                 eprintln!("E:usage: zincos anchor <file:line|file:sym>");
-                return ExitCode::FAILURE;
+                return ExitCode::from(2);
             }
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             if let Ok(parsed) = tools::parse_target_spec(&args[1], Some(&cwd)) {

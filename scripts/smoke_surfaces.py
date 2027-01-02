@@ -51,7 +51,9 @@ CASES = [
     (["sig", "src/tools/loc/policy.rs"], {0}),
     (["sig", "src/tools/loc/policy.rs", "--compact"], {0}),
     # `-i` is the reflex every other command rewards; `sig` must name the flag it refused.
-    (["sig", "src/tools/loc/policy.rs", "-i", "x"], {1}),
+    # A usage error answers 2, "nothing matched" answers 1: the two are different problems.
+    (["sig", "src/tools/loc/policy.rs", "-i", "x"], {2}),
+    (["sig"], {2}),
     (["x", "src/tools/brief.rs:cmd_map"], {0}),
     (["x", "src/tools/brief.rs:cmd_map", "--lean"], {0}),
     (["x", "src/tools/brief.rs:100-140"], {0}),

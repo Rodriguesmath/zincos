@@ -293,6 +293,66 @@ pub struct LocOpts {
     pub scores: bool,
 }
 
+/// The calibrated hit rate of a candidate list, for machine callers.
+///
+/// `-- low conf (top=.. p=..)` is the only place the text answer carries the estimate,
+/// and that line is precisely what `--json` drops: a JSON reader got `low_conf: booleano`
+/// where the text reader got a probability. Same function, same fit, one caller.
+pub fn confidence_estimate(top_score: f32, peak_ratio: f32) -> f32 {
+    policy::anchor_confidence(top_score, peak_ratio)
+}
+
+/// The calibrated hit rate of an answer that already carries `\t<score>` per line.
+///
+/// The daemon answers with the raw text, so both surfaces read the estimate from the same
+/// place instead of one of them leaving it to the caller.
+pub fn confidence_from_answer(out: &str) -> Option<f32> {
+    let mut numbers = out.lines().map(str::trim).filter_map(|l| {
+        if l.is_empty() || l.starts_with("zconf=") || l.starts_with("-- ") {
+            return None;
+        }
+        l.split_once('\t')
+            .and_then(|(_, s)| s.trim().parse::<f32>().ok())
+    });
+    let top = numbers.next()?;
+    match numbers.next() {
+        Some(second) if second > 0.0 => Some(confidence_estimate(top, top / second)),
+        _ => Some(confidence_estimate(top, 999.0)),
+    }
+}
+
+/// The machine-readable `loc` answer: ranked paths, their scores, the calibrated hit
+/// rate and whether the low-confidence marker fired.
+///
+/// `p` is `null` when the answer carries no scores to calibrate from (a `0hit`, or a
+/// backend that did not ask for them) -- the honest representation of "no estimate",
+/// where a default would be a number the caller cannot tell apart from a real one.
+pub fn loc_json(query: &str, out: &str) -> String {
+    let mut items: Vec<String> = Vec::new();
+    let mut scored: Vec<String> = Vec::new();
+    for line in out.lines().map(str::trim).filter(|l| {
+        !l.is_empty() && *l != "0hit" && !l.starts_with("zconf=") && !l.starts_with("-- ")
+    }) {
+        let (path, score) = line.split_once('\t').unwrap_or((line, ""));
+        items.push(format!("\"{}\"", crate::cli::args::json_esc(path)));
+        match score.trim().parse::<f32>() {
+            Ok(_) => scored.push(score.trim().to_string()),
+            Err(_) => scored.push("null".to_string()),
+        }
+    }
+    let p = match confidence_from_answer(out) {
+        Some(p) => format!("{p:.4}"),
+        None => "null".to_string(),
+    };
+    format!(
+        "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"p\":{p},\"low_conf\":{}}}",
+        crate::cli::args::json_esc(query),
+        items.join(","),
+        scored.join(","),
+        out.contains("-- low conf")
+    )
+}
+
 /// Guidance appended to a bare `0hit` answer, defined once so the CLI, the
 /// daemon and MCP cannot drift on it. A bare `0hit` reads as "the code does not
 /// exist"; the hint names the next step instead.

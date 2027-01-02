@@ -75,9 +75,16 @@ pub fn handle_line(ram: &mut RamIndex, line: &str) -> (String, bool) {
                     // Decorate at the boundary, not in the engine: the rebuild path
                     // compares `out.trim() == "0hit"` before this point.
                     let out = crate::tools::with_zero_hit_hint(out);
+                    // The estimate the text path prints inside `-- low conf` is not in
+                    // `out` when the marker does not fire, and a JSON caller has nothing
+                    // to read it off. Same function, same fit, emitted at the boundary.
+                    let p = match crate::tools::confidence_from_answer(&out) {
+                        Some(p) => format!("{p:.4}"),
+                        None => "null".to_string(),
+                    };
                     (
                         format!(
-                            "{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}",
+                            "{{\"ok\":true,\"ms\":{ms:.3},\"p\":{p},\"out\":\"{}\"}}",
                             json_esc_local(&out)
                         ),
                         false,

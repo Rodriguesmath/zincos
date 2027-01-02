@@ -500,29 +500,7 @@ fn main() -> ExitCode {
             match tools::cmd_loc(&args[1], &idx, limit, coarse || json, &loc_opts) {
                 Ok(out) => {
                     if json {
-                        let mut items: Vec<String> = Vec::new();
-                        let mut scored: Vec<String> = Vec::new();
-                        for l in out.lines().map(str::trim).filter(|l| {
-                            !l.is_empty()
-                                && *l != "0hit"
-                                && !l.starts_with("zconf=")
-                                && !l.starts_with("-- ")
-                        }) {
-                            let (path, score) = l.split_once('\t').unwrap_or((l, ""));
-                            items.push(format!("\"{}\"", json_esc(path)));
-                            scored.push(if score.is_empty() {
-                                "null".to_string()
-                            } else {
-                                score.to_string()
-                            });
-                        }
-                        let low = out.contains("-- low conf");
-                        println!(
-                            "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"low_conf\":{low}}}",
-                            json_esc(&args[1]),
-                            items.join(","),
-                            scored.join(",")
-                        );
+                        println!("{}", tools::loc_json(&args[1], &out));
                     } else {
                         print!("{}", tools::with_zero_hit_hint(out));
                     }

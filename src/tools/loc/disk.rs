@@ -613,15 +613,14 @@ pub(super) fn cmd_loc_inner(
             }
         }
         let cutoff = top_score * if opts.exact { 0.05 } else { 0.15 };
-        let top_paths: Vec<&str> = ranked
+        let top_paths: Vec<(&str, f32)> = ranked
             .into_iter()
             .filter(|(p, _)| !seen_set.contains(*p))
             .take(eff_limit.clamp(1, cap))
             .take_while(|&(_, s)| s >= cutoff)
-            .map(|(p, _)| p)
             .collect();
         if let Some(ref sp) = opts.seen_path {
-            for p in &top_paths {
+            for (p, _) in &top_paths {
                 seen_set.insert((*p).to_string());
             }
             let mut all: Vec<String> = seen_set.into_iter().collect();
@@ -631,15 +630,15 @@ pub(super) fn cmd_loc_inner(
         let mut out = String::new();
         out.push_str(&conf_line);
         if coarse {
-            for p in top_paths {
-                out.push_str(p);
-                out.push('\n');
+            for (p, s) in &top_paths {
+                super::policy::push_ranked_line(&mut out, p, *s, opts.scores);
             }
         } else {
+            let paths: Vec<&str> = top_paths.iter().map(|&(p, _)| p).collect();
             append_fine_loc(
                 &mut out,
                 goal,
-                &top_paths,
+                &paths,
                 top_score,
                 opts.conf,
                 cascade_thresh,

@@ -59,8 +59,17 @@ pub fn handle_line(ram: &mut RamIndex, line: &str) -> (String, bool) {
                 .get("conf")
                 .and_then(crate::json::Value::as_bool)
                 .unwrap_or(false);
+            let scores = val
+                .get("scores")
+                .and_then(crate::json::Value::as_bool)
+                .unwrap_or(false);
             let t0 = Instant::now();
-            match ram.loc(q, n, coarse, conf) {
+            let opts = crate::tools::LocOpts {
+                conf,
+                scores,
+                ..Default::default()
+            };
+            match ram.loc_with_opts(q, n, coarse, &opts) {
                 Ok(out) => {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     // Decorate at the boundary, not in the engine: the rebuild path
@@ -181,7 +190,7 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
                     let t0 = Instant::now();
                     let resp = match super::catch_panic(|| {
                         tools::cmd_loc_ram(
-                            q, fg, inv, ninv_opt, hist_opt, &mut sc, *n, *coarse, false,
+                            q, fg, inv, ninv_opt, hist_opt, &mut sc, *n, *coarse, false, false,
                         )
                     }) {
                         Ok(Ok(out)) => {

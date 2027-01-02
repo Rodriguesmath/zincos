@@ -95,17 +95,26 @@ def main():
         proc.stdout.readline()
         for r in by_repo[repo]:
             gold = sorted(set(GOLD_RE.findall(r["patch"])))
-            req = json.dumps({"cmd": "loc", "q": r["problem_statement"], "n": args.n, "coarse": True}) + "\n"
+            req = json.dumps({"cmd": "loc", "q": r["problem_statement"], "n": args.n, "coarse": True, "scores": True}) + "\n"
             proc.stdin.write(req)
             proc.stdin.flush()
             resp = json.loads(proc.stdout.readline())
-            top = resp["out"].splitlines()[:args.n] if resp.get("ok") else []
+            lines = resp["out"].splitlines()[:args.n] if resp.get("ok") else []
+            top, scores = [], []
+            for l in lines:
+                path, _, sc = l.partition("\t")
+                top.append(path)
+                try:
+                    scores.append(float(sc))
+                except ValueError:
+                    scores.append(None)
             ranks = [top.index(g) + 1 if g in top else 0 for g in gold]
             local_rows.append({
                 "instance_id": r["instance_id"],
                 "repo": repo,
                 "gold_files": gold,
                 "top10_files": top,
+                "top10_scores": scores,
                 "ranks_of_gold": ranks,
                 "servable_gold": sorted(g for g in gold if g in servable),
                 "answerable": any(g in servable for g in gold),

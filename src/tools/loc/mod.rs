@@ -288,6 +288,9 @@ pub struct LocOpts {
     pub seen_path: Option<std::path::PathBuf>,
     /// Exact symbol name match mode: boost matching symbol definitions (even in noise/test paths) and relax cutoff.
     pub exact: bool,
+    /// Append `\t<score>` to each path in coarse mode. Off by default: the score is
+    /// an internal unit, and only its margin between neighbours is meaningful.
+    pub scores: bool,
 }
 
 /// Guidance appended to a bare `0hit` answer, defined once so the CLI, the

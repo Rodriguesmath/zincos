@@ -458,8 +458,9 @@ fn main() -> ExitCode {
             // Reject unknown flags instead of silently ignoring them: a typo (`--cascad 50`) used to
             // degrade the query with no signal at all.
             const LOC_VALUE_FLAGS: &[&str] = &["-i", "-n", "--cascade", "--casc-thresh", "--seen"];
-            const LOC_BOOL_FLAGS: &[&str] = &["--coarse", "--json", "--conf", "--exact"];
-            const LOC_USAGE: &str = "usage: zincos loc \"<goal>\" [-i idx] [-n limit] [--cascade n] [--casc-thresh f] [--seen p] [--coarse] [--conf] [--exact] [--json]";
+            const LOC_BOOL_FLAGS: &[&str] =
+                &["--coarse", "--json", "--conf", "--exact", "--scores"];
+            const LOC_USAGE: &str = "usage: zincos loc \"<goal>\" [-i idx] [-n limit] [--cascade n] [--casc-thresh f] [--seen p] [--coarse] [--conf] [--exact] [--scores] [--json]";
             let mut j = 2usize;
             while j < args.len() {
                 let a = args[j].as_str();
@@ -494,26 +495,33 @@ fn main() -> ExitCode {
                     .and_then(|s| s.parse::<f32>().ok()),
                 seen_path: find_flag(&args[1..], "--seen").map(PathBuf::from),
                 exact: args[1..].iter().any(|a| a == "--exact"),
+                scores: args[1..].iter().any(|a| a == "--scores") || json,
             };
             match tools::cmd_loc(&args[1], &idx, limit, coarse || json, &loc_opts) {
                 Ok(out) => {
                     if json {
-                        let items: Vec<String> = out
-                            .lines()
-                            .map(str::trim)
-                            .filter(|l| {
-                                !l.is_empty()
-                                    && *l != "0hit"
-                                    && !l.starts_with("zconf=")
-                                    && !l.starts_with("-- ")
-                            })
-                            .map(|l| format!("\"{}\"", json_esc(l)))
-                            .collect();
+                        let mut items: Vec<String> = Vec::new();
+                        let mut scored: Vec<String> = Vec::new();
+                        for l in out.lines().map(str::trim).filter(|l| {
+                            !l.is_empty()
+                                && *l != "0hit"
+                                && !l.starts_with("zconf=")
+                                && !l.starts_with("-- ")
+                        }) {
+                            let (path, score) = l.split_once('\t').unwrap_or((l, ""));
+                            items.push(format!("\"{}\"", json_esc(path)));
+                            scored.push(if score.is_empty() {
+                                "null".to_string()
+                            } else {
+                                score.to_string()
+                            });
+                        }
                         let low = out.contains("-- low conf");
                         println!(
-                            "{{\"query\":\"{}\",\"results\":[{}],\"low_conf\":{low}}}",
+                            "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"low_conf\":{low}}}",
                             json_esc(&args[1]),
-                            items.join(",")
+                            items.join(","),
+                            scored.join(",")
                         );
                     } else {
                         print!("{}", tools::with_zero_hit_hint(out));

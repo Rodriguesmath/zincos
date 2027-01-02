@@ -58,7 +58,7 @@ fn build_index(tag: &str) -> (PathBuf, PathBuf) {
     (root, idx)
 }
 
-fn cli_loc(idx: &Path, q: &str, n: usize, coarse: bool, conf: bool) -> String {
+fn cli_loc(idx: &Path, q: &str, n: usize, coarse: bool, conf: bool, scores: bool) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_zincos"));
     cmd.arg("loc")
         .arg(q)
@@ -71,6 +71,9 @@ fn cli_loc(idx: &Path, q: &str, n: usize, coarse: bool, conf: bool) -> String {
     }
     if conf {
         cmd.arg("--conf");
+    }
+    if scores {
+        cmd.arg("--scores");
     }
     let out = cmd.output().unwrap();
     assert!(
@@ -116,9 +119,9 @@ impl Daemon {
         line
     }
 
-    fn loc(&mut self, q: &str, n: usize, coarse: bool, conf: bool) -> String {
+    fn loc(&mut self, q: &str, n: usize, coarse: bool, conf: bool, scores: bool) -> String {
         let req = format!(
-            r#"{{"cmd":"loc","q":"{}","n":{n},"coarse":{coarse},"conf":{conf}}}"#,
+            r#"{{"cmd":"loc","q":"{}","n":{n},"coarse":{coarse},"conf":{conf},"scores":{scores}}}"#,
             escape(q)
         );
         self.ask(&req)
@@ -149,16 +152,22 @@ const QUERIES: &[&str] = &[
     "zzzznonexistenttermxxx",
 ];
 
-/// (n, coarse, conf) — the daemon defaults `coarse` and `conf` to false, the CLI to
-/// `--coarse`/`--conf` on the command line, so both spellings of each are covered.
-const MODES: &[(usize, bool, bool)] = &[
-    (10, true, false),
-    (10, false, false),
-    (5, false, false),
-    (1, true, false),
-    (20, true, false),
-    (10, true, true),
-    (3, true, false),
+/// (n, coarse, conf, scores) — the daemon defaults `coarse`, `conf` and `scores` to
+/// false, the CLI to `--coarse`/`--conf`/`--scores` on the command line, so both
+/// spellings of each are covered.
+const MODES: &[(usize, bool, bool, bool)] = &[
+    (10, true, false, false),
+    (10, false, false, false),
+    (5, false, false, false),
+    (1, true, false, false),
+    (20, true, false, false),
+    (10, true, true, false),
+    (3, true, false, false),
+    // The two backends compute the score independently, so the value on each line is
+    // part of the contract, not decoration.
+    (10, true, false, true),
+    (10, true, true, true),
+    (5, false, false, true),
 ];
 
 #[test]
@@ -167,17 +176,17 @@ fn daemon_and_cli_answer_loc_identically() {
     let mut daemon = Daemon::start(&idx);
     let mut checked = 0usize;
     for q in QUERIES {
-        for &(n, coarse, conf) in MODES {
-            let cli = cli_loc(&idx, q, n, coarse, conf);
-            let resp = daemon.loc(q, n, coarse, conf);
+        for &(n, coarse, conf, scores) in MODES {
+            let cli = cli_loc(&idx, q, n, coarse, conf, scores);
+            let resp = daemon.loc(q, n, coarse, conf, scores);
             assert!(
                 resp.contains("\"ok\":true"),
-                "daemon rejected q={q:?} n={n} coarse={coarse} conf={conf}: {resp}"
+                "daemon rejected q={q:?} n={n} coarse={coarse} conf={conf} scores={scores}: {resp}"
             );
             let expected = format!("\"out\":\"{}\"", escape(&cli));
             assert!(
                 resp.contains(&expected),
-                "RAM and disk disagree for q={q:?} n={n} coarse={coarse} conf={conf}\n\
+                "RAM and disk disagree for q={q:?} n={n} coarse={coarse} conf={conf} scores={scores}\n\
                  cli  -> {cli:?}\n\
                  daemon-> {resp}"
             );
@@ -191,12 +200,12 @@ fn daemon_and_cli_answer_loc_identically() {
 fn a_query_that_matches_nothing_gets_the_same_guidance() {
     let (_root, idx) = build_index("zero");
     let mut daemon = Daemon::start(&idx);
-    let cli = cli_loc(&idx, "zzzznonexistenttermxxx", 10, true, false);
+    let cli = cli_loc(&idx, "zzzznonexistenttermxxx", 10, true, false, false);
     assert!(
         cli.contains("-- no term matched the index"),
         "the CLI must keep naming the next step, got {cli:?}"
     );
-    let resp = daemon.loc("zzzznonexistenttermxxx", 10, true, false);
+    let resp = daemon.loc("zzzznonexistenttermxxx", 10, true, false, false);
     assert!(
         resp.contains("no term matched the index"),
         "the daemon answers only a bare `0hit`, which an agent reads as `the code does \

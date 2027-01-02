@@ -15,6 +15,7 @@ pub fn cmd_loc_ram(
     limit: usize,
     coarse: bool,
     conf: bool,
+    scores: bool,
 ) -> Result<String, String> {
     let allow_tests = has_test_intent(goal);
     let is_eff_noise_path = |p: &str| {
@@ -466,22 +467,21 @@ pub fn cmd_loc_ram(
             top_score / (mass + 1e-9)
         ));
     }
-    let top_paths: Vec<&str> = ranked
+    let top_paths: Vec<(&str, f32)> = ranked
         .into_iter()
         .take(limit.clamp(1, 20))
         .take_while(|&(_, s)| s >= cutoff)
-        .map(|(p, _)| p)
         .collect();
     if coarse {
-        for p in top_paths {
-            out.push_str(p);
-            out.push('\n');
+        for (p, s) in &top_paths {
+            super::policy::push_ranked_line(&mut out, p, *s, scores);
         }
     } else {
+        let paths: Vec<&str> = top_paths.iter().map(|&(p, _)| p).collect();
         append_fine_loc(
             &mut out,
             goal,
-            &top_paths,
+            &paths,
             top_score,
             conf,
             0.96,

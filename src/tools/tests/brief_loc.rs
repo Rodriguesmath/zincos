@@ -167,6 +167,7 @@ fn cmd_loc_ram_coarse_vs_fine_format() {
         5,
         true,
         false,
+        false,
     )
     .unwrap();
     assert!(coarse_out.contains("src/auth.rs"), "got: {coarse_out}");
@@ -183,6 +184,7 @@ fn cmd_loc_ram_coarse_vs_fine_format() {
         None,
         &mut sc,
         5,
+        false,
         false,
         false,
     )
@@ -370,6 +372,7 @@ fn test_intent_allows_test_files_in_loc() {
         None,
         &mut sc,
         5,
+        false,
         false,
         false,
     )

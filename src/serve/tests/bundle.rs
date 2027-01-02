@@ -365,6 +365,7 @@ fn ram_index_failed_reload_preserves_previous_snapshot() {
             5,
             true,
             false,
+            false,
         )
         .unwrap();
         assert!(direct.contains("src/a.rs"), "got: {direct}");

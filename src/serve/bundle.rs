@@ -333,6 +333,9 @@ impl RamIndex {
         Ok(())
     }
 
+    /// Convenience wrapper for tests, which do not care about the other opts.
+    /// The daemon calls `loc_with_opts` so `--scores` reaches the engine.
+    #[cfg(test)]
     pub fn loc(
         &mut self,
         goal: &str,
@@ -357,7 +360,10 @@ impl RamIndex {
         self.check_reload()?;
         self.queries += 1;
         let conf = opts.conf;
-        let cache_key = format!("{limit}:{coarse}:{conf}:{}:{goal}", opts.exact);
+        let cache_key = format!(
+            "{limit}:{coarse}:{conf}:{}:{}:{goal}",
+            opts.exact, opts.scores
+        );
         if let Some(hit) = self.cache.get(&cache_key) {
             self.cache_hits += 1;
             return Ok(hit.clone());
@@ -388,7 +394,18 @@ impl RamIndex {
                         },
                     )
                 };
-                tools::cmd_loc_ram(goal, fg, inv, ninv_opt, hist_opt, sc, limit, coarse, conf)?
+                tools::cmd_loc_ram(
+                    goal,
+                    fg,
+                    inv,
+                    ninv_opt,
+                    hist_opt,
+                    sc,
+                    limit,
+                    coarse,
+                    conf,
+                    opts.scores,
+                )?
             } else if let Some((ref mb, sp)) = self.bundle {
                 let all = mb.as_slice();
                 let raw_idx = &all[sp.idx.0..sp.idx.1];

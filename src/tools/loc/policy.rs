@@ -193,6 +193,22 @@ pub(super) fn apply_literal_hints(fused: &mut FxHashMap<&str, f32>, goal: &str) 
     }
 }
 
+/// One output line for `loc`, optionally carrying the fused score.
+///
+/// The score is opt-in because it is an internal unit, not a probability: `0.42`
+/// means nothing to a caller that cannot compare it against another index. What it
+/// does mean is the *margin* between rank 1 and rank 2, which is the difference
+/// between "read this file" and "read these three" — the decision an agent actually
+/// has to make, and the one a bare ranked list gives it no way to make.
+pub(super) fn push_ranked_line(out: &mut String, path: &str, score: f32, with_scores: bool) {
+    out.push_str(path);
+    if with_scores {
+        out.push('\t');
+        out.push_str(&format!("{score:.4}"));
+    }
+    out.push('\n');
+}
+
 /// Reciprocal-rank fusion of the graph and body channels, plus the test -> production
 /// vote. Returns the per-path `fused` map that [`blend_stage2`] then rewrites.
 ///

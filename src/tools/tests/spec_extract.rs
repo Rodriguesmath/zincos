@@ -953,3 +953,32 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
     assert!(validate_cli_file_path(&tmp, Path::new("private.pem")).is_err());
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// A miss must teach: the file's own definitions come back with the error, and the near
+/// ones first, so a typo costs no extra `sig` turn.
+#[test]
+fn a_symbol_miss_names_what_the_file_does_define() {
+    let dir = std::env::temp_dir().join(format!("zincos_miss_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("m.py");
+    let raw =
+        "def alpha():\n    pass\n\n\ndef alphabet_size():\n    pass\n\n\nclass Beta:\n    pass\n";
+    std::fs::write(&f, raw).unwrap();
+    let miss = |q: &str| {
+        crate::tools::spec::resolve_file_symbol(&f, raw, q, None, None, None)
+            .expect_err("no symbol matches")
+    };
+
+    let err = miss("alphab");
+    assert!(err.contains("3 defined"), "{err}");
+    assert!(err.contains("closest: alphabet_size:"), "{err}");
+    // A query with nothing in common degrades to the count plus the next call.
+    let err = miss("zzz");
+    assert!(
+        err.contains("3 defined") && err.contains("zincos sig"),
+        "{err}"
+    );
+    // An exact name is still exact -- the hint must not shadow a real hit.
+    assert!(crate::tools::spec::resolve_file_symbol(&f, raw, "Beta", None, None, None).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}

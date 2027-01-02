@@ -565,6 +565,45 @@ fn format_ambiguous_error(
     msg
 }
 
+/// What to say when a symbol selector matches nothing: the names the file does define,
+/// preferring the ones that look like the query, so a typo costs no extra call.
+fn symbol_not_found_hint(p: &Path, raw: &str, query: &str) -> String {
+    let all = collect_file_symbols(p, raw);
+    if all.is_empty() {
+        return String::new();
+    }
+    let q = query.to_lowercase();
+    // A name that starts with what was typed is the likelier typo target; a name merely
+    // contained in it (`alpha` inside `alphab`) is a weaker guess and sorts after.
+    let mut hits: Vec<(u8, &FileSymbol)> = all
+        .iter()
+        .filter_map(|s| {
+            let n = s.name.to_lowercase();
+            if n.starts_with(&q) {
+                Some((0, s))
+            } else if n.len() >= 3 && (n.contains(&q) || q.contains(&n)) {
+                Some((1, s))
+            } else {
+                None
+            }
+        })
+        .collect();
+    hits.sort_by_key(|(tier, _)| *tier);
+    let near: Vec<&FileSymbol> = hits.into_iter().take(5).map(|(_, s)| s).collect();
+    if near.is_empty() {
+        return format!(
+            " ({} defined; `zincos sig {}` lists them)",
+            all.len(),
+            p.display()
+        );
+    }
+    let list: Vec<String> = near
+        .iter()
+        .map(|s| format!("{}:{}", s.name, s.line))
+        .collect();
+    format!(" ({} defined; closest: {})", all.len(), list.join(", "))
+}
+
 /// Resolve a symbol selector inside `p` deterministically; never picks first silently on ambiguity.
 pub(crate) fn resolve_file_symbol(
     p: &Path,
@@ -619,7 +658,12 @@ pub(crate) fn resolve_file_symbol(
     });
 
     if candidates.is_empty() {
-        return Err(format!("symbol not found: {qualified_symbol}"));
+        // A miss is where a caller learns nothing and spends a turn on `sig` to recover.
+        // The definitions are one scan away -- say what the file does have.
+        return Err(format!(
+            "symbol not found: {qualified_symbol}{}",
+            symbol_not_found_hint(p, raw, qualified_symbol)
+        ));
     }
     if let Some(occ) = occurrence {
         if occ == 0 || occ > candidates.len() {

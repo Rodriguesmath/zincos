@@ -233,6 +233,88 @@ pub(super) fn take_ident(s: &str) -> Option<String> {
     }
 }
 
+/// The name of a JavaScript definition written as an assignment, and whether it is exported.
+///
+/// Recognizes `a.b.c = function`/`= async function`/`= (...) =>`, the `exports.` and
+/// `module.exports` families, and `const`/`let`/`var` bound to a function expression. It
+/// deliberately does not recognize a plain value assignment (`a.b = 3`), a call
+/// (`a.b = require("x")`) or object spread, because a symbol that is not a definition dilutes
+/// the ranking the way a wrong answer does.
+fn js_property_def(s: &str, at_top: bool) -> Option<(String, bool)> {
+    let (lhs, rhs) = s.split_once('=')?;
+    // `==`, `=>`, `>=` and friends are not assignments.
+    let rhs = rhs.strip_prefix('>').unwrap_or(rhs);
+    let lhs = lhs.trim();
+    let rhs = rhs.trim_start();
+    let is_fn = rhs.starts_with("function")
+        || rhs.starts_with("async function")
+        || rhs.starts_with("async (")
+        || rhs.starts_with('(')
+        || rhs.starts_with("async	(");
+    if !lhs.is_empty() && rhs.starts_with("async") {
+        let rest = rhs.strip_prefix("async").unwrap_or(rhs).trim_start();
+        if rest.starts_with("function") || rest.starts_with('(') {
+            return js_assignment_target(lhs, rest, at_top);
+        }
+    }
+    if !is_fn {
+        return None;
+    }
+    js_assignment_target(lhs, rhs, at_top)
+}
+
+/// The identifier an assignment defines: `exports.foo` -> `foo`, `Foo.prototype.bar` -> `bar`,
+/// `module.exports` -> the named function on the right, else `default`.
+fn js_assignment_target(lhs: &str, rhs: &str, at_top: bool) -> Option<(String, bool)> {
+    let lhs = lhs.trim();
+    // `const render = function`, and TypeScript's `const render: Handler = ...`.
+    let lhs = lhs
+        .strip_prefix("const ")
+        .or_else(|| lhs.strip_prefix("let "))
+        .or_else(|| lhs.strip_prefix("var "))
+        .unwrap_or(lhs)
+        .trim();
+    let lhs = lhs.split(':').next().unwrap_or(lhs).trim();
+    if !lhs
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
+    {
+        return None;
+    }
+    // An indented assignment is a definition only when the left side says it is one for the
+    // whole module -- `exports.x`, `module.exports.x`, `Foo.prototype.bar`. Anything else
+    // indented is a local callback inside a function, and a local called `handleSubmit` is
+    // not something a caller can localize or extract.
+    let module_level = lhs == "module.exports"
+        || lhs.starts_with("exports.")
+        || lhs == "exports"
+        || lhs.contains(".prototype.");
+    if !at_top && !module_level {
+        return None;
+    }
+    let last = lhs.rsplit('.').next().unwrap_or(lhs);
+    let exported = lhs == "module.exports" || lhs == "exports" || lhs.starts_with("exports.");
+    if last.is_empty() || last == "exports" {
+        // `module.exports = function init(...)`: the function names itself.
+        let named = rhs
+            .strip_prefix("async")
+            .unwrap_or(rhs)
+            .trim_start()
+            .strip_prefix("function")
+            .map(str::trim_start)
+            .and_then(take_ident);
+        return Some((named.unwrap_or_else(|| "default".to_string()), true));
+    }
+    if !last
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+    {
+        return None;
+    }
+    Some((last.to_string(), exported))
+}
+
 pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
     let t = line.trim();
     match lang {
@@ -305,6 +387,19 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                         return take_ident(r).map(|n| (Kind::Fn, n, false));
                     }
                 }
+            }
+            // Property assignment: the shape Node and Express are made of.
+            //
+            // `exports.foo = function`, `Foo.prototype.method = async function`,
+            // `app.set = function set` and `module.exports = function init` are definitions
+            // in JavaScript, and every one of them was invisible: `sig` on express's
+            // `lib/application.js` (639 lines, the core of the framework) listed two
+            // functions, `logerror` and `tryRender`, because everything else is assigned to a
+            // property. A file with no symbols cannot be localized inside, which is where the
+            // JavaScript row of `docs/multilang-benchmark.md` loses its recall.
+            let at_top = !line.starts_with(' ') && !line.starts_with('\t');
+            if let Some((name, exported)) = js_property_def(s, at_top) {
+                return Some((Kind::Fn, name, is_exp || exported));
             }
             None
         }

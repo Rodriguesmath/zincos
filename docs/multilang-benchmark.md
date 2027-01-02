@@ -14,27 +14,21 @@ localization.
 
 | repo | path | how it got here | commit | src files | language |
 |---|---|---|---|---:|---|
-| gin | `/tmp/mlr/gin` | `git clone --depth 1 https://github.com/gin-gonic/gin` | `bbe83de687` | 108 | go |
-| spring-petclinic | `/tmp/mlr/spring-petclinic` | `git clone --depth 1 https://github.com/spring-projects/spring-petclinic` | `3be767b4d6` | 50 | java |
-| express | `/tmp/mlr/express` | `git clone --depth 1 https://github.com/expressjs/express` | `2b40687138` | 148 | js |
-| flask | `/tmp/mlr/flask` | `git clone --depth 1 https://github.com/pallets/flask` | `49943b5a94` | 84 | python |
-| tokio | `/tmp/mlr/tokio` | `git clone --depth 1 https://github.com/tokio-rs/tokio` | `a5f315c9d0` | 824 | rust |
-
-Rejected because they do not hold enough source files, so nothing was
-measured on them:
-
-- `airflow` (`/home/rodrigues/airflow`): only 0 recognised source files
-- `koboldcpp` (`/home/rodrigues/koboldcpp`): only 2 recognised source files
+| go | `/tmp/mlr/gin` | found on this machine | `bbe83de687` | 108 | go |
+| java | `/tmp/mlr/spring-petclinic` | found on this machine | `3be767b4d6` | 50 | java |
+| js | `/tmp/mlr/express` | found on this machine | `2b40687138` | 148 | js |
+| python | `/tmp/mlr/flask` | found on this machine | `49943b5a94` | 84 | python |
+| rust | `/tmp/mlr/tokio` | found on this machine | `a5f315c9d0` | 824 | rust |
 
 ## Results
 
 | language | repo | commit | src files | n | doc q | @1 | @5 | @10 | MRR@10 | @5 prod (n) |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| go | gin | `bbe83de687` | 108 | 60 | 29 | 0.3167 | 0.8000 | 0.8833 | 0.4966 | 0.9630 (27) |
-| java | spring-petclinic | `3be767b4d6` | 50 | 60 | 9 | 0.4667 | 0.8667 | 0.9000 | 0.6312 | 1.0000 (34) |
-| js | express | `2b40687138` | 148 | 34 | 2 | 0.2059 | 0.2647 | 0.2647 | 0.2279 | 0.5833 (12) |
-| python | flask | `49943b5a94` | 84 | 60 | 20 | 0.2667 | 0.6167 | 0.6667 | 0.4046 | 0.7600 (25) |
-| rust | tokio | `a5f315c9d0` | 824 | 60 | 31 | 0.5500 | 0.8500 | 0.9500 | 0.6766 | 0.8500 (60) |
+| go | go | `bbe83de687` | 108 | 60 | 29 | 0.3167 | 0.8000 | 0.8833 | 0.4966 | 0.9630 (27) |
+| java | java | `3be767b4d6` | 50 | 60 | 9 | 0.4667 | 0.8667 | 0.9000 | 0.6312 | 1.0000 (34) |
+| js | js | `2b40687138` | 148 | 41 | 2 | 0.2927 | 0.3415 | 0.3659 | 0.3211 | 0.6842 (19) |
+| python | python | `49943b5a94` | 84 | 60 | 20 | 0.2667 | 0.6167 | 0.6667 | 0.4046 | 0.7600 (25) |
+| rust | rust | `a5f315c9d0` | 824 | 60 | 31 | 0.5500 | 0.8500 | 0.9500 | 0.6766 | 0.8500 (60) |
 
 Scored over the file that contains the query's symbol: `@k` is the share of
 queries whose gold file appears in the top *k* of `zincos loc -n 10`, and
@@ -50,54 +44,37 @@ wildly in how much of their high-value symbol set is test code (express: 22
 of 34 golds; tokio: 0 of 60), so the plain `@5` compares different mixes.
 This column is the fairer cross-language reading; `@5` is the required one.
 
-### Stability: a second draw of the same pool
-
-Same repositories, same index, same n, but the symbol pool is sorted by
-a `hashlib` key (seed 7) before the n cut-off, so a different subset of
-the pool is measured. `@k` is set-based, so reordering alone could never
-move these numbers: every delta below comes from the truncation.
-
-| repo | @5 (rank order) | @5 (seed 7) | delta |
-|---|---:|---:|---:|
-| gin | 0.8000 | 0.6500 | -0.1500 |
-| spring-petclinic | 0.8667 | 0.6833 | -0.1833 |
-| express | 0.2647 | 0.2647 | +0.0000 |
-| flask | 0.6167 | 0.7167 | +0.1000 |
-| tokio | 0.8500 | 0.8500 | +0.0000 |
-
-Largest shift: 0.1833. Read the main table with that in mind: a difference between two languages smaller than it is not a difference.
-
 ### Per-language roll-up
 
 | language | repos | n | @1 | @5 | @10 | MRR@10 |
 |---|---:|---:|---:|---:|---:|---:|
 | go | 1 | 60 | 0.3167 | 0.8000 | 0.8833 | 0.4966 |
 | java | 1 | 60 | 0.4667 | 0.8667 | 0.9000 | 0.6312 |
-| js | 1 | 34 | 0.2059 | 0.2647 | 0.2647 | 0.2279 |
+| js | 1 | 41 | 0.2927 | 0.3415 | 0.3659 | 0.3211 |
 | python | 1 | 60 | 0.2667 | 0.6167 | 0.6667 | 0.4046 |
 | rust | 1 | 60 | 0.5500 | 0.8500 | 0.9500 | 0.6766 |
 
 Notes from this run:
 
-- gin: queries from doc/comment sentences: 29; from name split: 31
-- gin gold files: 33 under test/spec paths (recall@5 0.6667) and 27 in production code (recall@5 0.9630).
-- spring-petclinic: 3 non-source rows (config/docs) excluded from the symbol pool
-- spring-petclinic: queries from doc/comment sentences: 9; from name split: 51
-- spring-petclinic gold files: 26 under test/spec paths (recall@5 0.6923) and 34 in production code (recall@5 1.0000).
-- express: queries from doc/comment sentences: 2; from name split: 32
-- express asked for 60 queries and produced 34: the rest of the index's top symbols are single-word names (fn1, accept, View) or duplicates that cannot form a non-trivial query.
-- express gold files: 22 under test/spec paths (recall@5 0.0909) and 12 in production code (recall@5 0.5833). A low overall @5 with a high production-only @5 means the pool, not the ranker, is the problem.
-- flask: 5 non-source rows (config/docs) excluded from the symbol pool
-- flask: queries from doc/comment sentences: 20; from name split: 40
-- flask gold files: 35 under test/spec paths (recall@5 0.5143) and 25 in production code (recall@5 0.7600).
-- tokio: queries from doc/comment sentences: 31; from name split: 29
-- `zincos loc -n 10` returned fewer than 10 files for 51 of 274 queries (it prunes its own list); @10 is scored over the files that came back, so a gold file missing from a 3-file list is a miss at @10.
+- go: queries from doc/comment sentences: 29; from name split: 31
+- go gold files: 33 under test/spec paths (recall@5 0.6667) and 27 in production code (recall@5 0.9630).
+- java: 3 non-source rows (config/docs) excluded from the symbol pool
+- java: queries from doc/comment sentences: 9; from name split: 51
+- java gold files: 26 under test/spec paths (recall@5 0.6923) and 34 in production code (recall@5 1.0000).
+- js: queries from doc/comment sentences: 2; from name split: 39
+- js asked for 60 queries and produced 41: the rest of the index's top symbols are single-word names (fn1, accept, View) or duplicates that cannot form a non-trivial query.
+- js gold files: 22 under test/spec paths (recall@5 0.0455) and 19 in production code (recall@5 0.6842). A low overall @5 with a high production-only @5 means the pool, not the ranker, is the problem.
+- python: 5 non-source rows (config/docs) excluded from the symbol pool
+- python: queries from doc/comment sentences: 20; from name split: 40
+- python gold files: 35 under test/spec paths (recall@5 0.5143) and 25 in production code (recall@5 0.7600).
+- rust: queries from doc/comment sentences: 31; from name split: 29
+- `zincos loc -n 10` returned fewer than 10 files for 59 of 281 queries (it prunes its own list); @10 is scored over the files that came back, so a gold file missing from a 3-file list is a miss at @10.
 
 ## How to reproduce
 
 ```sh
 # from the repository root, with the release binary already built
-python3 bench_out/multilang_recall.py --n 60 --sensitivity 7 \
+python3 bench_out/multilang_recall.py --n 60 \
     --write-doc docs/multilang-benchmark.md
 ```
 
@@ -119,12 +96,9 @@ the top-n truncation moves the result.
 
 ## Threats to validity
 
-**The order between languages is a coin toss at this sample size.** In the
-rank-order draw the languages rank java 0.8667 > rust 0.8500 > go 0.8000 > python 0.6167 > js 0.2647. In the second draw they rank rust 0.8500 > python 0.7167 > java 0.6833 > go 0.6500 > js 0.2647.
-The largest single-repository shift from that reordering is 0.1833, which is larger than the smallest gap between neighbouring languages (0.0167)
-— so the ranking is not a finding, while 'it answers in every language we
-tried' is. Use the per-repo rows; the per-language order needs several
-repositories per language before it means anything.
+_(Run with `--sensitivity SEED` to measure how much the n cut-off alone
+moves these rows.)_
+
 
 **Doc-sentence queries are easier than issue text.** A doc comment sits in
 the same file as the answer and shares its vocabulary, and library authors

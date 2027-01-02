@@ -630,3 +630,49 @@ fn rust_cfg_test_mod_declaration_does_not_end_the_file() {
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// Property assignment is how Node code defines things: express's `lib/application.js`
+/// (639 lines, the core of the framework) used to list two symbols because every method is
+/// `app.foo = function foo ()`.
+#[test]
+fn js_property_assignments_are_definitions() {
+    assert_eq!(
+        extract_def("app.use = function use (fn, ...rest) {", Lang::Js),
+        // A method on an object is a definition, but it is not a module export.
+        Some((Kind::Fn, "use".into(), false))
+    );
+    assert_eq!(
+        extract_def(
+            "Router.prototype.handle = async function handle (req, res) {",
+            Lang::Js
+        ),
+        Some((Kind::Fn, "handle".into(), false))
+    );
+    assert_eq!(
+        extract_def(
+            "exports.normalizeType = function normalizeType (type) {",
+            Lang::Js
+        ),
+        Some((Kind::Fn, "normalizeType".into(), true))
+    );
+    // `module.exports = function init`: the function names itself, and it is the export.
+    assert_eq!(
+        extract_def("module.exports = function init (app) {", Lang::Js),
+        Some((Kind::Fn, "init".into(), true))
+    );
+    assert_eq!(
+        extract_def("const render = function (view) {", Lang::Js),
+        Some((Kind::Fn, "render".into(), false))
+    );
+    assert_eq!(
+        extract_def("const push = (item) => {", Lang::Js),
+        Some((Kind::Fn, "push".into(), false))
+    );
+
+    // A value, a require and a comparison are not definitions, and a symbol that is not one
+    // dilutes the ranking the way a wrong answer does.
+    assert_eq!(extract_def("exports.version = '4.19.2';", Lang::Js), None);
+    assert_eq!(extract_def("const fs = require('fs')", Lang::Js), None);
+    assert_eq!(extract_def("if (a === b) {", Lang::Js), None);
+    assert_eq!(extract_def("arr.length = 0", Lang::Js), None);
+}

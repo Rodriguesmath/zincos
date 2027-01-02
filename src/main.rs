@@ -1269,7 +1269,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         other => {
-            eprintln!("E:cmd:{other}");
+            eprintln!("E:cmd:{other} (unknown command; `zincos --help` lists them)");
             ExitCode::FAILURE
         }
     }

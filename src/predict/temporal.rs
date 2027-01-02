@@ -97,7 +97,7 @@ impl TemporalProfile {
         };
 
         format!(
-            "TEMPORAL: {}\nCOCHANGE ({}): {}\nHIST_TOKENS ({}): {}\nRECENT_COMMITS ({}): {}",
+            "TEMPORAL: {}\nCOCHANGE ({}): {}\nHIST_TOKENS ({}): {}\nRECENT_COMMITS ({}): {}\n-- COCHANGE = files that change with this one (weight); HIST_TOKENS = terms from its commit messages; RECENT_COMMITS = those subjects",
             self.path,
             self.cochange_peers.len(),
             co_str,

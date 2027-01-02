@@ -33,6 +33,23 @@ pub(super) const W_SHARP: (f32, f32, f32) = (0.65, 0.25, 0.10);
 /// Channel weights for a flat `inv` distribution.
 pub(super) const W_FLAT: (f32, f32, f32) = (0.50, 0.35, 0.15);
 /// Score awarded to a path the issue names verbatim.
+/// Below this calibrated probability the fine answer says it is unsure, and the brief
+/// widens to three candidates. It is a probability and not a score on purpose, and it fires
+/// *in addition to* [`CASCADE_THRESH`] rather than instead of it: the estimate needs a
+/// margin to say anything, and the answers without one are the stale-index ones.
+///
+/// The marker used to fire on `top < 0.96`, which looks at the absolute score and ignores
+/// the margin the same fit uses: over the 2197 answerable queries, **613 (27.9%)** are
+/// called confident by that rule while the estimate puts them at `p < 0.5`, and the top
+/// candidate is wrong on **63.0%** of those. Firing on `p` instead moves the group from
+/// 245 queries (11.2%) to 856 (39.0%), and the group stays the group the advice needs:
+/// anchor@1 `33.41%`, anchor@3 `62.50%`, anchor@10 `80.37%`, so "read ranks 2-10" is still
+/// right by `2.4x`. The brief's widening follows the same number: on this group one
+/// sliced body holds the edit `11.10%` of the time, two `17.87%`, three `20.91%`.
+///
+/// Reproduce with `bench_out/low_conf_trigger.py`.
+pub(super) const LOW_CONF_P: f32 = 0.5;
+
 /// Below this top score the fine answer says so and the brief widens. Named because the
 /// threshold was repeated at each call site and the JSON surface has to apply the same
 /// rule the text surface prints -- two spellings of one number drift into two answers.

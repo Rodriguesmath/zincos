@@ -642,7 +642,6 @@ pub(super) fn cmd_loc_inner(
                 top_score,
                 peak_ratio,
                 opts.conf,
-                cascade_thresh,
                 &fg.paths,
                 &fg.kinds,
                 &fg.path_ids,

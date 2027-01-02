@@ -1,0 +1,21 @@
+graph/mod.rs: FxHasher,add_to_hash,finish,write,FxHashMap,FxHashSet
+session/mod.rs: fnv1a64_bytes,IndexGeneration,SessionId,ResponseSeq,SessionLookupError,IndexIdentity
+serve/bundle.rs: bundle_path_for,sock_path_for,write_bundle,BundleSpans,parse_bundle_spans,MappedBuf
+json.rs: Value,as_obj,get,as_str,as_bool,as_usize
+session/ledger.rs: DeltaStatus,EvidenceRecord,LedgerSummary,EvidenceKey,PendingEvidence,format_evidence_id
+graph/fast_loc.rs: load_fast_loc,PprScratch,new,ensure_len,OwnedFastLoc,from_bytes
+intel/ops.rs: cmd_sim,read_input_opt,extract_trace_frames,cmd_trace,strip_ansi,is_ext_frame
+grep/regex/mod.rs: RxAtom,NfaState,NfaPatch,NfaFrag,SimpleRegex,compile
+intel/ctx.rs: one_line_sig,decision_notes,load_seen,save_seen,snippet_calls_ident,snippet_line_range
+scan/mod.rs: Lang,is_skipped_dir,glob_match,is_gitignored,is_venv_dir,detect_lang_pub
+security.rs: is_git_internal_component,path_touches_git_internal,canon_touches_git_internal,is_sensitive_secret_file,is_forbidden_system_path,canonicalize_clean
+serve/mcp_repo.rs: ensure_mcp_idx,rebuild_mcp_idx,parse_explicit_repo_arg,resolve_mcp_repo_for_tool,normalize_output_header_path,mcp_tools_list_json
+grep/regex/compiler.rs: RegexCompiler,new,peek,next,push_state,patch
+planner.rs: QueryStrategy,RetrievalPlan,ConfidenceLevel,UncertaintyReport,normalize_query_tokens,normalized_cache_key
+grep/literal.rs: is_word_byte,has_byte_u64,find_ci_ascii_avx2,find_ci_ascii,count_newlines_avx2,count_newlines
+predict/mod.rs: PrefetchCandidate,RiskLevel,as_str,CounterfactualReport,TemporalProfile,normalize_rel
+dsl.rs: eval,split_ident_tokens,is_q_stop,bm25_scores,fmt_nodes
+grep/mod.rs: GrepMatch,GrepOut,GrepOpts,format_snippet,cmd_grep,cmd_grep_opts
+tools/loc/mod.rs: extract_traceback_frames,code_token_density,literal_hints,head_probe,bm25_fast_loc,LocOpts
+serve/mcp_envelope/mod.rs: ensure_ram_loaded,ram_loc_with_rebuild_opts,apply_prefetch,append_plan_diagnostics,DeltaStats,footer
++63

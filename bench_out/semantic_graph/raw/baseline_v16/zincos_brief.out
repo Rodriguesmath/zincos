@@ -1,0 +1,97 @@
+LOC:
+src/serve/mcp/tools_search.rs -> f:handle_search_tool@8, f:resolve_repo_here@19
+src/intel/mod.rs
+src/intel/inv/query.rs -> f:is_weighted_inv_line@7, f:query_inv_bm25@29, f:is_issue_template_stop@37, f:light_en_stem@49, f:query_inv_bm25f_zinv3@71
+src/session/mod.rs -> f:fnv1a64_bytes@38, C:IndexGeneration@58, C:SessionId@63, C:IndexIdentity@90, t:IndexState@98
+src/grep/find.rs -> f:collect_search_files@59, C:FindOpts@168, f:cmd_find_in_repo_with_opts@193, f:collect_code_files@292, f:collect_code_files_visited@309
+-- low conf (top=0.90); try zincos g
+
+SLICE (src/serve/mcp/tools_search.rs:8):
+/home/rodrigues/Zincos/src/serve/mcp/tools_search.rs#8-452 (handle_search_tool) [lean,hint:inverted index search]
+8|pub(super) fn handle_search_tool<S: RamStore>(
+  ...[+35L]
+44|    if let Some(v) = args.get("paths") {
+45|      match v {
+  ...[+2L]
+48|          for item in arr {
+49|            match item {
+  ...[+4L]
+54|                return ToolDispatch::Early(mcp_error(
+  ...[+9L]
+64|          return ToolDispatch::Early(mcp_error(
+  ...[+23L]
+88|    if files_only && count_only {
+89|      return ToolDispatch::Early(mcp_error(
+  ...[+57L]
+147|    if let Some(v) = args.get("globs") {
+148|      match v {
+  ...[+2L]
+151|          for item in arr {
+152|            match item {
+  ...[+2L]
+155|                return ToolDispatch::Early(mcp_error(
+  ...[+9L]
+165|          return ToolDispatch::Early(mcp_error(
+  ...[+24L]
+190|    let (_, search_root) = match resolve_mcp_repo_for_tool(
+  ...[+8L]
+199|    tools::cmd_grep_in_repo(&search_root, &search_root, pat, &roots, &opts)
+  ...[+9L]
+209|    if let Some(v) = args.get("paths") {
+210|      match v {
+  ...[+2L]
+213|          for item in arr {
+214|            match item {
+  ...[+4L]
+219|                return ToolDispatch::Early(mcp_error(
+  ...[+9L]
+229|          return ToolDispatch::Early(mcp_error(
+  ...[+32L]
+262|    if let Some(v) = args.get("globs") {
+263|      match v {
+  ...[+2L]
+266|          for item in arr {
+267|            match item {
+  ...[+2L]
+270|                return ToolDispatch::Early(mcp_error(
+  ...[+9L]
+280|          return ToolDispatch::Early(mcp_error(
+  ...[+7L]
+288|    if pat.is_empty() && globs.is_empty() {
+289|      return ToolDispatch::Early(mcp_error(
+  ...[+11L]
+301|    let (_, search_root) = match resolve_mcp_repo_for_tool(
+  ...[+9L]
+311|    tools::cmd_find_in_repo_with_opts(&search_root, &search_root, pat, &targets, &fopts)
+  ...[+9L]
+321|    match action {
+  ...[+10L]
+332|        if let Some(v) = args.get("paths") {
+333|          match v {
+  ...[+2L]
+336|              for item in arr {
+337|                match item {
+  ...[+4L]
+342|                    return ToolDispatch::Early(mcp_error(
+  ...[+9L]
+352|              return ToolDispatch::Early(mcp_error(
+  ...[+7L]
+360|        let index_gen = session.repo_generation(repo_key);
+  ...[+8L]
+369|            index_gen,
+  ...[+12L]
+382|              entry.index_gen,
+  ...[+32L]
+415|        } else {
+  ...[+1L]
+417|          for e in entries {
+  ...[+7L]
+425|              e.id, e.index_gen, e.hits, e.goal, e.summary, p
+  ...[+13L]
+439|        return ToolDispatch::Early(mcp_error(
+  ...[+13L]
+
+SIG (src/serve/mcp/tools_search.rs):
+/home/rodrigues/Zincos/src/serve/mcp/tools_search.rs 452L [sig]
+L8:f: pub(super) fn handle_search_tool<S: RamStore>( tool: &str, ctx: &mut McpToolCtx<S>, ) -> ToolDispatch
+L19:f: macro_rules! resolve_repo_here

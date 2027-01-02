@@ -1,0 +1,37 @@
+{
+  "suite": "synthetic_bench",
+  "protocol": "bench_out/semantic_graph/manifests/protocol.md#2A",
+  "rust_positive": [
+    {"from": "H264", "kind": "implements", "to": "Decoder", "confidence": "Exact"},
+    {"from": "VP9", "kind": "implements", "to": "Decoder", "confidence": "Exact"},
+    {"from": "H264::decode", "kind": "implements", "to": "Decoder::decode", "confidence": "Exact"},
+    {"from": "VP9::decode", "kind": "implements", "to": "Decoder::decode", "confidence": "Exact"},
+    {"from": "use_direct", "kind": "method_call", "to": "H264::decode", "confidence": "Exact"},
+    {"from": "use_default", "kind": "method_call", "to": "Codec::name", "confidence": "Exact", "evidence_hint": "default_trait_method_fallback"},
+    {"from": "use_dyn", "kind": "possible_target", "to": "H264::decode", "confidence": "Ambiguous", "evidence": "TraitDispatch"},
+    {"from": "use_dyn", "kind": "possible_target", "to": "VP9::decode", "confidence": "Ambiguous", "evidence": "TraitDispatch"},
+    {"from": "use_gen", "kind": "possible_target", "to": "H264::decode", "confidence": "Ambiguous", "evidence": "TraitDispatch"},
+    {"from": "use_gen", "kind": "possible_target", "to": "VP9::decode", "confidence": "Ambiguous", "evidence": "TraitDispatch"}
+  ],
+  "rust_negative": [
+    {"from": "use_dyn", "kind": "method_call", "to": "H264::decode"},
+    {"from": "use_dyn", "kind": "method_call", "to": "VP9::decode"},
+    {"from": "use_gen", "kind": "method_call", "to": "H264::decode"},
+    {"from": "LocalType", "kind": "implements", "to": "Display"},
+    {"from": "ext_call", "kind": "method_call", "to": "bar"},
+    {"forbidden_symbol": "Dummy::name"}
+  ],
+  "c_positive": [
+    {"from": "ops_t", "kind": "owns", "to": "on_frame", "rule_prefix": "c.struct.fn_ptr_"},
+    {"from": "ops_t.on_frame", "kind": "callback", "to": "handle_frame_a", "evidence": "CallbackDispatch"},
+    {"from": "ops_t.on_frame", "kind": "callback", "to": "handle_frame_b", "evidence": "CallbackDispatch"},
+    {"from": "invoke_ops", "kind": "possible_target", "to": "handle_frame_a", "confidence": "Ambiguous", "evidence": "CallbackDispatch"},
+    {"from": "invoke_ops", "kind": "possible_target", "to": "handle_frame_b", "confidence": "Ambiguous", "evidence": "CallbackDispatch"}
+  ],
+  "c_negative": [
+    {"from": "ops_t", "kind": "owns", "to": "id", "rule_prefix": "c.struct.fn_ptr_"},
+    {"from": "ops_t.on_frame", "kind": "callback", "to": "bad_sig_cb"},
+    {"from": "invoke_ops", "kind": "call", "to": "handle_frame_a"},
+    {"from": "invoke_ops", "kind": "method_call", "to": "handle_frame_a"}
+  ]
+}

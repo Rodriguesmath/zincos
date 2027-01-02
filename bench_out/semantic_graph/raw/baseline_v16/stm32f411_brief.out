@@ -1,0 +1,46 @@
+LOC:
+Core/Src/bmp280.c -> f:bmp280_reset@17, f:bmp280_is_measuring@35, f:bmp280_set_config@50, f:bmp280_read_raw@149, f:bmp280_read_data@167
+Core/Inc/bmp280.h -> t:bmp280_mode_t@66, t:bmp280_oversampling_t@75, t:bmp280_filter_t@87, t:bmp280_standby_t@98, t:bmp280_calib_t@112
+Core/Inc/main.h
+Core/Src/main.c -> f:SystemClock_Config@19, f:MX_GPIO_Init@20, f:MX_SPI1_Init@21, f:MX_USART3_UART_Init@22, f:__io_putchar@27
+Core/Src/stm32f4xx_hal_msp.c -> f:HAL_MspInit@10, f:HAL_SPI_MspInit@16, f:HAL_SPI_MspDeInit@39, f:HAL_UART_MspInit@48, f:HAL_UART_MspDeInit@70
+
+SLICE (Core/Src/bmp280.c:149):
+/home/rodrigues/stm32f411_bmp280/Core/Src/bmp280.c#149-165 (bmp280_read_raw) [lean,hint:bmp280 read pressure]
+149|bmp280_status_t bmp280_read_raw(bmp280_t *dev, int32_t *raw_temp, int32_t *raw_press)
+150|{
+151|  if (!dev || !dev->read || !raw_temp || !raw_press) {
+152|    return BMP280_ERR_INVALID_PARAM;
+153|  }
+155|  uint8_t buf[6] = {0};
+156|  /* Burst read 6 registers: 0xF7 (press_msb) to 0xFC (temp_xlsb) */
+157|  if (dev->read(dev->dev_addr, BMP280_REG_PRESS_MSB, buf, 6, dev->intf_ptr) != 0) {
+158|    return BMP280_ERR_COMM;
+159|  }
+161|  *raw_press = (int32_t)((((uint32_t)buf[0]) << 12) | (((uint32_t)buf[1]) << 4) | (((uint32_t)buf[2]) >> 4));
+162|  *raw_temp  = (int32_t)((((uint32_t)buf[3]) << 12) | (((uint32_t)buf[4]) << 4) | (((uint32_t)buf[5]) >> 4));
+164|  return BMP280_OK;
+165|}
+
+SIG (Core/Src/bmp280.c):
+/home/rodrigues/stm32f411_bmp280/Core/Src/bmp280.c 499L [sig]
+L17:f: bmp280_status_t bmp280_reset(bmp280_t *dev)
+L35:f: bmp280_status_t bmp280_is_measuring(bmp280_t *dev, bool *is_busy)
+L50:f: bmp280_status_t bmp280_set_config(bmp280_t *dev, const bmp280_config_t *config)
+L81:f: bmp280_status_t bmp280_init(bmp280_t *dev)
+L149:f: bmp280_status_t bmp280_read_raw(bmp280_t *dev, int32_t *raw_temp, int32_t *raw_press)
+L167:f: bmp280_status_t bmp280_read_data(bmp280_t *dev, float *temperature_c, float *pressure_pa, float *altitude_m)
+L202:f: int32_t bmp280_compensate_T_int32(bmp280_t *dev, int32_t adc_T)
+L220:f: uint32_t bmp280_compensate_P_int64(bmp280_t *dev, int32_t adc_P)
+L250:f: uint32_t bmp280_compensate_P_int32(bmp280_t *dev, int32_t adc_P)
+L287:f: float bmp280_compensate_T_float(bmp280_t *dev, int32_t adc_T)
+L305:f: float bmp280_compensate_P_float(bmp280_t *dev, int32_t adc_P)
+L336:f: float bmp280_calculate_altitude(float press_hpa, float sea_level_hpa)
+L352:f: float bmp280_calculate_altitude_hypsometric(float press_hpa, float temp_c, float sea_level_hpa)
+L373:f: static int8_t stm32_i2c_read(uint8_t dev_addr, uint8_t reg_addr, uint8_t *data, uint16_t len, void *intf_ptr)
+L386:f: static int8_t stm32_i2c_write(uint8_t dev_addr, uint8_t reg_addr, const uint8_t *data, uint16_t len, void *intf_ptr)
+L399:f: static void stm32_delay_ms(uint32_t ms)
+L404:f: static int8_t stm32_spi_read(uint8_t dev_addr, uint8_t reg_addr, uint8_t *data, uint16_t len, void *intf_ptr)
+L433:f: static int8_t stm32_spi_write(uint8_t dev_addr, uint8_t reg_addr, const uint8_t *data, uint16_t len, void *intf_ptr)
+L462:f: bmp280_status_t bmp280_init_default_spi(bmp280_t *dev, void *hspi, void *cs_port, uint16_t cs_pin)
+L485:f: bmp280_status_t bmp280_init_default(bmp280_t *dev, void *hi2c, uint8_t dev_addr)

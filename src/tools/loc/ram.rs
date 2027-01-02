@@ -485,7 +485,6 @@ pub fn cmd_loc_ram(
             top_score,
             peak,
             conf,
-            0.96,
             &fg.paths,
             &fg.kinds,
             &fg.path_ids,
@@ -504,7 +503,6 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
     top_score: f32,
     peak_ratio: f32,
     conf: bool,
-    cascade_thresh: f32,
     paths: &[P],
     kinds: &[u8],
     path_ids: &[u32],
@@ -586,7 +584,14 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
     if !conf {
         if !q_toks.is_empty() && top1_term_hits == 0 {
             out.push_str("-- low conf (0 term match); try zincos g\n");
-        } else if top_score < cascade_thresh {
+        } else if super::policy::anchor_confidence(top_score, peak_ratio)
+            < super::policy::LOW_CONF_P
+            || top_score < super::policy::CASCADE_THRESH
+        {
+            // Either rule is enough. The estimate needs a margin to say anything, and a
+            // one-candidate answer has none -- that is exactly the stale-index case where
+            // the file is not in the index at all, so the score rule stays as a floor
+            // under it rather than being replaced by it.
             // The score is not a probability; this one is. Both numbers are printed so
             // a caller can act on the estimate without losing the raw signal.
             //
@@ -597,7 +602,7 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
             // ranks 1-3 alone reach 54.7%.
             let p = super::policy::anchor_confidence(top_score, peak_ratio);
             out.push_str(&format!(
-                "-- low conf (top={top_score:.2} p={p:.2}); ranks 2-10 hold the edit ~3x \
+                "-- low conf (top={top_score:.2} p={p:.2}); ranks 2-10 hold the edit 2.4x \
                  more often -- read them before zincos g\n"
             ));
         }
@@ -626,7 +631,6 @@ mod tests {
             0.50,
             1.10,
             false,
-            0.96,
             &paths,
             kinds,
             &path_ids,
@@ -660,7 +664,6 @@ mod tests {
             1.40,
             1.60,
             false,
-            0.96,
             &paths,
             kinds,
             &path_ids,

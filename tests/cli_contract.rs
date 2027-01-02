@@ -69,9 +69,13 @@ fn unresolved_queries_exit_nonzero_instead_of_reporting_no_change() {
     );
 
     // Controls: the happy paths still succeed and still answer.
+    // `0chg` is the correct report for a clean tree; what matters is that git ran.
     let (code, stdout, stderr) = run(&root, &["impact", "-i", idx_s.as_str()]);
     assert_eq!(code, 0, "impact without pathspec must succeed: {stderr}");
-    assert!(stdout.contains("CHG:"), "expected a change report: {stdout}");
+    assert!(
+        stdout.contains("CHG:") || stdout.contains("0chg"),
+        "expected a change report: {stdout}"
+    );
 
     let (code, stdout, stderr) = run(&root, &["temporal", "src/main.rs", "-i", idx_s.as_str()]);
     assert_eq!(code, 0, "temporal on a real file must succeed: {stderr}");

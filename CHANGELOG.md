@@ -7,6 +7,9 @@ All notable changes to `zincos` are documented here. This project follows [Seman
 ### Added
 - **Ranking regression gate in `cargo test`.** 35 golden queries over this repository (`tests/fixtures/golden_queries.jsonl`) run through `zincos eval` against a throwaway index; the suite fails when `Any@1` drops below `57.0%` or `Any@5` below `82.0%` (measured baseline: `65.7%` / `88.6%`, `MRR 0.7583`). Until now no retrieval metric was asserted anywhere in CI.
 
+### Changed
+- **`serve`/`mcp` daemons survive a handler panic.** The release profile used `panic = "abort"`, so one panic in a single request killed the whole process and the agent's session with it. Release now unwinds and every daemon request runs behind `serve::catch_panic`: the client gets `{"ok":false,"err":"internal panic: ..."}` (JSONL) or a JSON-RPC `-32603` error that keeps the request id, and the daemon keeps serving. Cost: `2.78 MB` → `3.04 MB` binary.
+
 ### Fixed
 - **`zincos impact`: a failed `git diff` no longer reads as `0chg`.** An unknown revision or pathspec (`zincos impact typo_name`) left `git`'s stdout empty and was reported as "no changes" with exit `0`. The command now surfaces git's own reason (`E:git:fatal: ambiguous argument ...`) and exits non-zero.
 - **`zincos temporal`: an unknown path no longer yields an empty profile.** A path that neither exists on disk nor appears in `.hist` produced an all-empty `TEMPORAL` block with exit `0`; it now fails with `E:path not found: <path>`. Renamed and deleted files that are present in `.hist` keep working.

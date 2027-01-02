@@ -218,6 +218,16 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
     }
 }
 
+/// JSON-RPC error for a handler panic. The request id is recovered from the raw line
+/// so the client receives a response for the call it made instead of hanging.
+pub(super) fn panic_response(line: &str, msg: &str) -> String {
+    let id = crate::json::parse(line)
+        .ok()
+        .and_then(|v| v.get("id").and_then(|i| i.to_json_id()))
+        .unwrap_or_else(|| "null".to_string());
+    mcp_error(&id, -32603, msg)
+}
+
 /// Minimal zero-dependency MCP (Model Context Protocol) JSON-RPC 2.0 server over stdio.
 pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
     // Load eagerly when available so first `zincos_loc` is sub-millisecond, but don't fail startup if unindexed.
@@ -232,13 +242,13 @@ pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
     let mut out = stdout.lock();
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| format!("stdin:{e}"))?;
-        if let Some(resp) = mcp_handle_line_managed(
-            &mut pool,
-            &mut mgr,
-            &mut default_session,
-            idx_path,
-            &line,
-        ) {
+        let resp = match super::catch_panic(|| {
+            mcp_handle_line_managed(&mut pool, &mut mgr, &mut default_session, idx_path, &line)
+        }) {
+            Ok(r) => r,
+            Err(e) => Some(panic_response(&line, &e)),
+        };
+        if let Some(resp) = resp {
             let _ = writeln!(out, "{resp}");
             let _ = out.flush();
         }

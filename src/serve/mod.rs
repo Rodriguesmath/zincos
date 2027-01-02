@@ -10,6 +10,21 @@ mod mcp_repo;
 #[cfg(test)]
 mod tests;
 
+/// Run `f`, converting a panic into `Err(message)`.
+///
+/// The `serve`/`mcp` daemons answer many requests inside one agent session; a panic
+/// in a single handler must produce an error response, not kill the process.
+pub(crate) fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| {
+        let detail = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        format!("internal panic: {detail}")
+    })
+}
+
 #[allow(unused_imports)]
 pub use bundle::{
     bundle_path_for, parse_bundle_spans, write_bundle, BundleSpans, MappedBuf, RamIndex,

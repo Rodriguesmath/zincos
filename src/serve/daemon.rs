@@ -56,7 +56,10 @@ pub fn serve_stdio(idx_path: &Path) -> Result<(), String> {
     let mut out = stdout.lock();
     for line in stdin.lock().lines() {
         let Ok(l) = line else { break };
-        let (resp, quit) = handle_line(&mut ram, &l);
+        let (resp, quit) = match super::catch_panic(|| handle_line(&mut ram, &l)) {
+            Ok(v) => v,
+            Err(e) => (format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)), false),
+        };
         if !resp.is_empty() {
             let _ = writeln!(out, "{resp}");
             let _ = out.flush();
@@ -109,11 +112,14 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
                 let mut local = Vec::with_capacity(chunk.len());
                 for (q, n, coarse) in chunk {
                     let t0 = Instant::now();
-                    let resp = match tools::cmd_loc_ram(q, fg, inv, ninv_opt, hist_opt, &mut sc, *n, *coarse, false) {
-                        Ok(out) => {
+                    let resp = match super::catch_panic(|| {
+                        tools::cmd_loc_ram(q, fg, inv, ninv_opt, hist_opt, &mut sc, *n, *coarse, false)
+                    }) {
+                        Ok(Ok(out)) => {
                             let ms = t0.elapsed().as_secs_f64() * 1000.0;
                             format!("{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}", json_esc_local(&out))
                         }
+                        Ok(Err(e)) => format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
                         Err(e) => format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
                     };
                     local.push(resp);
@@ -154,7 +160,10 @@ pub fn serve_unix(idx_path: &Path, sock_path: &Path, idle_sec: u64) -> Result<()
                 buf.clear();
                 let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("clone:{e}"))?);
                 if reader.read_line(&mut buf).is_ok() && !buf.is_empty() {
-                    let (resp, quit) = handle_line(&mut ram, &buf);
+                    let (resp, quit) = match super::catch_panic(|| handle_line(&mut ram, &buf)) {
+                        Ok(v) => v,
+                        Err(e) => (format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)), false),
+                    };
                     let _ = writeln!(stream, "{resp}");
                     let _ = stream.flush();
                     if quit {

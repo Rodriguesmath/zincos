@@ -36,3 +36,24 @@ pub(super) fn parse_envelope_from_mcp(resp: &str) -> crate::json::Value {
     crate::json::parse(text).expect("valid envelope json")
 }
 
+
+#[test]
+fn catch_panic_turns_handler_panics_into_error_text() {
+    let ok = catch_panic(|| 7u8);
+    assert_eq!(ok, Ok(7));
+    let err = catch_panic(|| -> u8 { panic!("boom in handler") }).unwrap_err();
+    assert!(err.contains("internal panic"), "got: {err}");
+    assert!(err.contains("boom in handler"), "got: {err}");
+}
+
+#[test]
+fn panic_response_keeps_the_request_id_so_the_client_does_not_hang() {
+    let resp = mcp::panic_response(r#"{"jsonrpc":"2.0","id":42,"method":"tools/call"}"#, "internal panic: x");
+    assert!(resp.contains(r#""id":42"#), "lost request id: {resp}");
+    assert!(resp.contains("-32603"), "wrong code: {resp}");
+    assert!(resp.contains("internal panic: x"), "wrong message: {resp}");
+
+    // A notification (no id) and unparsable input must not fabricate a response id.
+    let resp = mcp::panic_response("not json", "internal panic: y");
+    assert!(resp.contains(r#""id":null"#), "got: {resp}");
+}

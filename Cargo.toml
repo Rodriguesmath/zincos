@@ -23,5 +23,7 @@ include = [
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Keep unwinding so the long-lived `serve`/`mcp` daemons can turn a handler panic
+# into a JSON error instead of aborting the agent's session.
+panic = "unwind"
 strip = true

@@ -47,7 +47,7 @@ The primary consumer of `zincos` is a language model, not a person at a keyboard
 | output a human reads once | output a model must parse, every time, inside a token budget |
 | latency a person notices (~100 ms) | latency multiplied by tool calls per task (`3.52 ms/q` via `bench_out/eval_full_ram.py`) |
 | a forgiving, guided CLI | an answer the caller can act on without a second round-trip |
-| usage described in `--help` | `zincos init` writes the usage contract into `CLAUDE.md` / `GEMINI.md` |
+| usage described in `--help` | `zincos init` writes the usage contract into the file the model actually reads (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`) |
 | visual richness | determinism, so the caller can cache, retry and diff |
 | "learn the tool" | "do not learn the tool" |
 
@@ -58,6 +58,19 @@ This is not a tagline added on top of the work; it is where the measurements wer
 - **Determinism is an AIX feature.** A caller cannot cache or A/B against output that drifts. Same index plus same query yields the same bytes, checked bit-for-bit (`diff = 0/850` on `django`), with `0` external crates and `0` LLM calls in the path.
 - **Errors address the caller.** `E:path not found: <path>` and `0hit` followed by the next command exist because a model handed an empty string either stops or guesses. The CLI, the daemon and MCP return the same text, and [`tests/loc_parity.rs`](tests/loc_parity.rs) fails the build when they stop agreeing.
 - **Two surfaces, one contract.** The 16 MCP tools and the CLI answer identically, so a caller does not have to know which one it reached.
+
+The rules that follows from, stated so a new surface can be checked against them. Each one was a defect that shipped, and each is now held by [`tests/aix_contract.rs`](tests/aix_contract.rs):
+
+| rule | what it replaces |
+| :--- | :--- |
+| one spelling per file, the one the caller typed | `LOC:` repo-relative, the banners below it absolute |
+| an address the next command accepts, unchanged | `aze:f:cse@p1/cse_main.py#400`, where `p1/` is an alias `x` cannot resolve |
+| a symbol miss names what the file does define, closest first | `symbol not found` and a `sig` turn to recover |
+| a range that is inside the file and names its owner | `L8-552` for a struct that closes at 14, `(510)` for a line inside `cse` |
+| a token budget that is spent, or a note saying it was floored | `--budget 200` silently returning the 400-token default |
+| errors that name the tool, the reason, and the next call | `E:cmd:util`, `fatal: argumento ambíguo`, a bare `0hit` |
+
+Known limits, stated rather than implied: the `pN/` path aliases in a `q` answer are an in-answer abbreviation and only the leading base36 id is addressable; the index skips Rust `#[test]`/`#[cfg(test)]` definitions, so a test file can appear as a candidate with no ranked symbol (the answer now says so); `brief` floors its budget at 200 tokens and `ctx` at 120, both announced.
 
 What AIX does **not** add: a chat interface, a local model, embeddings, or a GPU. The deliverable is context *for* a model, computed *without* one.
 

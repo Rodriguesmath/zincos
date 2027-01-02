@@ -544,7 +544,7 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
 /// navigation: a range that is one definition too wide still contains the code an agent
 /// asked for, and the alternative -- claiming a function ends four lines into its own body
 /// -- does not.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DefSpan {
     pub kind: char,
     pub name: String,

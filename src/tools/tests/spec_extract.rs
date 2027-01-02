@@ -982,3 +982,30 @@ fn a_symbol_miss_names_what_the_file_does_define() {
     assert!(crate::tools::spec::resolve_file_symbol(&f, raw, "Beta", None, None, None).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The tag in `path#a-b (tag)` holds a symbol name on every other path, so a line address
+/// printed `(510)` -- a symbol called 510. Name the owner, and when nothing owns the line
+/// say so; an out-of-range line must state the file's length instead of asking for a retry.
+#[test]
+fn a_line_address_names_the_definition_that_owns_it() {
+    let dir = std::env::temp_dir().join(format!("zincos_line_label_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("m.py");
+    let raw = "x = 1\n\n\ndef alpha():\n    a = 1\n    return a\n\n\ndef beta():\n    return 2\n";
+    std::fs::write(&f, raw).unwrap();
+    let idx = dir.join("nope");
+
+    let inside = crate::tools::cmd_extract(&format!("{}:5", f.display()), &idx, false, None, None)
+        .expect("line 5 is inside alpha");
+    assert!(inside.contains("(alpha)"), "got:\n{inside}");
+    assert!(inside.contains("inside f:alpha"), "got:\n{inside}");
+
+    let top = crate::tools::cmd_extract(&format!("{}:1", f.display()), &idx, false, None, None)
+        .expect("line 1 is module level");
+    assert!(top.contains("(top-level)"), "got:\n{top}");
+
+    let past = crate::tools::cmd_extract(&format!("{}:999", f.display()), &idx, false, None, None)
+        .expect_err("line 999 does not exist");
+    assert!(past.contains("file has 10 lines"), "got:\n{past}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

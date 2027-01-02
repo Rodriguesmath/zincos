@@ -77,8 +77,21 @@ pub fn cmd_extract(
     match parsed.selector {
         TargetSelector::LineRange(a, b) => extract_range(p, a, b, lean, slice_var, hint),
         TargetSelector::Line(line_no) => {
-            let out = extract_from_line(p, line_no, &line_no.to_string(), lean, slice_var, hint)?;
-            Ok(note_enclosing_def(p, line_no, out))
+            // The tag slot holds a symbol name on every other path, so a bare line number
+            // read as a symbol called `520`. Name the definition that owns the line.
+            let span = enclosing_span(p, line_no);
+            let label = span
+                .as_ref()
+                .map(|s| s.name.as_str())
+                .unwrap_or("top-level");
+            let out = extract_from_line(p, line_no, label, lean, slice_var, hint)?;
+            Ok(match span {
+                Some(s) if s.start < line_no => format!(
+                    "# inside {}:{} L{}-{}; use :{} for the whole body\n{out}",
+                    s.kind, s.name, s.start, s.end, s.start
+                ),
+                _ => out,
+            })
         }
         TargetSelector::Symbol {
             qualified_symbol,
@@ -101,24 +114,11 @@ pub fn cmd_extract(
 /// first slice of `push_ranked_line` at a line inside it is two lines of closing brace.
 /// One comment line names the enclosing definition and the range to ask for instead, which
 /// is cheaper than the round trip it replaces and does not change what was sliced.
-fn note_enclosing_def(p: &Path, line_no: usize, out: String) -> String {
-    let Some(lang) = crate::scan::detect_lang_pub(p) else {
-        return out;
-    };
-    let Ok(raw) = fs::read_to_string(p) else {
-        return out;
-    };
+fn enclosing_span(p: &Path, line_no: usize) -> Option<crate::scan::DefSpan> {
+    let lang = crate::scan::detect_lang_pub(p)?;
+    let raw = fs::read_to_string(p).ok()?;
     let spans = crate::scan::def_spans(&raw, lang);
-    let Some(span) = crate::scan::enclosing_def(&spans, line_no) else {
-        return out;
-    };
-    if span.start >= line_no {
-        return out;
-    }
-    format!(
-        "# inside {}:{} L{}-{}; use :{} for the whole body\n{out}",
-        span.kind, span.name, span.start, span.end, span.start
-    )
+    crate::scan::enclosing_def(&spans, line_no).cloned()
 }
 
 fn is_control_flow_header(t: &str) -> bool {
@@ -698,7 +698,10 @@ pub(super) fn extract_from_line(
     let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
     let lines: Vec<&str> = raw.lines().collect();
     if start_line == 0 || start_line > lines.len() {
-        return Err("line out of range".to_string());
+        return Err(format!(
+            "line {start_line} out of range (file has {} lines)",
+            lines.len()
+        ));
     }
     let lang = detect_lang_pub(p);
     let span = compute_symbol_span(&lines, lang, start_line);

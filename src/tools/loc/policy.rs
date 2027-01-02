@@ -38,6 +38,24 @@ pub(super) const HINT_EXACT: f32 = 0.18;
 pub(super) const HINT_NEAR: f32 = 0.04;
 /// Jaccard threshold on character 4-grams that counts as a near-miss.
 pub(super) const HINT_JACCARD: f32 = 0.45;
+/// How many ranked symbols a candidate contributes to the fine answer — the only knob
+/// that trades tokens for the thing an agent acts on, the edit anchor. Measured on the
+/// 2197 answerable SWE-bench queries, anchor in the first file / in the list:
+///
+/// | cap | first | list | tokens | tokens per anchor point past the previous row |
+/// | --: | ----: | ---: | -----: | ---------------------------------------------: |
+/// | 2   | 49.84% | 77.56% | 192 | — |
+/// | 3   | 53.30% | 82.25% | 248 | 16 |
+/// | 5   | 55.71% | 85.94% | 357 | 45 |
+/// | 10  | 57.40% | 88.03% | 612 | 151 |
+/// | 20  | 58.12% | 89.26% | 1054 | 614 |
+/// | 40  | 58.22% | 89.49% | 1735 | 6810 |
+///
+/// Five is where the curve turns: past it each point of anchor coverage costs three to
+/// four times what it did before, and the tail rows are symbol names an agent has to
+/// read and discard. The evidence is that this number is a knee and not a preference,
+/// not that 5 is optimal for every repo — a symbol-dense language moves it.
+pub(super) const FINE_SYMBOLS_PER_PATH: usize = 5;
 
 /// Clamped, max-normalised z-score of one channel. Returns an empty map when the
 /// channel is empty or has no spread, so callers can look up any key safely.
@@ -209,6 +227,28 @@ pub(super) fn push_ranked_line(out: &mut String, path: &str, score: f32, with_sc
     out.push('\n');
 }
 
+/// Probability that the first delivered candidate contains the edited lines.
+///
+/// `top_score` and the margin over rank 2 are both monotone in whether the answer is
+/// right, but a raw score is not a probability: `1.12` reads as "high" and is right
+/// half the time. This maps the pair onto the measured hit rate, so a caller can
+/// decide whether to trust the first file or spend a token on `zincos g`.
+///
+/// Fitted by logistic regression on SWE-bench Full (`n=2197` answerable queries,
+/// 8 training repos) and validated on the 4 held-out repos (`n=469`): reliability is
+/// monotone across the full range and expected calibration error is `4.9pp`
+/// out-of-sample (`2.7pp` in-sample). Predicted `0.30` observes `26.6%`; predicted
+/// `0.84` observes `81.6%`. Reproduce with `bench_out/anchor_calibration.py`.
+///
+/// Scope: fitted on Python repositories, where the module conventions are the ones
+/// that produced these scores. It is a calibration, not a law -- a language with a
+/// different file-to-symbol ratio will move it, which is why the number is reported
+/// rather than used to make decisions for the caller.
+pub(super) fn anchor_confidence(top_score: f32, peak_ratio: f32) -> f32 {
+    let logit = 2.7602 * top_score + 1.7706 * peak_ratio - 5.3686;
+    1.0 / (1.0 + (-logit).exp())
+}
+
 /// Reciprocal-rank fusion of the graph and body channels, plus the test -> production
 /// vote. Returns the per-path `fused` map that [`blend_stage2`] then rewrites.
 ///
@@ -303,5 +343,51 @@ fn apply_test_to_prod_vote<'a, P>(
         if prod_votes.iter().any(|s| s == &pstem) {
             *fused.entry(p_str).or_insert(0.0) += PROD_VOTE;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The estimate is only useful if it moves with the evidence and stays a
+    /// probability; a regression here silently turns the marker into decoration.
+    #[test]
+    fn anchor_confidence_is_monotone_and_bounded() {
+        let peak = 1.2;
+        let mut previous = 0.0f32;
+        for step in 0..=20 {
+            let top = 0.4 + 0.1 * step as f32;
+            let p = anchor_confidence(top, peak);
+            assert!((0.0..=1.0).contains(&p), "p={p} out of range at top={top}");
+            assert!(p > previous, "not monotone in top_score at top={top}");
+            previous = p;
+        }
+        let mut previous = 0.0f32;
+        for step in 0..=20 {
+            let peak = 0.5 + 0.1 * step as f32;
+            let p = anchor_confidence(1.2, peak);
+            assert!(p > previous, "not monotone in peak_ratio at peak={peak}");
+            previous = p;
+        }
+    }
+
+    /// Pinned to the fit, so a coefficient edit has to be a deliberate edit.
+    /// The contour `2.7602 * top + 1.7706 * peak = 5.3686` is where the estimate says
+    /// a coin flip, which is the line a caller's "trust the first file" decision sits on.
+    #[test]
+    fn anchor_confidence_matches_the_fitted_contour() {
+        let boundary_top = (5.3686 - 1.7706) / 2.7602;
+        assert!((anchor_confidence(boundary_top, 1.0) - 0.5).abs() < 0.01);
+        assert!((anchor_confidence(1.5, 1.6) - 0.833).abs() < 0.01);
+        assert!((anchor_confidence(0.9, 1.0) - 0.247).abs() < 0.01);
+    }
+
+    /// A single-candidate answer has no margin to speak of, and the engine spells that
+    /// as `peak = 999.0`; the estimate must saturate instead of producing NaN.
+    #[test]
+    fn anchor_confidence_saturates_when_there_is_no_second_candidate() {
+        let p = anchor_confidence(1.0, 999.0);
+        assert!(p.is_finite() && p > 0.99, "got {p}");
     }
 }

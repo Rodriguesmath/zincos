@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Does the first answer contain the edit, and can the tool say how often?
+
+`Any@k` grades the ranker. An agent pays for a different thing: whether the answer it
+receives actually contains the lines that need to change. This measures that directly,
+using the gold patch's hunks against the symbols `loc` delivers:
+
+  anchor@1     the first candidate lists a symbol whose span covers a hunk
+  anchor@list  any of the delivered candidates does
+
+Spans are reconstructed from the delivered `name@line` pairs: symbol i covers
+[line_i, line_i+1), and the last symbol of a file is open-ended. That is exact for the
+orderings `loc` prints and slightly generous for the final symbol, which is why the
+first-candidate number is the one to trust and the list number is quoted with it.
+
+It also fits `policy::anchor_confidence`. The two inputs -- the top score and its margin
+over rank 2 -- are already computed and monotone in the outcome, but a raw score is not
+a probability: `1.12` reads as high and is right about half the time. The fit is trained
+on the 8 training repos and reported on the 4 held-out ones, so the reliability table is
+an out-of-sample claim.
+
+Usage:
+    python3 bench_out/anchor_calibration.py [--scored FILE] [--fine FILE] [--rebuild]
+
+    --scored  eval_full_ram.py --save output (needs top10_scores and top10_files)
+    --fine    cache of `loc` fine mode per instance; built on first run
+    --rebuild rebuild the fine cache
+
+The `FINE_SYMBOLS_PER_PATH` sweep in `policy.rs` is measured by editing that constant,
+rebuilding, and re-running this script; the numbers in its doc comment come from here.
+"""
+import argparse
+import collections
+import concurrent.futures
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+HOME = pathlib.Path.home()
+BENCH = HOME / "scratch/zincos_bench"
+DATA = BENCH / "data/full.json"
+SPLITS = BENCH / "data/splits.json"
+IDX_DIR = BENCH / "zinv3_head_idx"
+DEFAULT_BIN = str(HOME / "Zincos/target/release/zincos")
+
+FILE_RE = re.compile(r"^diff --git a/(.+?) b/", re.M)
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+", re.M)
+PATH_RE = re.compile(r"^(\S+) -> (.*)$")
+SYM_RE = re.compile(r"([a-zA-Z_]\w*)@(\d+)")
+
+
+def hunks(patch):
+    """{path: [(start, end)]} for the a/ side of the patch, which is the indexed tree."""
+    out = collections.defaultdict(list)
+    current = None
+    for line in patch.splitlines():
+        m = FILE_RE.match(line)
+        if m:
+            current = m.group(1)
+            continue
+        h = HUNK_RE.match(line)
+        if h and current:
+            start = int(h.group(1))
+            length = int(h.group(2) or 1)
+            out[current].append((start, start + max(length, 1)))
+    return out
+
+
+def delivered(out):
+    """`path -> f:name@line, ...` into [(path, [(name, line)])] in delivered order."""
+    rows = []
+    for line in out.splitlines():
+        m = PATH_RE.match(line)
+        if m:
+            rows.append((m.group(1), [(n, int(x)) for n, x in SYM_RE.findall(m.group(2))]))
+    return rows
+
+
+def spans(syms):
+    """[(start, end)] per symbol, using the next symbol's start as this one's end."""
+    ordered = sorted((line, name) for name, line in syms)
+    return [
+        (line, ordered[i + 1][0] if i + 1 < len(ordered) else None)
+        for i, (line, _) in enumerate(ordered)
+    ]
+
+
+def covers(spans_, hunks_):
+    for start, end in spans_:
+        for h_start, h_end in hunks_:
+            if (end is None and h_start >= start) or (end is not None and start < h_end and h_start < end):
+                return True
+    return False
+
+
+def anchor(row, fine, data):
+    """(covered_at_rank1, covered_anywhere) or None when the patch has no hunks."""
+    h = hunks(data[row["instance_id"]]["patch"])
+    rows = delivered(fine.get(row["instance_id"], ""))
+    if not h or not rows:
+        return None
+    first = None
+    anywhere = False
+    for index, (path, syms) in enumerate(rows):
+        hk = h.get(path)
+        if not hk or not syms:
+            continue
+        hit = covers(spans(syms), hk)
+        if hit:
+            anywhere = True
+            if index == 0:
+                first = True
+            break
+    return (bool(first), anywhere)
+
+
+def build_fine(bin_path, rows, out_path):
+    by_repo = collections.defaultdict(list)
+    for row in rows:
+        by_repo[row["repo"]].append(row)
+
+    def one(repo):
+        idx = str(IDX_DIR / repo.replace("/", "__"))
+        local = []
+        proc = subprocess.Popen(
+            [bin_path, "serve", "-i", idx, "--stdio"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        proc.stdin.write('{"cmd":"ping"}\n')
+        proc.stdin.flush()
+        proc.stdout.readline()
+        for row in by_repo[repo]:
+            req = json.dumps(
+                {"cmd": "loc", "q": row["problem_statement"], "n": 10, "coarse": False}
+            )
+            proc.stdin.write(req + "\n")
+            proc.stdin.flush()
+            resp = json.loads(proc.stdout.readline())
+            local.append({"instance_id": row["instance_id"], "out": resp.get("out", "")})
+        proc.stdin.write('{"cmd":"quit"}\n')
+        proc.stdin.flush()
+        proc.wait()
+        return local
+
+    done = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(os.cpu_count() or 1, 6)) as ex:
+        for chunk in ex.map(one, sorted(by_repo)):
+            done.extend(chunk)
+    with open(out_path, "w") as f:
+        for row in done:
+            f.write(json.dumps(row) + "\n")
+    return {r["instance_id"]: r["out"] for r in done}
+
+
+def fit_logistic(xs, ys, iters=4000, lr=0.5, l2=1e-4):
+    """Two-feature logistic by gradient descent, standardized; no dependencies."""
+    n = len(ys)
+    mu = [sum(x[i] for x in xs) / n for i in range(2)]
+    sd = [(sum((x[i] - mu[i]) ** 2 for x in xs) / n) ** 0.5 or 1.0 for i in range(2)]
+    w = [0.0, 0.0]
+    b = 0.0
+    for _ in range(iters):
+        gw = [0.0, 0.0]
+        gb = 0.0
+        for x, y in zip(xs, ys):
+            z = w[0] * (x[0] - mu[0]) / sd[0] + w[1] * (x[1] - mu[1]) / sd[1] + b
+            p = 1.0 / (1.0 + pow(2.718281828459045, -z))
+            g = p - y
+            gw[0] += g * (x[0] - mu[0]) / sd[0]
+            gw[1] += g * (x[1] - mu[1]) / sd[1]
+            gb += g
+        w[0] -= lr * (gw[0] / n + l2 * w[0])
+        w[1] -= lr * (gw[1] / n + l2 * w[1])
+        b -= lr * gb / n
+    # back to raw units: z = a0*top + a1*peak + a2
+    a0 = w[0] / sd[0]
+    a1 = w[1] / sd[1]
+    a2 = b - (w[0] * mu[0] / sd[0] + w[1] * mu[1] / sd[1])
+    return a0, a1, a2
+
+
+def reliability(xs, ys, coef, bins=5):
+    a0, a1, a2 = coef
+    scored = []
+    for x, y in zip(xs, ys):
+        p = 1.0 / (1.0 + pow(2.718281828459045, -(a0 * x[0] + a1 * x[1] + a2)))
+        scored.append((p, y))
+    scored.sort()
+    size = len(scored) // bins or 1
+    rows = []
+    for i in range(bins):
+        chunk = scored[i * size: (i + 1) * size] if i < bins - 1 else scored[i * size:]
+        if not chunk:
+            continue
+        rows.append(
+            (
+                sum(p for p, _ in chunk) / len(chunk),
+                sum(y for _, y in chunk) / len(chunk),
+                len(chunk),
+            )
+        )
+    ece = sum(abs(p - o) * n for p, o, n in rows) / len(scored)
+    return rows, ece
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=DEFAULT_BIN)
+    ap.add_argument("--scored", default="/tmp/scored.jsonl")
+    ap.add_argument("--fine", default="/tmp/fine2294.jsonl")
+    ap.add_argument("--rebuild", action="store_true")
+    args = ap.parse_args()
+
+    scored_path = pathlib.Path(args.scored)
+    if not scored_path.is_file():
+        sys.exit(f"missing {scored_path}: run `python3 bench_out/eval_full_ram.py --save {scored_path}`")
+    rows = [json.loads(l) for l in open(scored_path) if l.strip()]
+    if "answerable" not in rows[0] or "top10_scores" not in rows[0]:
+        sys.exit("needs an eval with the servability filter and --scores; re-run eval_full_ram.py")
+    rows = [r for r in rows if r["answerable"] and r["top10_scores"]]
+    data = {r["instance_id"]: r for r in json.loads(DATA.read_text())}
+    holdout = set(json.load(open(SPLITS))["holdout_repos"])
+
+    fine_path = pathlib.Path(args.fine)
+    if args.rebuild or not fine_path.is_file():
+        print(f"building fine-mode dump for {len(rows)} instances -> {fine_path}")
+        fine = build_fine(args.bin, [data[r["instance_id"]] for r in rows], fine_path)
+    else:
+        fine = {json.loads(l)["instance_id"]: json.loads(l)["out"] for l in open(fine_path) if l.strip()}
+
+    xs, ys, is_holdout = [], [], []
+    first_hits = list_hits = 0
+    chars = 0
+    for row in rows:
+        got = anchor(row, fine, data)
+        if got is None:
+            continue
+        first, anywhere = got
+        first_hits += first
+        list_hits += anywhere
+        chars += len(fine.get(row["instance_id"], ""))
+        scores = row["top10_scores"]
+        if len(scores) < 2 or not scores[0] or not scores[1]:
+            continue
+        xs.append([scores[0], scores[0] / scores[1]])
+        ys.append(1.0 if first else 0.0)
+        is_holdout.append(row["repo"] in holdout)
+
+    n = len(rows)
+    print(f"delivered answer, {n} answerable queries")
+    print(f"  anchor@1    = {first_hits / n * 100:5.2f}%")
+    print(f"  anchor@list = {list_hits / n * 100:5.2f}%")
+    print(f"  cost        = {chars / n / 4:.0f} tokens/query (loc lines only)")
+
+    train = [i for i, h in enumerate(is_holdout) if not h]
+    hold = [i for i, h in enumerate(is_holdout) if h]
+    coef = fit_logistic([xs[i] for i in train], [ys[i] for i in train])
+    print(f"\nfitted logit = {coef[0]:.4f}*top + {coef[1]:.4f}*peak + {coef[2]:.4f}")
+    print("  (policy.rs pins these; a change here is a change to the shipped estimate)")
+    for label, idx in (("train", train), ("holdout", hold)):
+        if not idx:
+            continue
+        table, ece = reliability([xs[i] for i in idx], [ys[i] for i in idx], coef)
+        base = sum(ys[i] for i in idx) / len(idx) * 100
+        print(f"\n  {label:8s} n={len(idx):4d}  base={base:5.2f}%  ECE={ece * 100:.2f}pp")
+        for predicted, observed, count in table:
+            print(f"     predicted {predicted:.3f}  observed {observed * 100:5.2f}%  n={count:4d}")
+
+
+if __name__ == "__main__":
+    main()

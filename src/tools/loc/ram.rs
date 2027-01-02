@@ -448,14 +448,14 @@ pub fn cmd_loc_ram(
         return Ok("0hit\n".to_string());
     };
     let cutoff = top_score * 0.15;
+    let second = ranked.get(1).map(|&(_, s)| s).unwrap_or(0.0);
+    let peak = if ranked.len() >= 2 {
+        top_score / (second + 1e-9)
+    } else {
+        999.0
+    };
     let mut out = String::new();
     if conf {
-        let second = ranked.get(1).map(|&(_, s)| s).unwrap_or(0.0);
-        let peak = if ranked.len() >= 2 {
-            top_score / (second + 1e-9)
-        } else {
-            999.0
-        };
         let mass: f32 = ranked.iter().take(5).map(|&(_, s)| s).sum();
         let near = ranked
             .iter()
@@ -483,6 +483,7 @@ pub fn cmd_loc_ram(
             goal,
             &paths,
             top_score,
+            peak,
             conf,
             0.96,
             &fg.paths,
@@ -501,6 +502,7 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
     goal: &str,
     top_paths: &[&str],
     top_score: f32,
+    peak_ratio: f32,
     conf: bool,
     cascade_thresh: f32,
     paths: &[P],
@@ -565,9 +567,10 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
                 top1_term_hits += 1;
             }
         }
-        // Pick top-5 by relevance score (ties broken by line order), then print in line order.
+        // Pick the top ones by relevance score (ties broken by line order), then print in
+        // line order.
         syms.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        syms.truncate(5);
+        syms.truncate(super::policy::FINE_SYMBOLS_PER_PATH);
         syms.sort_unstable_by_key(|x| x.1);
         if syms.is_empty() {
             out.push_str(&format!("{p}\n"));
@@ -584,7 +587,12 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
         if !q_toks.is_empty() && top1_term_hits == 0 {
             out.push_str("-- low conf (0 term match); try zincos g\n");
         } else if top_score < cascade_thresh {
-            out.push_str(&format!("-- low conf (top={top_score:.2}); try zincos g\n"));
+            // The score is not a probability; this one is. Both numbers are printed so
+            // a caller can act on the estimate without losing the raw signal.
+            let p = super::policy::anchor_confidence(top_score, peak_ratio);
+            out.push_str(&format!(
+                "-- low conf (top={top_score:.2} p={p:.2}); try zincos g\n"
+            ));
         }
     }
 }

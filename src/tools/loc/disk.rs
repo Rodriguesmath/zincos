@@ -640,6 +640,7 @@ pub(super) fn cmd_loc_inner(
                 goal,
                 &paths,
                 top_score,
+                peak_ratio,
                 opts.conf,
                 cascade_thresh,
                 &fg.paths,

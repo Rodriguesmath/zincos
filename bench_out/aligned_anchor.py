@@ -16,6 +16,18 @@ Usage:
     python3 bench_out/aligned_anchor.py [--repos r1,r2] [--limit N]
 
 Each base tree is extracted once and cached under `/tmp/zincos_aligned/<sha>/<slug>`.
+
+Measured at a stratified `--limit 10` over all twelve repositories (`n=120`):
+
+    |                       | list@1 | pick@1 |
+    | index at base_commit  | 49.17% | 40.83% |
+    | shipped (shifted tree)| 54.17% | 38.33% |
+
+The list over-reports by 5.0pp and the pick does not over-report at all, but the
+per-repository error is an order of magnitude larger and changes sign: scikit-learn
+goes from 10% to 60% on list@1 (its modules were renamed between the two trees),
+psf/requests from 70% to 50%. The aggregate is the residue of that swing, which is
+why the family is rebuilt per base_commit rather than corrected by a constant.
 """
 
 import argparse

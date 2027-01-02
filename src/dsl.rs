@@ -83,7 +83,8 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         let limit = if rest.is_empty() {
             12
         } else {
-            rest.parse::<usize>().map_err(|_| "bad limit")?
+            rest.parse::<usize>()
+                .map_err(|_| "bad limit: '^<n>' lists the n-node k-core nucleus (e.g. '^12')")?
         };
         let cores = g.top_kcore(limit.clamp(1, 100));
         let ids: Vec<u32> = cores.iter().map(|(id, _)| *id).collect();
@@ -143,12 +144,20 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         return Ok(fmt_subgraph(g, &nodes, &edges));
     }
 
-    // Hubs: #limit
+    // Hubs: #limit, or `#hubs`, which is what the idea is called everywhere else.
     if let Some(rest) = q.strip_prefix('#') {
+        let rest = rest.trim();
+        let rest = rest
+            .strip_prefix("hubs")
+            .or_else(|| rest.strip_prefix("hub"))
+            .unwrap_or(rest)
+            .trim();
         let limit = if rest.is_empty() {
             15
         } else {
-            rest.parse::<usize>().map_err(|_| "bad limit")?
+            rest.parse::<usize>().map_err(|_| {
+                "bad limit: '#<n>' lists the n most connected nodes (e.g. '#15'); '#hubs' lists 15"
+            })?
         };
         let hubs = g.top_hubs(limit.clamp(1, 100), None);
         return Ok(fmt_nodes(g, &hubs, true));
@@ -175,7 +184,11 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         }
         let mut terminals = Vec::with_capacity(parts.len());
         for p in parts {
-            terminals.push(from_b36(p).ok_or("bad terminal id")?);
+            terminals.push(from_b36(p).ok_or_else(|| {
+                format!(
+                    "bad terminal id '{p}': a terminal is the base36 id in the first field of a q answer (e.g. '3yi~7ja')"
+                )
+            })?);
         }
         if terminals.len() == 2 {
             match g.shortest_path(terminals[0], terminals[1]) {
@@ -239,7 +252,10 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         return Ok(out);
     }
 
-    Err(format!("unknown query: {q}"))
+    Err(format!(
+        "unknown query: {q}\n\
+         forms: ?<terms>[:n] bm25 | *<terms>[:n] pagerank | #<n> | #hubs | @<kind>[:n] | <id>~<id> shortest path | ^<n> k-core | !<id> node"
+    ))
 }
 
 pub fn split_ident_tokens(s: &str) -> Vec<String> {
@@ -527,9 +543,13 @@ pub fn fmt_nodes(g: &Graph, ids: &[u32], with_degree: bool) -> String {
     // `pN/file` is a within-answer abbreviation that `x` cannot resolve. Say so once:
     // without it a model pastes `p1/cse_main.py:cse` back and gets `E: path not found`.
     if dirs.is_empty() {
-        out.push_str("-- id:K:name@path#line; `x <id>` reads one\n");
+        out.push_str("-- id:K:name@path#line; the first field is the id `x <id>` accepts\n");
     } else {
-        out.push_str("-- id:K:name@alias/path#line; `x <id>` reads one\n");
+        // `pN/file` above is an abbreviation that only this answer uses; `x` cannot
+        // resolve it, so a model that pastes one back gets `path not found`.
+        out.push_str(
+            "-- id:K:name@alias/path#line; the first field is the id `x <id>` accepts, pN is not\n",
+        );
     }
 
     // Track exact file repeats for even tighter output (e.g., @= reuses previous node's path)

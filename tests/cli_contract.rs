@@ -442,3 +442,42 @@ fn an_empty_tree_is_not_an_index() {
     assert!(idx.is_file(), "an index must exist: {out}{err}");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// `q` is the power surface (bm25, pagerank, hubs, k-core, paths) and every error was a
+/// dead end: `#hubs` -- the word for the thing -- answered `bad limit`, a bad terminal
+/// answered `bad terminal id`, and anything else answered `unknown query` with no list of
+/// the forms that would have worked.
+#[test]
+fn the_graph_dsl_names_its_forms_when_it_refuses() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_dsl_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = build_index(&root, &scratch);
+    let idx_s = idx.to_string_lossy().to_string();
+
+    // The natural spelling works, with and without a count.
+    for q in ["#hubs", "#hubs 3", "#3"] {
+        let (code, out, err) = run(&root, &["q", q, "-i", idx_s.as_str()]);
+        assert_eq!(code, 0, "{q}: {err}");
+        assert!(
+            out.contains("the id `x <id>` accepts"),
+            "{q} must carry the legend: {out}"
+        );
+    }
+
+    let (code, _out, err) = run(&root, &["q", "no-such-form", "-i", idx_s.as_str()]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("forms:") && err.contains("?<terms>") && err.contains("#hubs"),
+        "a refusal must list the forms: {err}"
+    );
+
+    let (code, _out, err) = run(&root, &["q", "zz~y!", "-i", idx_s.as_str()]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("base36 id"),
+        "a bad terminal must say what a terminal is: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

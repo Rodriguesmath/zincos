@@ -29,6 +29,13 @@ REPO = "src/tools/brief.rs"
 # (argv, allowed_exit_codes)
 CASES = [
     (["--help"], {0}),
+    # `help <cmd>` is the reflex; it used to be an unknown command.
+    (["help", "loc"], {0}),
+    (["--version", "--json"], {0}),
+    # `doctor` fails on a missing index and passes on the repo's own, so both codes are
+    # legitimate here: the case proves the surface answers instead of crashing.
+    (["doctor"], {0, 1}),
+    (["doctor", "--json"], {0, 1}),
     (["s"], {0}),
     (["gain"], {0}),
     (["loc", "scoped envelope delta", "-n", "3"], {0}),

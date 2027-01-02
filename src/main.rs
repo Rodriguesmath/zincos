@@ -1335,12 +1335,54 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "-V" | "--version" => {
-            println!("zincos {}", env!("CARGO_PKG_VERSION"));
+            // `--json` is for a caller that records what answered: an agent writing its
+            // prompt, a CI step, a bug report. The index schema is part of the version
+            // because an index built by another schema answers plausibly and wrongly.
+            if args[1..].iter().any(|a| a == "--json") {
+                println!(
+                    "{{\"name\":\"zincos\",\"version\":\"{}\",\"index_schema\":\"{}\",\"mcp_tools\":{},\"protocol\":\"2025-06-18\"}}",
+                    env!("CARGO_PKG_VERSION"),
+                    INDEX_SCHEMA_VER,
+                    serve::mcp_tool_count()
+                );
+            } else {
+                println!("zincos {}", env!("CARGO_PKG_VERSION"));
+            }
             ExitCode::SUCCESS
         }
-        "h" | "-h" | "--help" => {
-            print_help();
+        "h" | "help" | "-h" | "--help" => {
+            // `zincos help loc` is the reflex of every other CLI; it used to answer
+            // `E:cmd:help`, which is a refusal in the one place a caller is asking for help.
+            if let Some(help) = args.get(1).and_then(|c| subcommand_help(c)) {
+                println!("{help}");
+            } else {
+                print_help();
+            }
             ExitCode::SUCCESS
+        }
+        "doctor" => {
+            if let Err(e) = reject_unknown_flags(
+                &args[1..],
+                &["-i"],
+                &["--json"],
+                "usage: zincos doctor [-i idx] [--json]",
+            ) {
+                eprintln!("E:{e}");
+                return ExitCode::from(2);
+            }
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            let (report, ok) = cmd_doctor(&idx, args[1..].iter().any(|a| a == "--json"));
+            if ok {
+                println!("{report}");
+                ExitCode::SUCCESS
+            } else {
+                // The report goes to stdout so `doctor | head` still reads it; the exit code
+                // is what a script branches on.
+                println!("{report}");
+                ExitCode::FAILURE
+            }
         }
         other => {
             eprintln!("E:cmd:{other} (unknown command; `zincos --help` lists them)");

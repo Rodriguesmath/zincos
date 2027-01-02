@@ -322,6 +322,17 @@ pub(crate) fn subcommand_help(cmd: &str) -> Option<&'static str> {
              \n\
              Run a verification command and emit OK or compact log + stacktrace map."
         }
+        "doctor" => {
+            "usage: zincos doctor [-i idx] [--json]\n\
+             \n\
+             One call that answers whether this installation can answer: binary and index\n\
+             schema, index size and age, whether the index directory is writable, whether the\n\
+             tree is a git repository, whether an agent instruction file carries the zincos\n\
+             block, and how many MCP tools the server advertises.\n\
+             \n\
+             Exit 0 when nothing failed, 1 when a check did -- so a CI step, or an agent that\n\
+             got a plausible but wrong answer, can branch on it without parsing the text."
+        }
         "s" | "stats" => {
             "usage: zincos s [-i idx] [--json]\n\
              \n\
@@ -399,6 +410,12 @@ pub(crate) fn print_help() {
          zincos serve [-i idx] --stdio|--sock p|--batch f       RAM-resident JSONL server\n\
          zincos mcp [-i idx]                                    MCP JSON-RPC 2.0 server (stdio)\n\
          zincos eval <cases.jsonl> [-i idx]                     local localization benchmark\n\
-         zincos s [-i idx] [--json] | gain                      stats / token savings"
+         zincos s [-i idx] [--json] | gain                      stats / token savings\n\
+         zincos doctor [-i idx] [--json]                       is this install able to answer?\n\
+         \n\
+         First turn in an unfamiliar repository: `zincos doctor`, then `zincos m`, then\n\
+         `zincos loc \"<task>\"` or `zincos brief \"<task>\"`.\n\
+         `zincos help <cmd>` and `zincos <cmd> --help` print the flags of one command.\n\
+         Exit codes: 0 answered, 1 nothing matched, 2 usage error."
     );
 }

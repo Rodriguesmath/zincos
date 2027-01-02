@@ -50,6 +50,13 @@ use mcp::{mcp_handle_line, mcp_handle_line_managed, mcp_handle_line_pooled};
 use mcp_envelope::*;
 #[cfg(test)]
 use mcp_repo::*;
+
+/// How many MCP tools the server advertises, for `zincos doctor`.
+pub(crate) fn mcp_tool_count() -> usize {
+    mcp_repo::mcp_tools_list_json()
+        .matches("\"name\":\"zincos_")
+        .count()
+}
 #[cfg(test)]
 use std::fs;
 #[cfg(test)]

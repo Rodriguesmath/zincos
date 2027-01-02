@@ -154,8 +154,12 @@ fn frame_symbol_desc(g: &Graph, repo_root: &Path, path: &str, ln: u32) -> Option
             ));
         }
     }
+    // The frame is not inside any indexed definition, so the nearest one above is a landmark
+    // and not an answer: `f:add@1` for a line ten lines below `add` reads as "this frame is in
+    // add", which is the one thing the index knows to be false (Rust test functions are
+    // skipped on purpose, so a failing `tests::adds` has no symbol of its own here).
     syms.first()
-        .map(|s| format!("{}:{}@{}", s.kind.as_char(), s.name, s.line))
+        .map(|s| format!("~{}:{}@{}", s.kind.as_char(), s.name, s.line))
 }
 
 pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, String> {
@@ -167,6 +171,7 @@ pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, St
     }
     let mut seen = HashSet::new();
     let mut out = String::new();
+    let mut marked = false;
     for (fp, ln) in frames {
         // Match by exact or suffix path against graph file nodes
         let matched_file = g.nodes.iter().find(|n| {
@@ -180,6 +185,7 @@ pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, St
         let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
         let sym_desc = frame_symbol_desc(&g, &repo_root, &fnode.path, ln)
             .unwrap_or_else(|| "file".to_string());
+        marked |= sym_desc.starts_with('~');
         let mut callers = Vec::new();
         for &(op, src) in g.in_adj[fnode.id as usize].iter().take(4) {
             if matches!(op, Op::Import | Op::Call) {
@@ -201,11 +207,16 @@ pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, St
         }
     }
     if out.is_empty() {
-        Ok("0match\n".to_string())
-    } else {
-        Ok(out)
+        return Ok("0match\n".to_string());
     }
+    if marked {
+        out.push_str(LANDMARK_LEGEND);
+    }
+    Ok(out)
 }
+
+/// A `~` in a trace line is a landmark, not an answer, and the reader has to know which.
+const LANDMARK_LEGEND: &str = "-- `~` marks a landmark: the line is outside that definition, the name is the nearest above.\n";
 
 pub(super) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -641,6 +652,7 @@ pub fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
     }
     let mut seen = HashSet::new();
     let mut out = String::new();
+    let mut marked = false;
     for (fp, ln) in frames {
         let matched_file = g.nodes.iter().find(|n| {
             n.kind == Kind::File && (fp == n.path || fp.ends_with(&format!("/{}", n.path)))
@@ -652,6 +664,7 @@ pub fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
         let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
         let sym_desc = frame_symbol_desc(&g, &repo_root, &fnode.path, ln)
             .unwrap_or_else(|| "file".to_string());
+        marked |= sym_desc.starts_with('~');
         let mut callers = Vec::new();
         for &(op, src) in g.in_adj[fnode.id as usize].iter().take(4) {
             if matches!(op, Op::Import | Op::Call) {
@@ -672,11 +685,13 @@ pub fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
             break;
         }
     }
-    Ok(if out.is_empty() {
-        "0match\n".to_string()
-    } else {
-        out
-    })
+    if out.is_empty() {
+        return Ok("0match\n".to_string());
+    }
+    if marked {
+        out.push_str(LANDMARK_LEGEND);
+    }
+    Ok(out)
 }
 
 /// LightRAG-style fast mtime manifest check so unchanged repos skip rescanning completely.

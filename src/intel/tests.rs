@@ -153,3 +153,36 @@ fn m02_deps_for_snippet_filters_unrelated_stdlib_method_collisions() {
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// A frame outside every indexed definition gets a landmark, not a name: Rust test functions
+/// are skipped by the indexer on purpose, so a failing `tests::adds` has no symbol of its own
+/// and `f:add@1` would claim the failure is inside `add`.
+#[test]
+fn a_trace_frame_outside_a_definition_is_marked_as_a_landmark() {
+    let dir = std::env::temp_dir().join(format!("zincos_trace_land_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn adds() {\n        assert_eq!(add(1, 2), 4);\n    }\n}\n",
+    )
+    .unwrap();
+    // `.zincos/` is how a caller spells "this index belongs to this tree", and it is what the
+    // root inference reads; an index at an arbitrary path falls back to the process cwd.
+    let idx = dir.join(".zincos/idx");
+    fs::create_dir_all(idx.parent().unwrap()).unwrap();
+    let g = crate::scan::scan_dir(&dir);
+    g.save(&idx).unwrap();
+
+    let inside = super::trace_str("panicked at src/lib.rs:2:5", &idx).unwrap();
+    assert!(inside.contains("src/lib.rs#2 -> f:add@1"), "got:\n{inside}");
+    assert!(!inside.contains('~'), "got:\n{inside}");
+
+    let outside = super::trace_str("panicked at src/lib.rs:10:9", &idx).unwrap();
+    assert!(
+        outside.contains("src/lib.rs#10 -> ~f:add@1"),
+        "got:\n{outside}"
+    );
+    assert!(outside.contains("marks a landmark"), "got:\n{outside}");
+    let _ = fs::remove_dir_all(&dir);
+}

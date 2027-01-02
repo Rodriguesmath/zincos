@@ -575,7 +575,20 @@ pub fn cmd_ctx_from_bytes_seeded(
     let budget_bytes = budget_tokens
         .clamp(BUDGET_FLOOR_TOKENS, 1_000_000)
         .saturating_mul(4);
-    let label: String = goal.chars().take(48).collect();
+    // A header cut mid-word (`...solving inequalities of absolute`) reads as a bug in the
+    // answer rather than as a budget. Cut at the last whole word and say it was cut.
+    let label: String = {
+        const HEAD_CHARS: usize = 48;
+        let head: String = goal.chars().take(HEAD_CHARS).collect();
+        if goal.chars().count() > HEAD_CHARS {
+            match head.rsplit_once(' ') {
+                Some((whole, _)) => format!("{whole}..."),
+                None => format!("{head}..."),
+            }
+        } else {
+            head
+        }
+    };
     let budget_label = if budget_tokens < BUDGET_FLOOR_TOKENS {
         format!("{BUDGET_FLOOR_TOKENS}t (floor; asked {budget_tokens})")
     } else {
@@ -610,6 +623,11 @@ pub fn cmd_ctx_from_bytes_seeded(
                 };
                 block.push_str(&format!("  {}:{k}@{ln} {sig}\n", to_b36(*sid)));
             }
+        }
+        // A path with no symbol under it says nothing: `@ sympy/solvers/__init__.py` on its
+        // own line was a file the caller had to look up to learn he had learned nothing.
+        if block.lines().count() < 2 {
+            continue;
         }
         if out.len() + block.len() > budget_bytes {
             break;
@@ -656,9 +674,9 @@ pub fn cmd_ctx_from_bytes_seeded(
         out.push_str(&format!("TGT:{}\n", tgts.join(" | ")));
     }
     // REPOREASON aggregation summary line
+    // `AGG: 3f 29c 2t` asked the reader to guess three abbreviations.
     out.push_str(&format!(
-        "AGG: {}f {}c {}t\n",
-        shown_files,
+        "AGG: {shown_files} files, {} callers, {} tests\n",
         caller_set.len(),
         test_set.len()
     ));

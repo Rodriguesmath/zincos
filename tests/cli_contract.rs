@@ -360,3 +360,57 @@ fn the_context_pack_starts_with_the_file_loc_names_first() {
     }
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A path with nothing under it is not context, and `AGG: 3f 29c 2t` asked the reader to
+/// guess three abbreviations. The header also cut the task mid-word, which reads as a bug
+/// in the answer rather than as a budget.
+#[test]
+fn a_context_pack_has_no_empty_file_blocks_and_names_its_counts() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_ctx_shape_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = build_index(&root, &scratch);
+    let idx_s = idx.to_string_lossy().to_string();
+
+    let (code, out, err) = run(
+        &root,
+        &[
+            "ctx",
+            "render a block of lines with a hint so long that the header has to cut it",
+            "-i",
+            idx_s.as_str(),
+            "-b",
+            "400",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.starts_with("@ ") {
+            let next = lines.get(i + 1).unwrap_or(&"");
+            assert!(
+                !next.starts_with("@ ") && !next.is_empty(),
+                "empty block for {line}: {out}"
+            );
+        }
+    }
+    assert!(
+        lines.last().is_some_and(|l| l.starts_with("AGG: ")
+            && l.contains(" files, ")
+            && l.contains(" callers, ")
+            && l.contains(" tests")),
+        "the aggregation line must name its counts: {out}"
+    );
+    // The header stops at a word boundary once it has to cut.
+    let head = lines.first().copied().unwrap_or("");
+    assert!(
+        !head.starts_with("CTX:render a block of lines with a hint so lon "),
+        "the header cut mid-word: {head}"
+    );
+    assert!(
+        head.contains("..."),
+        "a cut header must say it was cut: {head}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

@@ -497,9 +497,21 @@ pub fn cmd_ctx_from_bytes(
     ranked.truncate(6);
     let ordered = u_shape_order(ranked);
 
-    let budget_bytes = budget_tokens.clamp(120, 1_000_000).saturating_mul(4);
+    // The floor is real -- a header, one file and one signature do not fit in fewer bytes --
+    // but the header used to name the *requested* budget while spending the floor:
+    // `--budget 20` answered 508 characters (~127 tokens) under a `[U-shape,20t]` label.
+    // Name what was spent whenever the two differ.
+    const BUDGET_FLOOR_TOKENS: usize = 120;
+    let budget_bytes = budget_tokens
+        .clamp(BUDGET_FLOOR_TOKENS, 1_000_000)
+        .saturating_mul(4);
     let label: String = goal.chars().take(48).collect();
-    let mut out = format!("CTX:{label} [U-shape,{budget_tokens}t]\n");
+    let budget_label = if budget_tokens < BUDGET_FLOOR_TOKENS {
+        format!("{BUDGET_FLOOR_TOKENS}t (floor; asked {budget_tokens})")
+    } else {
+        format!("{budget_tokens}t")
+    };
+    let mut out = format!("CTX:{label} [U-shape,{budget_label}]\n");
     let mut dep_seen = HashSet::new();
     let mut deps = Vec::new();
     let mut shown_files = 0usize;

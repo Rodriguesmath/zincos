@@ -276,6 +276,15 @@ fn main() -> ExitCode {
                 eprintln!("E:usage: zincos ctx \"<task>\" | --from-stdin [-i idx] [-b tokens]");
                 return ExitCode::FAILURE;
             };
+            if let Err(e) = reject_unknown_flags(
+                &args[1..],
+                &["-i", "-b", "--budget", "--depth", "--seen"],
+                &["--from-stdin", "--json"],
+                "usage: zincos ctx \"<task>\" | --from-stdin [-i idx] [-b tokens] [--depth n] [--seen file]",
+            ) {
+                eprintln!("E:{e}");
+                return ExitCode::from(2);
+            }
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
@@ -856,6 +865,15 @@ fn main() -> ExitCode {
         "brief" => {
             if args.len() < 2 {
                 eprintln!("ERR: usage: zincos brief \"<goal>\" [-i idx] [-n limit] [-b tokens]");
+                return ExitCode::from(2);
+            }
+            if let Err(e) = reject_unknown_flags(
+                &args[2..],
+                &["-i", "-n", "-b", "--budget"],
+                &[],
+                "usage: zincos brief \"<goal>\" [-i idx] [-n limit] [-b tokens] [--budget tokens]",
+            ) {
+                eprintln!("ERR: {e}");
                 return ExitCode::from(2);
             }
             let idx = find_flag(&args[1..], "-i")

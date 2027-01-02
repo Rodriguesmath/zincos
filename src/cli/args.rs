@@ -229,6 +229,34 @@ pub(crate) fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         .map(|w| w[1].as_str())
 }
 
+/// Reject a flag the command does not read.
+///
+/// `brief` and `ctx` ignored every unknown flag -- `--budget` was the one that cost a
+/// caller its budget, but `--n 3` and `--concise` were just as silent -- while `loc` had
+/// always answered a typo with its usage line. A flag that parses and does nothing is
+/// worse than one that fails, because the answer that comes back looks like compliance.
+pub(crate) fn reject_unknown_flags(
+    args: &[String],
+    valued: &[&str],
+    bare: &[&str],
+    usage: &str,
+) -> Result<(), String> {
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if valued.contains(&a) {
+            i += 2;
+            continue;
+        }
+        if bare.contains(&a) || !a.starts_with('-') || a.len() < 2 {
+            i += 1;
+            continue;
+        }
+        return Err(format!("unknown flag '{a}'; {usage}"));
+    }
+    Ok(())
+}
+
 /// `-b` is the shorthand; `budget` is the name the MCP schemas publish, so a caller that
 /// learned the tool through MCP types `--budget` and used to get the default in silence.
 pub(crate) fn find_budget(args: &[String]) -> Option<usize> {

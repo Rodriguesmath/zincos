@@ -659,3 +659,32 @@ fn budget_answers_to_both_spellings() {
     // A non-numeric value is no value; the caller gets the default, not a silent 0.
     assert_eq!(crate::cli::find_budget(&v(&["ctx", "-b", "abc"])), None);
 }
+
+/// A flag that parses and does nothing is worse than one that fails: the answer that
+/// comes back looks like compliance. `brief` and `ctx` ignored every unknown flag while
+/// `loc` had always answered with its usage line.
+#[test]
+fn an_unknown_flag_is_refused_not_ignored() {
+    let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let usage = "usage: test";
+    assert!(crate::cli::reject_unknown_flags(
+        &v(&["-n", "3", "query", "-b", "300"]),
+        &["-n", "-b"],
+        &[],
+        usage
+    )
+    .is_ok());
+    assert!(crate::cli::reject_unknown_flags(
+        &v(&["--from-stdin", "-i", "idx"]),
+        &["-i"],
+        &["--from-stdin"],
+        usage
+    )
+    .is_ok());
+    let err = crate::cli::reject_unknown_flags(&v(&["query", "--nonsense"]), &[], &[], usage)
+        .expect_err("an unknown flag must fail");
+    assert!(err.contains("--nonsense") && err.contains(usage), "{err}");
+    // A query that happens to start with a dash is still rejected rather than eaten, which
+    // is the same choice the positional parser makes.
+    assert!(crate::cli::reject_unknown_flags(&v(&["-x"]), &[], &[], usage).is_err());
+}

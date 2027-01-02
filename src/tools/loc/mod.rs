@@ -427,12 +427,44 @@ pub fn loc_json(query: &str, out: &str) -> String {
 /// Guidance appended to a bare `0hit` answer, defined once so the CLI, the
 /// daemon and MCP cannot drift on it. A bare `0hit` reads as "the code does not
 /// exist"; the hint names the next step instead.
-pub fn with_zero_hit_hint(out: String) -> String {
-    if out.trim() == "0hit" {
-        format!("{out}-- {ZERO_HIT_HINT}\n")
-    } else {
-        out
+pub fn with_zero_hit_hint(out: String, goal: &str) -> String {
+    // `brief` and `ctx` wrap the loc answer in their own sections, so the marker is the last
+    // line of a longer text rather than the whole answer.
+    let last_is_hit = out
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .is_some_and(|l| l.trim() == "0hit");
+    if !last_is_hit {
+        return out;
     }
+    match grep_pattern(goal) {
+        Some(pat) => format!("{out}-- {pat}\n"),
+        None => format!("{out}-- {ZERO_HIT_HINT}\n"),
+    }
+}
+
+/// The next command, built from the words of the question that were specific enough to try.
+///
+/// `0hit` is the one answer that must not dead-end: the caller asked about behaviour and the
+/// index holds names, so the words it used are the best pattern it has.
+fn grep_pattern(goal: &str) -> Option<String> {
+    let words = crate::dsl::split_ident_tokens(goal);
+    let mut toks: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.len() >= 4 && !crate::dsl::is_q_stop(t))
+        .collect();
+    toks.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    toks.dedup();
+    if toks.is_empty() {
+        return None;
+    }
+    toks.truncate(3);
+    Some(format!(
+        "no term matched the index; text: zincos g \"{}\"",
+        toks.join("|")
+    ))
 }
 
 /// The spelling of a path that a caller can paste back into the next command.

@@ -139,3 +139,25 @@ fn a_low_confidence_marker_without_scores_still_reports_low_confidence() {
     assert!(!json.contains("\"p\":"), "{json}");
     assert!(!json.contains("scores"), "{json}");
 }
+
+/// `0hit` is the one answer that must not dead-end: the words of the question are the best
+/// pattern the tool has, and printing `try zincos g "<pattern>"` made the caller invent it.
+#[test]
+fn a_zero_hit_hands_over_the_pattern_from_the_question() {
+    let out =
+        crate::tools::with_zero_hit_hint("0hit\n".to_string(), "why does build refuse the tree");
+    assert!(out.contains("zincos g \"refuse|build|tree\""), "{out}");
+    assert!(!out.contains("<pattern>"), "{out}");
+
+    // `brief` and `ctx` wrap the marker in their own sections.
+    let wrapped = crate::tools::with_zero_hit_hint("LOC:\n0hit\n".to_string(), "parse argv flags");
+    assert!(wrapped.starts_with("LOC:\n0hit\n-- "), "{wrapped}");
+    assert!(
+        wrapped.contains("zincos g \"parse|flags|argv\""),
+        "{wrapped}"
+    );
+
+    // A question with nothing specific enough falls back to the generic hint.
+    let vague = crate::tools::with_zero_hit_hint("0hit\n".to_string(), "why is it so");
+    assert!(vague.contains(ZERO_HIT_HINT), "{vague}");
+}

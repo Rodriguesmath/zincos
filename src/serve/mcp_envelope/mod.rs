@@ -112,7 +112,7 @@ pub(super) fn ram_loc_with_rebuild_opts<S: RamStore>(
         sync_session_from_ram(session, active_ram);
     }
     // Decorate only after the rebuild decision above, which compares `out.trim()`.
-    loc_res.map(crate::tools::with_zero_hit_hint)
+    loc_res.map(|o| crate::tools::with_zero_hit_hint(o, q))
 }
 
 #[allow(clippy::too_many_arguments)]

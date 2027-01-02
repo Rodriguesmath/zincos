@@ -74,7 +74,7 @@ pub fn handle_line(ram: &mut RamIndex, line: &str) -> (String, bool) {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
                     // Decorate at the boundary, not in the engine: the rebuild path
                     // compares `out.trim() == "0hit"` before this point.
-                    let out = crate::tools::with_zero_hit_hint(out);
+                    let out = crate::tools::with_zero_hit_hint(out, q);
                     // The estimate the text path prints inside `-- low conf` is not in
                     // `out` when the marker does not fire, and a JSON caller has nothing
                     // to read it off. Same function, same fit, emitted at the boundary.

@@ -355,6 +355,7 @@ fn main() -> ExitCode {
             let eff_budget = if depth == 2 { budget.min(250) } else { budget };
             match intel::cmd_ctx(&task, &idx, eff_budget) {
                 Ok(out) => {
+                    let out = tools::with_zero_hit_hint(out, &task);
                     if let Some(ref sp) = seen_path {
                         let existing = fs::read_to_string(sp).unwrap_or_default();
                         let seen: std::collections::HashSet<&str> = existing
@@ -558,7 +559,7 @@ fn main() -> ExitCode {
                     if json {
                         println!("{}", tools::loc_json(&args[1], &out));
                     } else {
-                        print!("{}", tools::with_zero_hit_hint(out));
+                        print!("{}", tools::with_zero_hit_hint(out, &args[1]));
                     }
                     ExitCode::SUCCESS
                 }
@@ -927,7 +928,7 @@ fn main() -> ExitCode {
             let repo_root = security::infer_repo_root_or_cwd(&idx);
             match tools::cmd_brief(&args[1], &idx, &repo_root, limit, budget) {
                 Ok(out) => {
-                    print!("{out}");
+                    print!("{}", tools::with_zero_hit_hint(out, &args[1]));
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

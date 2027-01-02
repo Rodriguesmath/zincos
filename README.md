@@ -12,7 +12,7 @@
 [![CI](https://github.com/Rodriguesmath/zincos/actions/workflows/ci.yml/badge.svg)](https://github.com/Rodriguesmath/zincos/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748b.svg)](LICENSE)
 
-[Abstract](#abstract) · [Research Questions](#1-problem-statement--research-questions) · [Methodology](#2-development--experimental-methodology) · [Formulation](#3-system-architecture--algorithmic-formulation) · [Results](#4-empirical-evaluation) · [Threats to Validity](#5-threats-to-validity--limitations) · [Repository Map](#6-repository-map) · [Reproduction](#7-artifact-reproduction-guide) · [References](#9-references)
+[Abstract](#abstract) · [AIX](#aix--ai-experience-not-developer-experience) · [Research Questions](#1-problem-statement--research-questions) · [Methodology](#2-development--experimental-methodology) · [Formulation](#3-system-architecture--algorithmic-formulation) · [Results](#4-empirical-evaluation) · [Threats to Validity](#5-threats-to-validity--limitations) · [Repository Map](#6-repository-map) · [Reproduction](#7-artifact-reproduction-guide) · [References](#9-references)
 
 </div>
 
@@ -35,6 +35,31 @@ Automated software engineering agents consume substantial context budgets and la
 **Zincos** examines the upper practical boundary of **deterministic, zero-LLM, zero-GPU, zero-dependency** code localization and context compression. Implemented in pure Rust (`v1.6.3` baseline: ~23.3k LOC / 32.4k incl. tests across 83 modules, ~1.4–1.5 MB stripped binary; `v1.7.0`: 100 modules including the opt-in `src/semantic/` layer, ~2.65 MB / `2,654,888` B stripped release binary, `0` external crates), it fuses (i) a three-field BM25F inverted index (`ZINV3`) with $q$-log IDF deformation, (ii) adaptive issue-level query processing (`DQP`) with entity and IDF-reduction probes, (iii) confidence-gated Personalized PageRank (`PPR`) over a flat CSR code graph (`Z2C`), and (iv) version-history co-change and semantic commit memory (`idx.hist`).
 
 Across exact-`base_commit` **SWE-bench Full (`n=2294`)**, `zincos v240` achieves **59.50% Any@1, 85.48% Any@5, and 91.33% Any@10 (MRR@10 0.7043)**—a statistically significant improvement of **+4.27pp Any@1 ($p = 1.10 \times 10^{-10}$)** and **+5.25pp on uncited issues ($p = 1.24 \times 10^{-7}$)** over the `dqp2` baseline, cutting `Miss@10` by **21.3%** (`253 → 199`). On a stratified **`n=282`** evaluation tokenized with **`tiktoken/cl100k_base`** against a count-ranked `ripgrep` (`rg -c`) baseline under identical hard token ceilings, `zincos` raises `Any@5k tokens` from **2.5% to 81.2%** (`+222/-0`, $p = 2.97 \times 10^{-67}$) and reduces entry token consumption by **18.8×** (paired median **94.9%**, 95% bootstrap CI `[94.2%, 95.3%]`, Cliff's $\delta = +0.9919$). Using an atomic RAM-resident bundle (`ZBND1` + Unix `mmap` + `std::thread::scope`), `zincos` executes all 2,294 SWE-bench Full queries in **1.07s** (**1.03s** with PGO) with bit-for-bit parity (`diff = 0/850` on `django__django`).
+
+---
+
+## AIX — AI Experience, not Developer Experience
+
+The primary consumer of `zincos` is a language model, not a person at a keyboard. That changes what the interface is optimized for, and it is the frame every design decision here is measured against.
+
+| DX optimizes for | AIX optimizes for |
+| :--- | :--- |
+| output a human reads once | output a model must parse, every time, inside a token budget |
+| latency a person notices (~100 ms) | latency multiplied by tool calls per task (`3.52 ms/q` via `bench_out/eval_full_ram.py`) |
+| a forgiving, guided CLI | an answer the caller can act on without a second round-trip |
+| usage described in `--help` | `zincos init` writes the usage contract into `CLAUDE.md` / `GEMINI.md` |
+| visual richness | determinism, so the caller can cache, retry and diff |
+| "learn the tool" | "do not learn the tool" |
+
+This is not a tagline added on top of the work; it is where the measurements were already pointed:
+
+- **Token ceilings, not only rank.** `Any@5k tokens` moves from `2.5%` (`rg -c`) to `81.2%` at the same hard budget, entry cost down `18.8×` (`§4.3`). A ranker that wins `Any@10` and blows the budget is a worse tool for a model.
+- **Turns, not only tokens.** `zincos brief` collapses `loc + slice + sig` into one response, and the stateful MCP `DeltaEnvelope` sends only what changed since the previous turn: `+27.1%` tokens saved, `−8` calls, `100%` coverage on the 9-task agent-economy bench.
+- **Determinism is an AIX feature.** A caller cannot cache or A/B against output that drifts. Same index plus same query yields the same bytes, checked bit-for-bit (`diff = 0/850` on `django`), with `0` external crates and `0` LLM calls in the path.
+- **Errors address the caller.** `E:path not found: <path>` and `0hit` followed by the next command exist because a model handed an empty string either stops or guesses. The CLI, the daemon and MCP return the same text, and [`tests/loc_parity.rs`](tests/loc_parity.rs) fails the build when they stop agreeing.
+- **Two surfaces, one contract.** The 16 MCP tools and the CLI answer identically, so a caller does not have to know which one it reached.
+
+What AIX does **not** add: a chat interface, a local model, embeddings, or a GPU. The deliverable is context *for* a model, computed *without* one.
 
 ---
 

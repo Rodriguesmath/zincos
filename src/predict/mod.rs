@@ -77,6 +77,25 @@ pub(super) fn is_test_path(path: &str) -> bool {
     low.contains("test") || low.contains(".spec.")
 }
 
+/// True when `path` is referenced by the `.hist` index (co-change or message lines).
+/// Renamed and deleted files still appear there, so callers can distinguish a real
+/// empty profile from a path that was never part of the repository.
+pub fn path_seen_in_history(hist: Option<&str>, path: &str) -> bool {
+    let Some(h) = hist else { return false };
+    h.lines().any(|line| {
+        let mut cols = line.split('\t');
+        match cols.next() {
+            Some("CO") => {
+                let a = cols.next().is_some_and(|c| path_matches_suffix(c, path));
+                let b = cols.next().is_some_and(|c| path_matches_suffix(c, path));
+                a || b
+            }
+            Some("MSG") => cols.next().is_some_and(|c| path_matches_suffix(c, path)),
+            _ => false,
+        }
+    })
+}
+
 fn sort_scored_desc(items: &mut [(String, f32)]) {
     items.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)

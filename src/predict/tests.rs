@@ -369,3 +369,15 @@ fn m03_counterfactual_detects_inline_rust_cfg_test_module() {
     );
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn history_membership_covers_cochange_message_and_absent_paths() {
+    let hist = "CO\tsrc/main.rs\tsrc/tools.rs\t8.579\nMSG\tsrc/grep/mod.rs\tparser skips\n";
+    assert!(path_seen_in_history(Some(hist), "src/main.rs"));
+    assert!(path_seen_in_history(Some(hist), "src/tools.rs"));
+    assert!(path_seen_in_history(Some(hist), "src/grep/mod.rs"));
+    assert!(path_seen_in_history(Some(hist), "grep/mod.rs"), "suffix match");
+    assert!(!path_seen_in_history(Some(hist), "src/removed.rs"));
+    assert!(!path_seen_in_history(Some(hist), "src/grep"), "directory prefixes do not match");
+    assert!(!path_seen_in_history(None, "src/main.rs"));
+}

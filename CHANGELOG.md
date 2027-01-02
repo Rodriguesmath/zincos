@@ -4,7 +4,12 @@ All notable changes to `zincos` are documented here. This project follows [Seman
 
 ## [Unreleased]
 
+### Added
+- **Ranking regression gate in `cargo test`.** 35 golden queries over this repository (`tests/fixtures/golden_queries.jsonl`) run through `zincos eval` against a throwaway index; the suite fails when `Any@1` drops below `57.0%` or `Any@5` below `82.0%` (measured baseline: `65.7%` / `88.6%`, `MRR 0.7583`). Until now no retrieval metric was asserted anywhere in CI.
+
 ### Fixed
+- **`zincos impact`: a failed `git diff` no longer reads as `0chg`.** An unknown revision or pathspec (`zincos impact typo_name`) left `git`'s stdout empty and was reported as "no changes" with exit `0`. The command now surfaces git's own reason (`E:git:fatal: ambiguous argument ...`) and exits non-zero.
+- **`zincos temporal`: an unknown path no longer yields an empty profile.** A path that neither exists on disk nor appears in `.hist` produced an all-empty `TEMPORAL` block with exit `0`; it now fails with `E:path not found: <path>`. Renamed and deleted files that are present in `.hist` keep working.
 - **`zincos g -E`: unsupported escapes now fail loudly instead of matching nothing.** `\p{L}`, `\P{L}`, `\x41`, `\A`, `\z`, `\cA`, `\Z` and friends were compiled as bare literals (e.g. `\p` → `p`), so a valid-looking regex silently returned `0 hits`. They now return `ERR:unsupported regex escape '\X' (supported: ...)`. Escaped metacharacters (`\.`, `\*`, `\@`, `\\`, `\/`, `\-`, ...) keep their literal meaning.
 - **`zincos g -E`: negated shorthands inside a character class are rejected.** `[\D]`, `[\W]`, `[\S]` were folded into a literal `D`/`W`/`S`; they now error with `negated escape '\D' is not supported inside a character class`.
 - **`zincos g` (literal mode): the `-E` hint covers bare metacharacters.** The hint fired only for `\d`/`\b`/`^`/`$`/`.*`, so `a+`, `[A-Z]+`, `a{2,3}`, `(alpha|beta)`, `(?i)x` and `\p{...}` returned a bare `0 hits` with no explanation. The detector now also flags `[ ] ( ) { } + * ? ^ $` and unknown backslash escapes, while plain literal misses stay quiet.

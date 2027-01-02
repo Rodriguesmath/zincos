@@ -929,6 +929,14 @@ fn main() -> ExitCode {
                 }
             }
             let hist = read_hist(&idx);
+            // A path that neither exists nor appears in `.hist` yields an all-empty
+            // profile, which reads like a real answer. Fail instead.
+            if repo_root.join(tp_obj).symlink_metadata().is_err()
+                && !predict::path_seen_in_history(hist.as_deref(), target_path)
+            {
+                eprintln!("E:path not found: {target_path}");
+                return ExitCode::FAILURE;
+            }
             let profile = predict::temporal_profile(&repo_root, hist.as_deref(), target_path, limit);
             println!("{}", profile.format_profile());
             ExitCode::SUCCESS

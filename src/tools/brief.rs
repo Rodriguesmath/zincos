@@ -113,6 +113,17 @@ pub fn cmd_impact_from_bytes(
     }
     cmd.arg("diff").arg("--name-only").args(git_args);
     let output = cmd.output().map_err(|e| format!("git:{e}"))?;
+    // A failed `git diff` (bad revision, unknown pathspec, not a repository) leaves
+    // stdout empty, which would be reported as a truthful-looking `0chg`.
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let reason = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("git diff failed");
+        return Err(format!("git:{reason}"));
+    }
     let raw = String::from_utf8_lossy(&output.stdout);
     let changed: Vec<String> = raw
         .lines()

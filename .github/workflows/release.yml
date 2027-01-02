@@ -19,10 +19,13 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            use_cross: false
+            bin: zincos
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            use_cross: false
+            bin: zincos
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: zincos.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -33,11 +36,14 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package tarball and SHA-256
+        shell: bash
         run: |
-          BIN="target/${{ matrix.target }}/release/zincos"
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin }}"
           PKG="zincos-${GITHUB_REF_NAME:-dev}-${{ matrix.target }}.tar.gz"
           mkdir -p dist
-          tar -C "$(dirname "$BIN")" -czf "dist/$PKG" zincos
+          cp "$BIN" dist/
+          tar -C dist -czf "dist/$PKG" "${{ matrix.bin }}"
+          rm "dist/${{ matrix.bin }}"
           (cd dist && sha256sum "$PKG" > "$PKG.sha256")
       - uses: actions/upload-artifact@v4
         with:

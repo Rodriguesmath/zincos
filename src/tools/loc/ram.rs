@@ -611,8 +611,22 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
             // already in hand three times as often as it helps. Widening is also cheap:
             // ranks 1-3 alone reach 54.7%.
             let p = super::policy::anchor_confidence(top_score, peak_ratio);
+            // Two rules can fire and they do not mean the same thing. When the estimate is
+            // low, the number is evidence and is printed. When only the absolute score is
+            // below the cascade floor, the estimate can be `1.00` -- it reads the *margin*,
+            // and a huge margin on a small repository says nothing about this score band --
+            // so printing `p=1.00` beside `low conf` gave the caller two contradictory
+            // verdicts in one line. Name the trigger instead.
+            let why = if p < super::policy::LOW_CONF_P {
+                format!("top={top_score:.2} p={p:.2}")
+            } else {
+                format!(
+                    "top={top_score:.2} below {:.2}",
+                    super::policy::CASCADE_THRESH
+                )
+            };
             out.push_str(&format!(
-                "-- low conf (top={top_score:.2} p={p:.2}); ranks 2-10 hold the edit 2.4x \
+                "-- low conf ({why}); ranks 2-10 hold the edit 2.4x \
                  more often -- read them before zincos g\n"
             ));
         }

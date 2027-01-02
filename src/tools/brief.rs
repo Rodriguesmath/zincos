@@ -114,7 +114,7 @@ pub fn cmd_map(
 
 /// `zincos impact [-i idx] [--topo] [git-diff-args...]` — change-impact + UNTESTED + optional topo order.
 pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<String, String> {
-    let idx_bytes = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
+    let idx_bytes = fs::read(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let hist_raw = fs::read_to_string(format!("{}.hist", idx_path.display())).ok();
     let arg_refs: Vec<&str> = git_args.iter().map(String::as_str).collect();
     cmd_impact_from_bytes(idx_path, &idx_bytes, hist_raw.as_deref(), &arg_refs, topo)

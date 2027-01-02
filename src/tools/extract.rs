@@ -5,7 +5,7 @@ use crate::graph::{from_b36, Graph};
 use crate::scan::{detect_lang_pub, Lang};
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn is_low_entropy_comment(trimmed: &str, lang: Option<Lang>) -> bool {
     if trimmed.is_empty() {
@@ -41,6 +41,38 @@ fn lean_line(line: &str) -> String {
     s
 }
 
+/// A path that does not exist as typed may still name exactly one file in the index.
+///
+/// Tracebacks, pytest output and issue text print `tests/test_settings.py` or
+/// `django/core/checks.py` without the repository prefix, so the spelling a model copies
+/// out of them is a suffix, not a path. Resolving it here saves the `zincos f` turn that
+/// would otherwise be the only way to learn the prefix. Ambiguity is reported, never
+/// guessed: two files ending in the same suffix is a question for the caller.
+fn resolve_path_suffix(idx_path: &Path, wanted: &str) -> Result<Option<PathBuf>, String> {
+    let want = wanted.trim_start_matches("./").replace('\\', "/");
+    let Ok(g) = Graph::load(idx_path) else {
+        return Ok(None);
+    };
+    let tail = format!("/{want}");
+    let mut hits: Vec<&str> = Vec::new();
+    for n in &g.nodes {
+        if n.kind != crate::graph::Kind::File {
+            continue;
+        }
+        if (n.path == want || n.path.ends_with(&tail)) && !hits.contains(&n.path.as_str()) {
+            hits.push(n.path.as_str());
+        }
+    }
+    match hits.len() {
+        0 => Ok(None),
+        1 => Ok(Some(PathBuf::from(hits[0]))),
+        n => Err(format!(
+            "ambiguous path '{wanted}' matches {n} files: {} (add the prefix)",
+            hits.iter().take(5).copied().collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
 /// `zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint "<goal>"]`
 pub fn cmd_extract(
     spec: &str,
@@ -69,9 +101,20 @@ pub fn cmd_extract(
     }
 
     let parsed = parse_target_spec(spec, None)?;
-    let p = Path::new(&parsed.path);
+    let resolved = if Path::new(&parsed.path).is_file() {
+        None
+    } else {
+        resolve_path_suffix(idx_path, &parsed.path)?
+    };
+    let p = Path::new(resolved.as_deref().unwrap_or(Path::new(&parsed.path)));
     if !p.is_file() {
         return Err(format!("not found: {}", parsed.path));
+    }
+    if resolved.is_some() {
+        // The caller validated the spelling it typed; this one came from the index, so it
+        // has to cross the same boundary rather than ride in on the resolver's trust.
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        crate::security::validate_cli_path(&cwd, p).map_err(|e| e.to_string())?;
     }
 
     match parsed.selector {

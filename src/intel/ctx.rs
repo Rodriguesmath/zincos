@@ -445,7 +445,7 @@ pub fn draft_query_from_stdin() -> Result<String, String> {
 
 /// `zincos ctx "<task>" [-i idx] [-b tokens] [--from-stdin]` — SpecRover + CoCoMIC + HCP + REPOREASON.
 pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<String, String> {
-    let idx_bytes = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
+    let idx_bytes = fs::read(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
     cmd_ctx_from_bytes(task, &idx_bytes, None, &repo_root, budget_tokens)
 }

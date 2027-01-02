@@ -476,7 +476,7 @@ pub fn cmd_loc(
             }
         }
     }
-    let raw_idx = fs::read(idx_path).map_err(|e| format!("load:{e}"))?;
+    let raw_idx = fs::read(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx_path.display()));
     let inv_data = fs::read(&inv_path).ok();
     let ninv_path = std::path::PathBuf::from(format!("{}.ninv", idx_path.display()));

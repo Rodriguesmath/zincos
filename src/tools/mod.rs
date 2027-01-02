@@ -121,6 +121,20 @@ mod spec;
 #[cfg(test)]
 mod tests;
 
+/// An index that is not there is the first thing that goes wrong on a fresh checkout, and
+/// `load:No such file or directory (os error 2)` named neither the path it looked at nor
+/// the command that builds it. Called only from the cold load path.
+pub fn index_load_error(idx_path: &Path, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "load: no index at {} (run `zincos b .` to build one, or pass `-i <idx>`)",
+            idx_path.display()
+        )
+    } else {
+        format!("load:{e}")
+    }
+}
+
 #[cfg(test)]
 pub use brief::cmd_brief_from_loc;
 pub use brief::{cmd_brief, cmd_brief_from_loc_opts, cmd_impact, cmd_impact_from_bytes, cmd_map};

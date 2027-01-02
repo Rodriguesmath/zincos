@@ -98,3 +98,32 @@ fn unresolved_queries_exit_nonzero_instead_of_reporting_no_change() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// Tracebacks and pytest print a suffix, not a path. A model that pastes
+/// `cse_main.py:cse` back must not need a `find` turn to learn the prefix -- and the
+/// resolver must never guess between two files that share the suffix.
+#[test]
+fn a_bare_basename_resolves_through_the_index_not_the_cwd() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_suffix_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = build_index(&root, &scratch);
+    let idx_s = idx.to_string_lossy().to_string();
+
+    // `main.rs` lives at the repository root, so the suffix and the path coincide; the
+    // interesting case is the one under `src/`.
+    let (code, stdout, stderr) = run(&root, &["x", "brief.rs:cmd_brief", "-i", idx_s.as_str()]);
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stdout.starts_with("src/tools/brief.rs#"),
+        "expected the resolved path on the banner, got: {stdout}"
+    );
+
+    // A suffix shared by many files is a question, not a guess.
+    let (code, _stdout, stderr) = run(&root, &["x", "mod.rs:nothing", "-i", idx_s.as_str()]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("ambiguous path"), "got: {stderr}");
+    assert!(stderr.contains("add the prefix"), "got: {stderr}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}

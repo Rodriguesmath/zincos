@@ -215,9 +215,14 @@ fn main() -> ExitCode {
             for (k, spec) in specs.iter().enumerate() {
                 if let Ok(parsed) = tools::parse_target_spec(spec, Some(&cwd)) {
                     if let Err(e) = security::validate_cli_path(&cwd, Path::new(&parsed.path)) {
-                        eprintln!("E:{spec}: {e}");
-                        failed = true;
-                        continue;
+                        // A path that does not exist is not a containment failure: it may be
+                        // a suffix of an indexed file (`cse_main.py`), which `cmd_extract`
+                        // resolves and re-validates against the same boundary.
+                        if !e.starts_with("path not found") {
+                            eprintln!("E:{spec}: {e}");
+                            failed = true;
+                            continue;
+                        }
                     }
                 }
                 match tools::cmd_extract(spec, &idx, lean, slice_var.as_deref(), hint.as_deref()) {

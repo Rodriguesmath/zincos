@@ -120,6 +120,19 @@ fn main() -> ExitCode {
                 }
             }
             let g = scan::scan_dir_with_inv(&root, Some(&inv_path));
+            // A tree with nothing in it is not a small index, it is the wrong tree: a bare
+            // clone, an un-checked-out worktree, or a path that is not a checkout at all.
+            // Writing an empty index made every later answer `0hit` with exit 0, and the
+            // bundle written beside it loaded as `corrupt index`.
+            if g.files == 0 {
+                eprintln!(
+                    "ERR: scanned {}: no source files found (0 files); nothing written. \
+                     A bare clone or an un-checked-out directory looks like this.",
+                    root.display()
+                );
+                let _ = fs::remove_file(&inv_path);
+                return ExitCode::FAILURE;
+            }
             if let Err(e) = g.save(&out_path) {
                 eprintln!("E:save:{e}");
                 return ExitCode::FAILURE;

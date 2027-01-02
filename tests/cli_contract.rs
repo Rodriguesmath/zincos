@@ -414,3 +414,31 @@ fn a_context_pack_has_no_empty_file_blocks_and_names_its_counts() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A tree with nothing in it is not a small index, it is the wrong tree: a bare clone or an
+/// un-checked-out worktree. `b` wrote an empty index anyway, so every later answer was
+/// `0hit` with exit 0 and the bundle beside it loaded as `corrupt index` -- which is how a
+/// bench harness rebuilt twelve indexes out of twelve empty clones and reported nothing.
+#[test]
+fn an_empty_tree_is_not_an_index() {
+    let scratch = std::env::temp_dir().join(format!("zincos_empty_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = scratch.join("idx");
+    let (code, out, err) = run(&scratch, &["b", ".", "-o", idx.to_str().unwrap()]);
+    assert_ne!(code, 0, "an empty tree is a failure: {out}{err}");
+    assert!(
+        err.contains("no source files found"),
+        "the reason must be named: {err}"
+    );
+    assert!(
+        !idx.exists(),
+        "nothing may be left behind for a later command to load: {out}{err}"
+    );
+    // The ordinary case still writes an index.
+    std::fs::write(scratch.join("a.rs"), "pub fn f() {}\n").unwrap();
+    let (code, out, err) = run(&scratch, &["b", ".", "-o", idx.to_str().unwrap(), "-f"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(idx.is_file(), "an index must exist: {out}{err}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}

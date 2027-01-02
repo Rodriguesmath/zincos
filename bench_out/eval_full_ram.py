@@ -58,7 +58,26 @@ def main():
         idx = IDX_DIR / slug
         bnd = pathlib.Path(f"{idx}.bnd")
         if args.rebuild or not bnd.is_file():
-            subprocess.run([args.bin, "b", str(REPOS / slug), "-o", str(idx)], check=True, capture_output=True)
+            # `REPOS` holds bare clones (`--no-checkout`), so a rebuild from there indexes an
+            # empty tree: twelve "corrupt index" servers and no warning. Refuse instead of
+            # replacing a working index with nothing.
+            tree = REPOS / slug
+            files = subprocess.run(
+                ["find", str(tree), "-type", "f"], capture_output=True, text=True
+            ).stdout.splitlines()
+            if len(files) < 10:
+                raise SystemExit(
+                    f"{tree} holds {len(files)} files: a bare clone cannot be indexed. "
+                    "Check out the tree the index should describe, or drop --rebuild."
+                )
+            rc = subprocess.run(
+                [args.bin, "b", str(tree), "-o", str(idx)], capture_output=True, text=True
+            )
+            if rc.returncode != 0:
+                raise SystemExit(
+                    f"index build failed for {tree}: {rc.stderr.strip()}\n"
+                    "A bare clone has no source files; point REPOS at a checkout."
+                )
             built += 1
     if built:
         print(f"Built {built} ZBND1 indexes in {time.perf_counter()-t_build:.2f}s")

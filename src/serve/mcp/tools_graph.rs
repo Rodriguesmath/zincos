@@ -319,16 +319,21 @@ pub(super) fn handle_graph_tool<S: RamStore>(
             {
                 Ok(cached)
             } else {
+                // The pack takes its file order from the scorer that answers `loc`, so a
+                // model that asks for context and a model that asks for candidates are
+                // not told different files.
+                let seed_paths = crate::intel::loc_seed_paths(task, target_idx);
                 let out = if let Some(res) = ram.active(target_idx).and_then(|r| {
                     r.idx_bytes()?;
                     r.queries += 1;
                     let idx_bytes = r.idx_bytes()?;
-                    Some(crate::intel::cmd_ctx_from_bytes(
+                    Some(crate::intel::cmd_ctx_from_bytes_seeded(
                         task,
                         idx_bytes,
                         r.hist_str(),
                         repo_root,
                         budget,
+                        &seed_paths,
                     ))
                 }) {
                     res

@@ -447,16 +447,50 @@ pub fn draft_query_from_stdin() -> Result<String, String> {
 pub fn cmd_ctx(task: &str, idx_path: &Path, budget_tokens: usize) -> Result<String, String> {
     let idx_bytes = fs::read(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
-    cmd_ctx_from_bytes(task, &idx_bytes, None, &repo_root, budget_tokens)
+    let seeds = loc_seed_paths(task, idx_path);
+    cmd_ctx_from_bytes_seeded(task, &idx_bytes, None, &repo_root, budget_tokens, &seeds)
 }
 
-/// Zero-IO variant of `cmd_ctx` operating on an already-loaded index buffer.
-pub fn cmd_ctx_from_bytes(
+/// The top files `zincos loc` would answer with, in its order.
+///
+/// `ctx` used to rank files by a BM25 over node *names* plus a random walk, and the two
+/// together put `plotting/pygletplot/util.py` first for a question about inequalities
+/// while `loc` put `sympy/solvers/inequalities.py` first. The better scorer existed; the
+/// context pack now takes its file order from it and uses the walk only to widen.
+pub fn loc_seed_paths(task: &str, idx_path: &Path) -> Vec<String> {
+    const SEED_FILES: usize = 6;
+    let opts = crate::tools::LocOpts::default();
+    match crate::tools::cmd_loc(task, idx_path, SEED_FILES, false, &opts) {
+        Ok(out) => ctx_seed_paths(&out),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Files named by a `loc` answer, in order. A `loc` line is `path -> syms`; a marker line
+/// starts with `-- ` and carries no path.
+pub fn ctx_seed_paths(loc_out: &str) -> Vec<String> {
+    loc_out
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty() && *l != "0hit" && !l.starts_with("-- ") && !l.starts_with("zconf=")
+        })
+        .map(|l| l.split_once(" -> ").map(|(p, _)| p).unwrap_or(l).trim())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Zero-IO variant of `cmd_ctx` operating on an already-loaded index buffer, with the
+/// file order handed in by the caller (see [`loc_seed_paths`]). Empty seeds leave the
+/// blended score as the only order.
+pub fn cmd_ctx_from_bytes_seeded(
     goal: &str,
     idx_bytes: &[u8],
     hist_str: Option<&str>,
     repo_root: &Path,
     budget_tokens: usize,
+    seed_paths: &[String],
 ) -> Result<String, String> {
     let _ = hist_str;
     let g = Graph::load_from_bytes(idx_bytes)
@@ -466,7 +500,13 @@ pub fn cmd_ctx_from_bytes(
         return Ok("0hit\n".to_string());
     }
     let ranks = g.pagerank_seeded(16, 0.85, Some(&seeds));
-    let mut file_score: BTreeMap<String, f32> = BTreeMap::new();
+    // Two signals, and they disagree about what the caller wants. The random walk from
+    // the seeds lands in dense parts of the graph -- `basisdependent.py`, `gamma_matrices`
+    // -- while the file that actually matched the words ranks fifth, so the pack answered
+    // a question about inequalities with `plotting/pygletplot/util.py`. The walk widens
+    // the candidate set; the direct match decides the order.
+    let mut direct: BTreeMap<String, f32> = BTreeMap::new();
+    let mut spread: BTreeMap<String, f32> = BTreeMap::new();
     let mut file_syms: BTreeMap<String, Vec<(u32, u32, char, String)>> = BTreeMap::new();
     let mut file_id_map: BTreeMap<String, u32> = BTreeMap::new();
     for node in &g.nodes {
@@ -474,9 +514,12 @@ pub fn cmd_ctx_from_bytes(
             continue;
         }
         let s = ranks[node.id as usize];
-        let e = file_score.entry(node.path.clone()).or_insert(0.0);
-        if s > *e {
-            *e = s;
+        let d = seeds[node.id as usize].max(0.0);
+        let de = direct.entry(node.path.clone()).or_insert(0.0);
+        *de += d;
+        let se = spread.entry(node.path.clone()).or_insert(0.0);
+        if s > *se {
+            *se = s;
         }
         if node.kind == Kind::File {
             file_id_map.insert(node.path.clone(), node.id);
@@ -489,12 +532,38 @@ pub fn cmd_ctx_from_bytes(
             ));
         }
     }
-    let mut ranked: Vec<(String, f32)> = file_score.into_iter().collect();
+    // Both signals are normalised before they are mixed: BM25 mass and PageRank mass live
+    // on scales three orders of magnitude apart, and an unnormalised sum is just the one
+    // with the larger scale.
+    let dmax = direct.values().cloned().fold(0.0f32, f32::max).max(1e-6);
+    let pmax = spread.values().cloned().fold(0.0f32, f32::max).max(1e-6);
+    const SPREAD_WEIGHT: f32 = 0.15;
+    // `direct` and `spread` hold the same paths (both are filled in the loop above), so
+    // iterating one of them keeps every file exactly once.
+    let mut ranked: Vec<(String, f32)> = direct
+        .keys()
+        .map(|path| {
+            let d = direct.get(path).copied().unwrap_or(0.0) / dmax;
+            let p = spread.get(path).copied().unwrap_or(0.0) / pmax;
+            (path.clone(), d + SPREAD_WEIGHT * p)
+        })
+        .collect();
     ranked.sort_by(|a, b| {
         b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.0.cmp(&b.0))
     });
+    if !seed_paths.is_empty() {
+        // A file the caller's words matched directly outranks one the walk merely reached.
+        let mut by_seed: Vec<(String, f32)> = Vec::with_capacity(ranked.len());
+        for seed in seed_paths {
+            if let Some(pos) = ranked.iter().position(|(p, _score)| p == seed) {
+                by_seed.push(ranked.remove(pos));
+            }
+        }
+        by_seed.extend(ranked);
+        ranked = by_seed;
+    }
     ranked.truncate(6);
     let ordered = u_shape_order(ranked);
 

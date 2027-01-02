@@ -317,3 +317,46 @@ fn mem_recall_reads_the_term_not_the_verb() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The context pack ranked files with a BM25 over node *names* plus a random walk, and the
+/// two together put `plotting/pygletplot/util.py` first for a question about inequalities
+/// while `loc` put the solver first -- on five queries out of five, `ctx` and `loc` named
+/// different files. The pack now takes its order from the scorer that wins.
+#[test]
+fn the_context_pack_starts_with_the_file_loc_names_first() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_ctx_seed_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = build_index(&root, &scratch);
+    let idx_s = idx.to_string_lossy().to_string();
+
+    for q in [
+        "render a block of lines with a hint",
+        "parse a command line flag",
+        "resolve a path suffix from a traceback",
+    ] {
+        let (code, loc_out, err) = run(&root, &["loc", q, "-i", idx_s.as_str(), "-n", "1"]);
+        assert_eq!(code, 0, "{err}");
+        let first = loc_out
+            .lines()
+            .next()
+            .and_then(|l| l.split(" -> ").next())
+            .map(str::trim)
+            .expect("a loc answer names a file")
+            .to_string();
+        let (code, ctx_out, err) = run(&root, &["ctx", q, "-i", idx_s.as_str(), "-b", "300"]);
+        assert_eq!(code, 0, "{err}");
+        let ctx_first = ctx_out
+            .lines()
+            .find_map(|l| l.strip_prefix("@ "))
+            .expect("a ctx answer names a file")
+            .trim()
+            .to_string();
+        assert_eq!(
+            ctx_first, first,
+            "ctx and loc disagree about where to start for {q:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}

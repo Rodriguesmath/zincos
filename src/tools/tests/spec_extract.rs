@@ -1030,3 +1030,52 @@ fn a_rust_slice_starts_at_the_doc_block_attached_to_it() {
 
     let _ = crate::tools::cmd_extract;
 }
+
+/// A pruned slice with almost nothing left in it is a stub: the caller sees the signature and
+/// a gap where the answer was, then spends a second call. When the whole block still fits the
+/// answer, the full body is the cheaper of the two.
+#[test]
+fn a_hint_that_matches_almost_nothing_returns_the_whole_block() {
+    let mut block = vec![(
+        100,
+        "pub fn blend_stage2(fused: &mut FxHashMap<&str, f32>) -> f32 {".to_string(),
+    )];
+    for i in 0..24 {
+        block.push((101 + i, format!("    let channel_{i} = 0.0f32;")));
+    }
+    block.push((125, "}".to_string()));
+    let filtered = hint_filter_lines(block.clone(), "blend");
+    assert_eq!(
+        filtered.len(),
+        block.len(),
+        "a two-match hint on a 26-line block must not stub it: {filtered:?}"
+    );
+
+    // Past the answer cap the pruned view is the only one that reaches the match, so it stays.
+    let mut long = vec![(1, "class BigStorage:".to_string())];
+    for i in 0..139 {
+        long.push((2 + i, format!("    x = {i}")));
+    }
+    long.push((141, "    def run_all(self):".to_string()));
+    let pruned = hint_filter_lines(long, "run_all");
+    assert!(
+        pruned.len() < 20,
+        "a 141-line block must still be pruned: {pruned:?}"
+    );
+    assert!(
+        pruned.iter().any(|(ln, _)| *ln == 141),
+        "the matching line must survive: {pruned:?}"
+    );
+
+    // An unrelated hint on a short block is also a stub: nothing matched, nothing to prune.
+    let small = vec![
+        (1, "fn alpha() {".to_string()),
+        (2, "    let x = 1;".to_string()),
+        (3, "    let y = 2;".to_string()),
+        (4, "}".to_string()),
+    ];
+    assert_eq!(
+        hint_filter_lines(small.clone(), "unrelated").len(),
+        small.len()
+    );
+}

@@ -121,7 +121,12 @@ fn map_extract_grep_work() {
         Some("return"),
     )
     .unwrap();
-    assert!(ex_hint.contains("return True") && ex_hint.contains("[+"));
+    // A six-line function is not worth pruning: the gap markers cost nearly what the body
+    // does, and the body is the answer.
+    assert!(
+        ex_hint.contains("return True") && ex_hint.contains("return False"),
+        "{ex_hint}"
+    );
 
     let sig = tools::cmd_sig(&py).unwrap();
     assert!(sig.contains("def verify_token(x):") && !sig.contains("return False"));

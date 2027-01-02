@@ -258,6 +258,17 @@ pub(super) fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<
             }
         }
     }
+    // A pruned slice with a handful of matched lines is a stub: the caller sees the
+    // signature, a `[+NL]` and no code, so the next turn is a second `x` without `--hint`
+    // and the pruning cost a call instead of saving tokens. `blend_stage2` at hint
+    // "top ranked file by bm25 and ppr blend" kept three of twenty-eight lines -- the whole
+    // blending logic, the reason the symbol was asked for, was inside a gap.
+    // Only when the whole block still fits the answer: past `MAX_EXTRACT_LINES` the pruned
+    // view is the only one that reaches a match near the end, so it keeps its job there.
+    let matched = base_keep.iter().skip(1).filter(|k| **k).count();
+    if n < MIN_PRUNABLE_LINES || (matched < MIN_PRUNED_MATCHES && n <= MAX_EXTRACT_LINES) {
+        return block;
+    }
     let mut kept = Vec::new();
     let mut skipped = 0usize;
     for (pos, (ln, text)) in block.into_iter().enumerate() {
@@ -286,6 +297,12 @@ pub(super) fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<
     }
     kept
 }
+
+/// Below this many matched lines the pruned view is a stub, not a summary.
+const MIN_PRUNED_MATCHES: usize = 4;
+
+/// Pruning a short block saves few tokens and risks the whole body.
+const MIN_PRUNABLE_LINES: usize = 12;
 
 /// A one-line docstring carries the function's contract, so a hint filter that shares no
 /// word with it must not drop it: the line already stands in for a whole prose block, and

@@ -407,34 +407,38 @@ fn a_long_docstring_does_not_eat_the_slice() {
 
     // Between two numbered lines the markers must account for exactly the gap: a caller
     // that reads `...[+43L doc]` and then a jump to the displayed line learns the file
-    // lied about where it is.
-    let numbered = |needle: &str| -> usize {
-        stdout
-            .lines()
-            .find(|l| {
-                l.contains(needle)
-                    && l.split('|')
-                        .next()
-                        .is_some_and(|n| n.trim().parse::<usize>().is_ok())
-            })
-            .and_then(|l| l.split('|').next())
-            .and_then(|n| n.trim().parse::<usize>().ok())
-            .unwrap_or_else(|| panic!("no numbered line for {needle}: {stdout}"))
-    };
-    let (contract, loop_head) = (numbered("Turn the rows"), numbered("for row in rows:"));
-    let hidden: usize = stdout
-        .lines()
-        .skip_while(|l| !l.contains("Turn the rows"))
-        .take_while(|l| !l.contains("for row in rows:"))
-        .filter_map(|l| l.trim().strip_prefix("...[+"))
-        .filter_map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
-        .filter_map(|n| n.parse::<usize>().ok())
-        .sum();
-    assert!(loop_head > contract + 1, "the fixture must hide lines");
-    assert_eq!(
-        hidden,
-        loop_head - contract - 1,
-        "the markers must account for exactly the hidden lines: {stdout}"
-    );
+    // lied about where it is. The invariant is per gap, not per range: a line that survives
+    // the hint filter sits between two markers and the numbers still have to add up.
+    let mut prev_line: Option<usize> = None;
+    let mut gap_sum = 0usize;
+    let mut gaps = 0usize;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("...[+") {
+            let n: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>();
+            gap_sum += n.parse::<usize>().unwrap_or(0);
+            continue;
+        }
+        let Some((num, _)) = line.split_once('|') else {
+            continue;
+        };
+        let Ok(ln) = num.trim().parse::<usize>() else {
+            continue;
+        };
+        if let Some(prev) = prev_line {
+            assert_eq!(
+                gap_sum,
+                ln - prev - 1,
+                "the marker between L{prev} and L{ln} must account for the hidden lines:\n{stdout}"
+            );
+            gaps += 1;
+        }
+        prev_line = Some(ln);
+        gap_sum = 0;
+    }
+    assert!(gaps > 1, "the fixture must hide more than one run of lines");
     let _ = std::fs::remove_dir_all(&scratch);
 }

@@ -693,3 +693,24 @@ fn an_unknown_flag_is_refused_not_ignored() {
     // is the same choice the positional parser makes.
     assert!(crate::cli::reject_unknown_flags(&v(&["-x"]), &[], &[], usage).is_err());
 }
+
+/// An improved snippet has to reach the projects that already ran `init`; answering
+/// `already initialized` for any file holding the marker froze the prompt in place.
+#[test]
+fn init_replaces_the_block_in_place_and_keeps_the_rest() {
+    let existing = "project notes\n\n<!-- zincos -->\nold prompt\n<!-- /zincos -->\n\ntrailing\n";
+    let merged =
+        super::eval::merge_snippet(existing, "<!-- zincos -->\nnew prompt\n<!-- /zincos -->")
+            .expect("a marked block must be replaced");
+    assert!(
+        merged.starts_with("project notes\n\n<!-- zincos -->\nnew prompt\n<!-- /zincos -->"),
+        "got:\n{merged}"
+    );
+    assert!(merged.ends_with("trailing\n"), "got:\n{merged}");
+    assert!(!merged.contains("old prompt"), "got:\n{merged}");
+    assert_eq!(
+        super::eval::merge_snippet("no markers at all\n", "body"),
+        None,
+        "an unmarked file is appended to, not rewritten"
+    );
+}

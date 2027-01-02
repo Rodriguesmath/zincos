@@ -19,20 +19,53 @@ pub(crate) fn init_file_for(target: &str) -> Result<&'static str, String> {
     })
 }
 
+/// Replace the `<!-- zincos ... -->` block in place, keeping everything around it.
+///
+/// The block is a prompt, and a prompt that cannot be updated goes stale in place: `init` used
+/// to answer `already initialized` for any file holding the old marker, so an improved snippet
+/// never reached a project that already had one.
+pub(crate) fn merge_snippet(existing: &str, body: &str) -> Option<String> {
+    let start_marker = "<!-- zincos";
+    let end_marker = "<!-- /zincos -->";
+    let (a, b) = (existing.find(start_marker)?, existing.find(end_marker)?);
+    if b <= a {
+        return None;
+    }
+    let end = b + end_marker.len();
+    let mut next = String::with_capacity(existing.len() + body.len());
+    next.push_str(existing[..a].trim_end());
+    if !next.is_empty() {
+        next.push('\n');
+        next.push('\n');
+    }
+    next.push_str(body);
+    let tail = existing[end..].trim_start_matches('\n');
+    if !tail.is_empty() {
+        // The block is a section of a document, so what follows keeps its own paragraph.
+        next.push('\n');
+        next.push('\n');
+        next.push_str(tail);
+    }
+    Some(next)
+}
+
 pub(crate) fn cmd_init(target: &str, print_only: bool) -> Result<String, String> {
     let file = init_file_for(target)?;
     const SNIPPET: &str = "\n<!-- zincos -->\n\
 ## Code Navigation (Zincos)\n\
-Prefer `zincos` to cut token usage:\n\
+Prefer `zincos` over reading whole files:\n\
 - `zincos b .` builds the index under `.git/zincos/idx` (incremental + co-change history).\n\
-- `zincos loc \"<goal>\" [-n 5]` localizes files and ranked symbols (`path -> f:sym@line, ...`).\n\
-- `zincos x <file:sym>` reads one symbol and `zincos sig <file>` lists signatures; both print the span (`L246-253`), so page only that window instead of the file.\n\
-- `zincos x <file:LINE>` on a line you already know answers `# inside f:<name> L<a-b>` — use `:a` to read the whole body.\n\
-- `zincos brief \"<goal>\" -b 1500` one-shot briefing (loc + lean slice + sig) to cut turns. `zincos m <dir>` maps a module tree.\n\
-- **Skip `loc`/`brief` if the prompt/traceback already gives an exact `file:line`** — jump straight to that slice to avoid extra turns.\n\
-- If `loc` prints `-- low conf` or `0hit`, fall back to `zincos g` (literal) or `zincos g --code` (bounded regex).\n\
-- For giant files (>1,000 lines), use `zincos sig --compact <file>` or `zincos x <file:sym> --lean` before paging (supports `Type::method`, `Class.method`, `[kind:]sym[@line][#occ]`, and `--file <p> --sym <s>`).\n\
+- `zincos m [dir]` is the first call in a repository you have not seen: entry points first (`[entry]`), then files by how much their definitions say, `(+N)` for names not printed, and a closing line naming the directories the cut-off left out.\n\
+- `zincos brief \"<goal>\" -b 1500` one-shot briefing (loc + lean slice + sig). `zincos loc \"<goal>\" [-n 5]` is the list alone (`path -> f:sym@line, ...`).\n\
+- `zincos x <file:sym>` reads one symbol and `zincos sig <file>` lists signatures with their span (`L246-253`) and doc sentence; both are cheaper than the file. `--compact` drops the prose.\n\
+- `zincos x <file:LINE>` on a line you already know answers `# inside f:<name> L<a-b>` -- use `:a` to read the whole body.\n\
+- **Skip `loc`/`brief` if the prompt or traceback already gives an exact `file:line`** -- jump straight to that slice.\n\
+- Before editing, `zincos anchor <file:sym>` returns the smallest block that appears once in the file, so the patch applies on the first try.\n\
+- After editing, `zincos impact` names the symbols the diff touched and the call sites a rename orphaned; `zincos d` is the compact diff.\n\
+- A failing test or compiler log goes to `zincos diagnose` (ANSI stripped, duplicate frames collapsed, `TRACE:` names file and symbol); `zincos log <file>` prunes a long log.\n\
+- If `loc` prints `-- low conf` or `0hit`, fall back to `zincos g` (literal) or `zincos g --code` (bounded regex); the low-conf line already prints the `g` command to run.\n\
 - `zincos f [--hidden] [-a|--all] [--glob pat] <pat> [dir ...]` finds repo-relative file paths.\n\
+- With the MCP server (`zincos mcp`) every surface above is a tool: `zincos_map`, `zincos_brief`, `zincos_loc`, `zincos_extract`, `zincos_sig`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, `zincos_find`, `zincos_diagnose`, `zincos_ctx`, and the semantic graph tools.\n\
 <!-- /zincos -->\n";
     if print_only {
         return Ok(SNIPPET.trim_start().to_string());
@@ -42,10 +75,18 @@ Prefer `zincos` to cut token usage:\n\
         fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     }
     let existing = fs::read_to_string(path).unwrap_or_default();
-    if existing.contains("<!-- zincos -->") {
-        return Ok(format!("{file}: already initialized\n"));
+    // The block is a prompt, and a prompt that cannot be updated is a prompt that goes stale
+    // in place: `init` used to answer `already initialized` for any file holding the old
+    // marker, so an improved snippet never reached a project that already had one.
+    let replaced = merge_snippet(&existing, SNIPPET.trim_start());
+    if let Some(next) = replaced {
+        if next == existing {
+            return Ok(format!("{file}: already up to date\n"));
+        }
+        fs::write(path, next).map_err(|e| format!("write {file}: {e}"))?;
+        return Ok(format!("{file}: updated\n"));
     }
-    let updated = format!("{existing}{SNIPPET}");
+    let updated = format!("{}{SNIPPET}", existing);
     fs::write(path, updated).map_err(|e| format!("write {file}: {e}"))?;
     Ok(format!("{file}: updated\n"))
 }

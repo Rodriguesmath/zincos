@@ -525,3 +525,24 @@ fn ledger_same_mtime_edit_with_changed_content_revision_invalidates_cached() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The repo half of an evidence id is the one part a caller could not type back: it was
+/// the absolute root, next to a relative `path` for the same file.
+#[test]
+fn an_evidence_id_names_the_repo_the_way_a_caller_would() {
+    let cwd = std::env::current_dir().unwrap();
+    let here = cwd.to_string_lossy().to_string();
+    assert_eq!(
+        format_evidence_id(&here, "src/lib.rs", None, None),
+        ".::src/lib.rs"
+    );
+    assert_eq!(
+        format_evidence_id("/tmp/another-tree", "src/lib.rs", Some("f"), Some((3, 4))),
+        "another-tree::src/lib.rs#f@3-4"
+    );
+    // Nothing to shorten is not a reason to invent a name.
+    assert_eq!(
+        format_evidence_id("", "src/lib.rs", None, None),
+        ".::src/lib.rs"
+    );
+}

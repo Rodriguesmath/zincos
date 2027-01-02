@@ -56,12 +56,29 @@ pub struct PendingEvidence {
     pub(super) scope: Option<String>,
 }
 
+/// The repo a chunk belongs to, spelled as short as it can be without becoming a guess.
+///
+/// The envelope id used to be `{absolute root}::{path}#{symbol}`: a caller that copied an
+/// id to use as a path got a machine-specific absolute path, and every entry paid ~18
+/// tokens for a root that the relative `path` beside it already implies.
+fn short_repo_tag(repo: &str) -> &str {
+    let p = std::path::Path::new(repo);
+    if p.as_os_str().is_empty() {
+        return ".";
+    }
+    if std::env::current_dir().is_ok_and(|cwd| cwd == p) {
+        return ".";
+    }
+    p.file_name().and_then(|n| n.to_str()).unwrap_or(repo)
+}
+
 pub(super) fn format_evidence_id(
     repo: &str,
     path: &str,
     symbol: Option<&str>,
     line_range: Option<(usize, usize)>,
 ) -> String {
+    let repo = short_repo_tag(repo);
     let mut id = String::with_capacity(repo.len() + path.len() + 24);
     id.push_str(repo);
     id.push_str("::");

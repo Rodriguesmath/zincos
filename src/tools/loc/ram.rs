@@ -608,7 +608,23 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
     // H108: emit low-conf warning when top-1 has 0 query-token overlap OR score < CASCADE_THRESH.
     if !conf {
         if !q_toks.is_empty() && top1_term_hits == 0 {
-            out.push_str("-- low conf (0 term match); try zincos g\n");
+            // `try zincos g` asked the caller to write the pattern this function already
+            // has. Hand over the command instead. The marker text keeps `0 term match`:
+            // `planner`, `brief` and the MCP graph tool all detect it by that substring to
+            // decide whether to widen or rebuild, so it is a contract, not a message.
+            let pat = zero_match_pattern(
+                &q_toks,
+                (0..n_nodes).filter_map(|i| std::str::from_utf8(names[i].as_ref()).ok()),
+            );
+            if pat.is_empty() {
+                out.push_str("-- low conf (0 term match); try zincos g\n");
+            } else {
+                out.push_str(&format!(
+                    "-- low conf (0 term match: `{}` in no path or symbol); text: zincos g \"{}\"\n",
+                    pat.join("`, `"),
+                    pat.join("|")
+                ));
+            }
         } else if super::policy::anchor_confidence(top_score, peak_ratio)
             < super::policy::LOW_CONF_P
             || top_score < super::policy::CASCADE_THRESH
@@ -712,5 +728,67 @@ mod tests {
             &names,
         );
         assert!(!out.contains("-- low conf"), "unexpected marker: {out}");
+    }
+}
+
+/// The words of a question that matched nothing, rarest first -- a `g` pattern worth running.
+///
+/// Rarest, not longest: `build` is longer than `empty` and appears in every CI file, so a
+/// pattern chosen by length sends the caller to `cargo build` invocations instead of the line
+/// that answers the question.
+fn zero_match_pattern<'a>(
+    q_toks: &'a std::collections::HashSet<String>,
+    names: impl Iterator<Item = &'a str>,
+) -> Vec<&'a str> {
+    let mut toks: Vec<(&'a str, usize)> = q_toks
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.len() >= 4 && !crate::dsl::is_q_stop(t))
+        .map(|t| (t, 0))
+        .collect();
+    if toks.is_empty() {
+        return Vec::new();
+    }
+    for name in names {
+        let low = name.to_ascii_lowercase();
+        for (tok, hits) in toks.iter_mut() {
+            if low.contains(*tok) {
+                *hits += 1;
+            }
+        }
+    }
+    toks.sort_by(|a, b| a.1.cmp(&b.1).then(b.0.len().cmp(&a.0.len())));
+    toks.truncate(3);
+    toks.into_iter().map(|(t, _)| t).collect()
+}
+
+#[cfg(test)]
+mod zero_match_tests {
+    use super::zero_match_pattern;
+    use std::collections::HashSet;
+
+    /// A pattern picked by length greps the wrong half of the repository: `build` is longer
+    /// than `empty` and lives in every CI file. Rarest first, and the marker keeps the
+    /// `0 term match` substring that `planner`, `brief` and the MCP graph tool detect.
+    #[test]
+    fn the_suggested_grep_pattern_takes_the_rarest_words() {
+        let q: HashSet<String> = ["how", "build", "refuse", "empty", "tree"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let names = [
+            "build_graph_full",
+            "rebuild_idx_if_git",
+            "is_empty",
+            "TreeNode",
+        ];
+        let pat = zero_match_pattern(&q, names.iter().copied());
+        assert_eq!(pat.first().copied(), Some("refuse"), "got:{pat:?}");
+        assert!(pat.contains(&"tree"), "got:{pat:?}");
+        assert!(pat.len() <= 3, "got:{pat:?}");
+        assert!(
+            !pat.contains(&"how"),
+            "a stop word is not a pattern: {pat:?}"
+        );
     }
 }

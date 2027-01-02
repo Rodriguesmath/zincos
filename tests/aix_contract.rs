@@ -166,3 +166,41 @@ fn a_line_address_names_its_owner_and_a_miss_names_the_alternatives() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The budget is a contract, not a hint: `ctx --budget 200` used to return the 400-token
+/// default because only `-b` was read, and the parser test alone would not have caught it --
+/// the flag parsed, nothing consumed it. This asks the surface that spends the tokens.
+#[test]
+fn a_token_budget_is_actually_spent() {
+    let (root, scratch, idx) = fixture("budget");
+    let idx_s = idx.to_string_lossy().to_string();
+    let ask = |b: &str| {
+        let (code, stdout, stderr) = run(
+            &root,
+            &[
+                "ctx",
+                "regex escape unsupported metacharacter",
+                "-i",
+                idx_s.as_str(),
+                "--budget",
+                b,
+            ],
+        );
+        assert_eq!(code, 0, "stderr={stderr}");
+        stdout
+    };
+    let small = ask("150");
+    let large = ask("900");
+    assert!(
+        small.len() < large.len(),
+        "a smaller budget must not answer more: 150 -> {} chars, 900 -> {} chars",
+        small.len(),
+        large.len()
+    );
+    assert!(
+        small.len() < 150 * 4 + 200,
+        "150 tokens of budget produced {} chars, which is not 150 tokens",
+        small.len()
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

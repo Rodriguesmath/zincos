@@ -282,6 +282,19 @@ pub(super) fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Opt
                     skip_next_rs_fn = false;
                 }
             }
+            // `#[cfg(test)]` arms a skip for the item it annotates, which is a function
+            // most of the time -- but `#[cfg(test)] use regex::{...};` arms nothing, and
+            // the flag then swallowed the next real function (twelve of them in
+            // src/grep/mod.rs, `format_snippet` among them).
+            if skip_next_rs_fn && !lt.is_empty() && !lt.starts_with("//") && !lt.starts_with("#[") {
+                let is_fn = lt.starts_with("fn ")
+                    || lt.starts_with("pub fn ")
+                    || lt.starts_with("async fn ")
+                    || lt.contains(" fn ");
+                if !is_fn {
+                    skip_next_rs_fn = false;
+                }
+            }
             if lt.starts_with("#[test]")
                 || lt.starts_with("#[tokio::test")
                 || lt.starts_with("#[async_std::test")

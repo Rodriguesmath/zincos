@@ -481,3 +481,35 @@ fn the_graph_dsl_names_its_forms_when_it_refuses() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// `anchor <sym>` is the form a caller has after `brief`, which hands back a symbol name
+/// and nothing else. It answered with a usage line for a form it could already resolve --
+/// and the verdict it did print, `[unique]`, was an unlabeled tag.
+#[test]
+fn anchor_resolves_a_bare_symbol_and_names_its_verdict() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_anchor_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = build_index(&root, &scratch);
+    let idx_s = idx.to_string_lossy().to_string();
+
+    let (code, out, err) = run(&root, &["anchor", "format_snippet", "-i", idx_s.as_str()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.starts_with("src/grep/mod.rs#"), "{out}");
+    assert!(
+        out.contains("use it verbatim as the anchor"),
+        "the verdict must say what to do with it: {out}"
+    );
+
+    // Two definitions in one file cannot be told apart by `path:name`; the refusal names
+    // lines instead of repeating the same spec.
+    let (code, _out, err) = run(&root, &["anchor", "from_u8", "-i", idx_s.as_str()]);
+    assert_ne!(code, 0, "an ambiguous name is not a guess");
+    assert!(err.contains("defined 5 times"), "{err}");
+    assert!(
+        err.contains("edges.rs:29"),
+        "the candidates must be addressable: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

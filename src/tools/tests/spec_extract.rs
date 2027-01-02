@@ -170,7 +170,7 @@ fn r02_r03_rust_qualified_lifetimes_and_ambiguous_homonyms() {
     // 6. cmd_anchor shares the same qualified & ambiguity semantics
     let anch_ok = crate::intel::cmd_anchor(&format!("{}:MpvPlayer::drop", rs.display())).unwrap();
     assert!(
-        anch_ok.contains("impl Drop for MpvPlayer") && anch_ok.contains("[unique]"),
+        anch_ok.contains("impl Drop for MpvPlayer") && anch_ok.contains("[unique:"),
         "got:\n{anch_ok}"
     );
     let anch_amb = crate::intel::cmd_anchor(&format!("{}:drop", rs.display())).unwrap_err();

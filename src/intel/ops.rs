@@ -1,5 +1,5 @@
 use crate::dsl::split_ident_tokens;
-use crate::graph::{to_b36, Graph, Kind, Op};
+use crate::graph::{from_b36, to_b36, Graph, Kind, Op};
 use crate::scan::{detect_lang_pub, extract_def_pub};
 use std::collections::HashSet;
 use std::fs;
@@ -320,9 +320,54 @@ pub fn file_value_density(path: &Path) -> (usize, usize, Vec<String>) {
 }
 
 /// `zincos anchor <file:line|file:sym>` — minimal unique contiguous block for 1st-try edits.
+/// `anchor <sym>`: a bare symbol is what a caller has after `brief`, so resolve it through
+/// the index the way `x` does instead of answering with a usage line for a form it can
+/// already understand.
+pub fn cmd_anchor_resolved(spec: &str, idx_path: &Path) -> Result<String, String> {
+    if !spec.is_empty() && !spec.contains(['/', ':', '.', '\\']) {
+        if let Some((path, name)) = resolve_bare_symbol(spec, idx_path)? {
+            return cmd_anchor(&format!("{path}:{name}"));
+        }
+    }
+    cmd_anchor(spec)
+}
+
+fn resolve_bare_symbol(name: &str, idx_path: &Path) -> Result<Option<(String, String)>, String> {
+    let Ok(g) = Graph::load(idx_path) else {
+        // No index is not an error here: the spec may still be a path that needs no index.
+        return Ok(None);
+    };
+    if let Some(id) = from_b36(name) {
+        if let Some(n) = g.nodes.get(id as usize) {
+            if n.kind != Kind::File {
+                return Ok(Some((n.path.clone(), n.name.clone())));
+            }
+        }
+    }
+    let hits: Vec<&crate::graph::Node> = g
+        .nodes
+        .iter()
+        .filter(|n| n.kind != Kind::File && n.name == name)
+        .collect();
+    match hits.len() {
+        0 => Ok(None),
+        1 => Ok(Some((hits[0].path.clone(), hits[0].name.clone()))),
+        // `path:name` is no help when the definitions share a file (`from_u8` appears
+        // five times in one file); a line always names one.
+        n => Err(format!(
+            "{name} is defined {n} times; name one by line: {}",
+            hits.iter()
+                .take(6)
+                .map(|h| format!("{}:{}", h.path, h.line))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 pub fn cmd_anchor(spec: &str) -> Result<String, String> {
     let parsed = crate::tools::parse_target_spec(spec, None)
-        .map_err(|_| "usage: zincos anchor <file:line|file:sym>".to_string())?;
+        .map_err(|_| "usage: zincos anchor <file:line|file:sym|sym>".to_string())?;
     let p = Path::new(&parsed.path);
     if !p.is_file() {
         return Err(format!("not found: {}", parsed.path));
@@ -370,7 +415,7 @@ pub fn cmd_anchor(spec: &str) -> Result<String, String> {
         let occ = raw.matches(&cand).count();
         if occ == 1 {
             return Ok(format!(
-                "{}#{}-{} [unique]\n{}\n",
+                "{}#{}-{} [unique: this text occurs once in the file, use it verbatim as the anchor]\n{}\n",
                 crate::tools::display_path(p),
                 s + 1,
                 e + 1,
@@ -380,7 +425,7 @@ pub fn cmd_anchor(spec: &str) -> Result<String, String> {
     }
     let cand = lines[s..=e].join("\n");
     Ok(format!(
-        "{}#{}-{} [ambiguous]\n{}\n",
+        "{}#{}-{} [ambiguous: this text occurs more than once even at 7 lines; widen the range]\n{}\n",
         crate::tools::display_path(p),
         s + 1,
         e + 1,

@@ -724,7 +724,8 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             }
-            match intel::cmd_anchor(&args[1]) {
+            let idx = idx_path_arg(&args[1..]);
+            match intel::cmd_anchor_resolved(&args[1], &idx) {
                 Ok(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS

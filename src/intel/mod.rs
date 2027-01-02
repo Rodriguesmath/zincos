@@ -27,7 +27,7 @@ pub use ops::{
     file_value_density,
 };
 #[allow(unused_imports)]
-pub use ops::{cmd_diagnose, trace_str};
+pub use ops::{cmd_anchor_resolved, cmd_diagnose, trace_str};
 #[cfg(test)]
 use std::fs;
 #[cfg(test)]

@@ -611,5 +611,22 @@ fn rust_cfg_test_mod_declaration_does_not_end_the_file() {
         !names.contains(&"after_block"),
         "a module block does end the file: {names:?}"
     );
+
+    // The attribute also annotates items that are not functions. `#[cfg(test)] use ...;`
+    // armed a skip that the next real function consumed.
+    fs::write(
+        tmp.join("src/uses.rs"),
+        "use a::b;\n\
+         #[cfg(test)]\n\
+         use c::{d, e};\n\
+         pub fn after_cfg_use() {}\n",
+    )
+    .unwrap();
+    let g = scan_dir_with_inv(&tmp, None);
+    let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(
+        names.contains(&"after_cfg_use"),
+        "a cfg(test) use arms nothing: {names:?}"
+    );
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -431,7 +431,7 @@ fn mcp_r07_r08_dual_repo_homonymous_parity_and_precedence() {
         &mcp_handle_line_managed(&mut pool, &mut mgr, &mut sess, &idx, &req_anch_b).unwrap(),
     );
     assert!(
-        mcp_anch_b.starts_with("src/app.rs#1-1 [unique]\n"),
+        mcp_anch_b.starts_with("src/app.rs#1-1 [unique:"),
         "got:\n{mcp_anch_b}"
     );
 

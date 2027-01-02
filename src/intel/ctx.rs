@@ -111,7 +111,15 @@ pub fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) ->
         let t = raw.trim();
         let is_doc = match lang {
             Lang::Rs => t.starts_with("///") || t.starts_with("#["),
-            _ => t.starts_with("/**") || t.starts_with('*') || t.ends_with("*/"),
+            // Go, Java, TS, C#, Kotlin and Swift document with `//` right above the item, the
+            // same way Rust uses `///`; missing those lines hides the only sentence that says
+            // what the symbol is for.
+            _ => {
+                t.starts_with("/**")
+                    || t.starts_with('*')
+                    || t.ends_with("*/")
+                    || t.starts_with("//")
+            }
         };
         if !is_doc {
             break;
@@ -120,6 +128,7 @@ pub fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) ->
             .trim_start_matches("/**")
             .trim_start_matches("/*!")
             .trim_start_matches("///")
+            .trim_start_matches("//")
             .trim_start_matches('*')
             .trim_end_matches("*/")
             .trim();
@@ -138,7 +147,8 @@ pub fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) ->
         d.truncate(cut);
     }
     let d = d.trim().to_string();
-    if d.is_empty() {
+    // A rule of dashes or a box-drawing separator above an item is not a summary.
+    if d.is_empty() || !d.chars().any(|c| c.is_alphanumeric()) {
         None
     } else {
         Some(d)
@@ -834,6 +844,29 @@ mod doc_tests {
         // A doxygen tag is not a summary.
         let tag_only = vec!["/** @param x the thing", " */", "fn f() {}"];
         assert_eq!(doc_summary_before(&tag_only, 3, Some(Lang::C)), None);
+    }
+
+    /// Go and the `//` family document above the item with line comments; without them `sig`
+    /// shows `func Open(name string) (*DB, error)` and nothing about what Open is for.
+    #[test]
+    fn a_line_comment_documents_go_and_the_slash_slash_family() {
+        let go = vec![
+            "// Open opens the named database, creating it when missing.",
+            "// It is safe for concurrent use.",
+            "func Open(name string) (*DB, error) {",
+        ];
+        assert_eq!(
+            doc_summary_before(&go, 3, Some(Lang::Go)).as_deref(),
+            Some("Open opens the named database, creating it when missing.")
+        );
+
+        // A separator rule is not prose.
+        let ruled = vec!["// ----------", "func f() {}"];
+        assert_eq!(doc_summary_before(&ruled, 2, Some(Lang::Go)), None);
+
+        // Rust keeps `//` out of the doc: only `///` documents there.
+        let rust_plain = vec!["// just a note", "pub fn f() {}"];
+        assert_eq!(doc_summary_before(&rust_plain, 2, Some(Lang::Rs)), None);
     }
 }
 

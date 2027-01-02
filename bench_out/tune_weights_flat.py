@@ -43,3 +43,25 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+## A second structural attempt, also inside the noise
+
+`apply_directory_spread` -- lift the weaker members of a directory by a fraction of its
+best score, motivated by the `39.9%` of rank-2/3 misses that have a same-directory
+sibling at rank 1 -- measured:
+
+    factor   Any@1    Any@5    Any@10   MRR
+      0.00   59.35%   85.12%   90.94%  .7026     (mechanism off; reproduces the baseline)
+      0.10   59.49%   85.48%   90.81%  .7043
+      0.20   59.54%   85.30%   90.99%  .7042
+
+The direction is right at both non-zero points and the size is `0.15-0.19pp`, which is a
+fifth of the screen's own sampling error (`~1pp` at n=2197). It was not shipped: a live
+ranking stage needs evidence, and two points inside the noise on one corpus are not
+evidence. The honest reading is that the screen cannot resolve an effect this small, so
+any future structural term must either be much larger or wait for a bigger corpus.
+
+What this closes: lexical ranking, field weighting and directory proximity all sit at
+`~59%` rank 1. The remaining loss is a file that the issue text and the file's own terms
+do not connect at all -- which needs a signal the index does not have today, not a
+redistribution of the signals it does.

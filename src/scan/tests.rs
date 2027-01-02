@@ -519,3 +519,32 @@ fn enclosing_prefers_the_innermost_definition() {
     assert_eq!(inner.end, 3);
     assert!(enclosing_def(&spans, 99).is_none(), "line past eof");
 }
+
+/// A brace language has no dedent to read: a `struct` whose methods live in the following
+/// `impl` has no same-indent successor, so the indentation rule ran the span to EOF
+/// (`RegexCompiler` at 8 was reported as `L8-552` when it closes at 14).
+#[test]
+fn a_brace_definition_ends_at_its_closing_brace_not_at_eof() {
+    let rs = "pub(super) struct S<'a> {\n    a: usize,\n    b: &'a str,\n}\n\nimpl<'a> S<'a> {\n    pub fn new() -> Self {\n        Self { a: 0, b: \"\" }\n    }\n}\n";
+    let spans = def_spans(rs, Lang::Rs);
+    let s = spans.iter().find(|s| s.name == "S").expect("struct S");
+    assert_eq!((s.start, s.end), (1, 4), "struct span");
+    let n = spans.iter().find(|s| s.name == "new").expect("fn new");
+    assert_eq!((n.start, n.end), (7, 9), "method span");
+}
+
+/// Braces inside a literal are text, not structure. `'}'` used to close the block on its
+/// own line (`L1-2` for a four-line function) and `'{'` opened one that never closed.
+#[test]
+fn braces_inside_literals_do_not_move_a_span() {
+    let rs = "pub fn alpha() {\n    let c = '}';\n    let d = 1;\n}\n\npub fn beta() {\n    let e = '{';\n    let f = 2;\n}\n";
+    let spans = def_spans(rs, Lang::Rs);
+    let a = spans.iter().find(|s| s.name == "alpha").expect("alpha");
+    assert_eq!((a.start, a.end), (1, 4));
+    let b = spans.iter().find(|s| s.name == "beta").expect("beta");
+    assert_eq!((b.start, b.end), (6, 9));
+
+    let js = "function gamma() {\n  const s = \"}\";\n  return 1;\n}\n";
+    let spans = def_spans(js, Lang::Js);
+    assert_eq!(spans[0].end, 4);
+}

@@ -573,6 +573,14 @@ pub fn def_spans(raw: &str, lang: Lang) -> Vec<DefSpan> {
                 break;
             }
         }
+        // Indentation alone cannot see a block's end in a brace language: a `struct` whose
+        // methods sit inside a following `impl` has no same-indent successor, so the span
+        // ran to the end of the file (`RegexCompiler` at 8 was reported as `L8-552` when it
+        // closes at 14). The closing brace is the fact; take whichever end is earlier, so a
+        // structural guess can never widen a range past what the syntax says.
+        if let Some(brace) = brace_span_end(&src, start, lang) {
+            end = end.min(brace);
+        }
         // The next definition's line is not the last line of this one: the blank lines and
         // the doc block that introduce the next symbol belong to neither, and reporting
         // them inflates every range a caller uses to decide what to read. A function
@@ -590,6 +598,96 @@ pub fn def_spans(raw: &str, lang: Lang) -> Vec<DefSpan> {
         });
     }
     spans
+}
+
+/// True when the language delimits a definition with braces rather than with `end`/dedent.
+fn uses_braces(lang: Lang) -> bool {
+    matches!(
+        lang,
+        Lang::Js
+            | Lang::Rs
+            | Lang::Go
+            | Lang::C
+            | Lang::Java
+            | Lang::CSharp
+            | Lang::Kotlin
+            | Lang::Php
+            | Lang::Swift
+            | Lang::Slint
+    )
+}
+
+/// Braces inside a literal open or close nothing: a `'}'` in a message used to end a span
+/// on the line it appears in (`alpha` above `let c = '}';` was reported as `L1-2`), and a
+/// `'{'` opened one that never closed.
+fn brace_deltas(line: &str) -> (i32, i32) {
+    let cs: Vec<char> = line.chars().collect();
+    let (mut open, mut close) = (0, 0);
+    let mut i = 0;
+    while i < cs.len() {
+        match cs[i] {
+            '"' => {
+                i += 1;
+                while i < cs.len() {
+                    if cs[i] == '\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if cs[i] == '"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            '\'' => {
+                // `'x'` / `'\x'` is a character literal; `'a` on its own is a lifetime and
+                // carries no closing quote here.
+                let mut j = i + 1;
+                if j < cs.len() && cs[j] == '\\' {
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+                if j < cs.len() && cs[j] == '\'' {
+                    i = j + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            '{' => {
+                open += 1;
+                i += 1;
+            }
+            '}' => {
+                close += 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (open, close)
+}
+
+/// The line where the block opened on `start` closes, if the language uses braces and the
+/// block is balanced before EOF.
+fn brace_span_end(src: &[&str], start: usize, lang: Lang) -> Option<usize> {
+    if !uses_braces(lang) {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut opened = false;
+    for (i, line) in src.iter().enumerate().skip(start - 1) {
+        let (open, close) = brace_deltas(line);
+        if open > 0 {
+            opened = true;
+        }
+        depth += open - close;
+        if opened && depth <= 0 {
+            return Some(i + 1);
+        }
+    }
+    None
 }
 
 /// A line that carries no code: blank, or a comment in the syntaxes the scanner knows.

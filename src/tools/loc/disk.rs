@@ -634,12 +634,12 @@ pub(super) fn cmd_loc_inner(
                 super::policy::push_ranked_line(&mut out, p, *s, opts.scores);
             }
         } else {
-            let paths: Vec<&str> = top_paths.iter().map(|&(p, _)| p).collect();
             append_fine_loc(
                 &mut out,
                 goal,
-                &paths,
+                &top_paths,
                 top_score,
+                opts.scores,
                 peak_ratio,
                 opts.conf,
                 &fg.paths,

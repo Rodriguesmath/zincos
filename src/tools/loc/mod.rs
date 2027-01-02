@@ -322,25 +322,48 @@ pub fn confidence_from_answer(out: &str) -> Option<f32> {
     (second > 0.0).then(|| confidence_estimate(top, top / second))
 }
 
-/// The machine-readable `loc` answer: ranked paths, their scores, the calibrated hit
-/// rate and whether the low-confidence marker fired.
+/// The machine-readable `loc` answer: ranked paths, the symbols each one defines, their
+/// scores, the calibrated hit rate, and whether the low-confidence marker fired.
 ///
-/// `p` is `null` when the answer carries no scores to calibrate from (a `0hit`, or a
-/// backend that did not ask for them) -- the honest representation of "no estimate",
-/// where a default would be a number the caller cannot tell apart from a real one.
+/// Both backends write `<path> -> <symbols>\t<score>` when scores are asked for, so this
+/// parses one shape and not two. `symbols` is `null` when the answer came from the coarse
+/// backend, which never computes them: a caller that receives `null` knows the surface it
+/// used, where `[]` would have looked like "this file defines nothing".
 pub fn loc_json(query: &str, out: &str) -> String {
     let mut items: Vec<String> = Vec::new();
+    let mut syms_out: Vec<String> = Vec::new();
     let mut scored: Vec<String> = Vec::new();
+    let mut any_symbols = false;
     for line in out.lines().map(str::trim).filter(|l| {
         !l.is_empty() && *l != "0hit" && !l.starts_with("zconf=") && !l.starts_with("-- ")
     }) {
-        let (path, score) = line.split_once('\t').unwrap_or((line, ""));
+        let (head, score) = line.split_once('\t').unwrap_or((line, ""));
+        let (path, syms) = match head.split_once(" -> ") {
+            Some((p, s)) => (p, s),
+            None => (head, ""),
+        };
         items.push(format!("\"{}\"", crate::cli::args::json_esc(path)));
-        match score.trim().parse::<f32>() {
-            Ok(_) => scored.push(score.trim().to_string()),
-            Err(_) => scored.push("null".to_string()),
+        if syms.is_empty() {
+            syms_out.push("[]".to_string());
+        } else {
+            any_symbols = true;
+            let quoted: Vec<String> = syms
+                .split(',')
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!("\"{}\"", crate::cli::args::json_esc(s.trim())))
+                .collect();
+            syms_out.push(format!("[{}]", quoted.join(",")));
         }
+        scored.push(match score.trim().parse::<f32>() {
+            Ok(_) => score.trim().to_string(),
+            Err(_) => "null".to_string(),
+        });
     }
+    let symbols = if any_symbols {
+        format!("[{}]", syms_out.join(","))
+    } else {
+        "null".to_string()
+    };
     let top_score = out
         .lines()
         .map(str::trim)
@@ -353,6 +376,9 @@ pub fn loc_json(query: &str, out: &str) -> String {
         Some(p) => format!("{p:.4}"),
         None => "null".to_string(),
     };
+    // `--json` now answers from the same backend a person reads, so the marker is usually
+    // present; the score rule stays for the answers that carry no marker.
+    let low = out.contains("-- low conf") || top_score.is_some_and(|t| t < policy::CASCADE_THRESH);
     // An empty result is where a caller most needs advice and where the text answer's
     // `-- ` line used to be the only route to it.
     let hint = if items.is_empty() {
@@ -363,12 +389,8 @@ pub fn loc_json(query: &str, out: &str) -> String {
     } else {
         String::new()
     };
-    // `--json` answers from the coarse backend, which never prints the marker, so
-    // `out.contains("-- low conf")` was a field that could only ever be false. The same
-    // rule the text path prints is applied to the same number instead.
-    let low = out.contains("-- low conf") || top_score.is_some_and(|t| t < policy::CASCADE_THRESH);
     format!(
-        "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"p\":{p},\"low_conf\":{low}{hint}}}",
+        "{{\"query\":\"{}\",\"results\":[{}],\"symbols\":{symbols},\"scores\":[{}],\"p\":{p},\"low_conf\":{low}{hint}}}",
         crate::cli::args::json_esc(query),
         items.join(","),
         scored.join(",")

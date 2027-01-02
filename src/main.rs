@@ -497,7 +497,7 @@ fn main() -> ExitCode {
                 exact: args[1..].iter().any(|a| a == "--exact"),
                 scores: args[1..].iter().any(|a| a == "--scores") || json,
             };
-            match tools::cmd_loc(&args[1], &idx, limit, coarse || json, &loc_opts) {
+            match tools::cmd_loc(&args[1], &idx, limit, coarse, &loc_opts) {
                 Ok(out) => {
                     if json {
                         println!("{}", tools::loc_json(&args[1], &out));

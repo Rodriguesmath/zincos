@@ -477,12 +477,12 @@ pub fn cmd_loc_ram(
             super::policy::push_ranked_line(&mut out, p, *s, scores);
         }
     } else {
-        let paths: Vec<&str> = top_paths.iter().map(|&(p, _)| p).collect();
         append_fine_loc(
             &mut out,
             goal,
-            &paths,
+            &top_paths,
             top_score,
+            scores,
             peak,
             conf,
             &fg.paths,
@@ -499,8 +499,9 @@ pub fn cmd_loc_ram(
 pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
     out: &mut String,
     goal: &str,
-    top_paths: &[&str],
+    top_paths: &[(&str, f32)],
     top_score: f32,
+    with_scores: bool,
     peak_ratio: f32,
     conf: bool,
     paths: &[P],
@@ -542,7 +543,7 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
     };
     let mut top1_term_hits = 0usize;
     let n_nodes = kinds.len();
-    for (rank_idx, p) in top_paths.iter().enumerate() {
+    for (rank_idx, (p, path_score)) in top_paths.iter().enumerate() {
         let mut syms: Vec<(u32, u32, char, &str)> = Vec::new();
         for i in 0..n_nodes {
             if kinds[i] != b'F' && kinds[i] != b'm' && paths[path_ids[i] as usize].as_ref() == *p {
@@ -570,14 +571,23 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
         syms.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         syms.truncate(super::policy::FINE_SYMBOLS_PER_PATH);
         syms.sort_unstable_by_key(|x| x.1);
+        // The score goes last, after a tab, for the same reason coarse puts it there:
+        // every reader splits on the tab and never has to know which mode produced the
+        // line. `--json` needs both halves -- the symbols are what a caller acts on and
+        // the score is what the estimate is computed from -- and it used to get only one.
+        let tail = if with_scores {
+            format!("\t{path_score:.4}")
+        } else {
+            String::new()
+        };
         if syms.is_empty() {
-            out.push_str(&format!("{p}\n"));
+            out.push_str(&format!("{p}{tail}\n"));
         } else {
             let list: Vec<String> = syms
                 .iter()
                 .map(|(_, ln, k, n)| format!("{k}:{n}@{ln}"))
                 .collect();
-            out.push_str(&format!("{p} -> {}\n", list.join(", ")));
+            out.push_str(&format!("{p} -> {}{tail}\n", list.join(", ")));
         }
     }
     // H108: emit low-conf warning when top-1 has 0 query-token overlap OR score < CASCADE_THRESH.
@@ -627,8 +637,9 @@ mod tests {
         append_fine_loc(
             &mut out,
             "alpha_fn",
-            &["src/a.rs"],
+            &[("src/a.rs", 1.0)],
             0.50,
+            false,
             1.10,
             false,
             &paths,
@@ -660,8 +671,9 @@ mod tests {
         append_fine_loc(
             &mut out,
             "alpha_fn",
-            &["src/a.rs"],
+            &[("src/a.rs", 1.0)],
             1.40,
+            false,
             1.60,
             false,
             &paths,

@@ -68,3 +68,41 @@ fn the_json_flag_agrees_with_the_marker_it_cannot_read() {
     assert!(zero_term.contains("\"low_conf\":true"), "{zero_term}");
     assert!(!zero_term.contains("low conf"), "{zero_term}");
 }
+
+/// `--json` used to answer from the coarse backend, so the one thing a caller acts on --
+/// the symbols each file defines -- was missing from the machine surface while the text
+/// surface had it. Both are the same parse now, and a coarse answer says `null` rather
+/// than `[]`, which would read as "this file defines nothing".
+#[test]
+fn the_json_answer_carries_the_symbols_the_text_answer_shows() {
+    let fine = "src/a.rs -> f:alpha@10, C:Beta@30\t1.2050\nsrc/b.rs -> f:gamma@7\t0.7215\n";
+    let json = loc_json("q", fine);
+    assert!(
+        json.contains("\"symbols\":[[\"f:alpha@10\",\"C:Beta@30\"],[\"f:gamma@7\"]]"),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"results\":[\"src/a.rs\",\"src/b.rs\"]"),
+        "{json}"
+    );
+    assert!(json.contains("\"scores\":[1.2050,0.7215]"), "{json}");
+    // The estimate is computed from the same line, so the tab must not have eaten it.
+    assert!(json.contains("\"p\":0."), "{json}");
+
+    let coarse = "src/a.rs\t1.2050\nsrc/b.rs\t0.7215\n";
+    let json = loc_json("q", coarse);
+    assert!(json.contains("\"symbols\":null"), "{json}");
+    assert!(
+        json.contains("\"results\":[\"src/a.rs\",\"src/b.rs\"]"),
+        "{json}"
+    );
+
+    // A file with no definitions still gets an empty list, not `null`: that is a fact
+    // about the file, not about the backend.
+    let mixed = "src/a.rs\t1.0\nsrc/b.rs -> f:gamma@7\t0.5\n";
+    assert!(
+        loc_json("q", mixed).contains("\"symbols\":[[],[\"f:gamma@7\"]]"),
+        "{}",
+        loc_json("q", mixed)
+    );
+}

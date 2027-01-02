@@ -376,7 +376,9 @@ pub(super) fn handle_graph_tool<S: RamStore>(
                 if plan && !envelope {
                     append_plan_diagnostics(session, &mut out, &raw_out, task, None);
                 }
-                out
+                // A bare `0hit` is the whole answer otherwise, and a model that receives it
+                // has nothing to run next; the CLI has decorated it since the hint existed.
+                crate::tools::with_zero_hit_hint(out, task)
             })
         }
         "zincos_impact" => {

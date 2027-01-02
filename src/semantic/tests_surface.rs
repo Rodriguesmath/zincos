@@ -455,8 +455,9 @@ fn f7_multirepo_mcp_repo_resolution() {
     init_git_repo(&repo_a);
     init_git_repo(&repo_b);
 
-    let ra = repo_a.to_string_lossy().to_string();
-    let rb = repo_b.to_string_lossy().to_string();
+    // Windows paths contain backslashes; embedding them raw produces invalid JSON.
+    let ra = crate::json::escape_str(&repo_a.to_string_lossy());
+    let rb = crate::json::escape_str(&repo_b.to_string_lossy());
 
     let reqs = vec![
         // Missing required `symbol` -> JSON-RPC -32602 for all 3 tools

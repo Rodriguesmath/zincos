@@ -456,6 +456,15 @@ fn main() -> ExitCode {
                     i += 1;
                     continue;
                 }
+                if args[i].starts_with('-') && args[i].len() > 1 {
+                    // `-i` is the reflex every other command rewards, and treating it as a
+                    // file name answered `E:-i: path not found: -i`.
+                    eprintln!(
+                        "E:unknown flag '{}'; usage: zincos sig <file...> [-b tokens] [--compact] (-i belongs to loc, brief, ctx and x)",
+                        args[i]
+                    );
+                    return ExitCode::FAILURE;
+                }
                 files.push(&args[i]);
                 i += 1;
             }

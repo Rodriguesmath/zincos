@@ -111,7 +111,8 @@ pub(super) fn ram_loc_with_rebuild_opts<S: RamStore>(
     } else if let Some(active_ram) = ram.active(target_idx) {
         sync_session_from_ram(session, active_ram);
     }
-    loc_res
+    // Decorate only after the rebuild decision above, which compares `out.trim()`.
+    loc_res.map(crate::tools::with_zero_hit_hint)
 }
 
 #[allow(clippy::too_many_arguments)]

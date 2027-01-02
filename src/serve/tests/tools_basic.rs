@@ -1134,3 +1134,35 @@ fn mcp_zincos_session_save_and_load_roundtrip() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_loc_zero_hit_reports_the_next_step_like_the_cli() {
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_zero_hit_{}", std::process::id())),
+    );
+    fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
+    fs::create_dir_all(tmp.join("src")).unwrap();
+    fs::write(tmp.join("src/a.rs"), "pub fn first_token() -> u32 { 1 }\n").unwrap();
+    let idx = tmp.join(".git/zincos/idx");
+    rebuild_mcp_idx(&idx).unwrap();
+    let mut ram = Some(RamIndex::load(&idx).unwrap());
+    let mut session = SessionState::new("zero-hit");
+    let resp = mcp_handle_line(
+        &mut ram,
+        &mut session,
+        &idx,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"zzzznonexistenttermxxx","repo":"{}"}}}}}}"#,
+            jpath(&tmp)
+        ),
+    )
+    .unwrap();
+    // A bare `0hit` reads as "the code does not exist". The CLI names the next step and
+    // the agent-facing surface has to say the same thing; it used not to.
+    assert!(
+        resp.contains("no term matched the index"),
+        "zincos_loc answers only a bare `0hit`: {resp}"
+    );
+    assert!(resp.contains("\"isError\":false"), "got: {resp}");
+    let _ = fs::remove_dir_all(&tmp);
+}

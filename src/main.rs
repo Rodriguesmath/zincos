@@ -516,11 +516,7 @@ fn main() -> ExitCode {
                             items.join(",")
                         );
                     } else {
-                        print!("{out}");
-                        if out.trim() == "0hit" {
-                            // Bare `0hit` reads as "the code does not exist"; name the next step.
-                            println!("-- no term matched the index; try `zincos g \"<pattern>\"`");
-                        }
+                        print!("{}", tools::with_zero_hit_hint(out));
                     }
                     ExitCode::SUCCESS
                 }

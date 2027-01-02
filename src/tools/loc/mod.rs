@@ -289,6 +289,17 @@ pub struct LocOpts {
     pub exact: bool,
 }
 
+/// Guidance appended to a bare `0hit` answer, defined once so the CLI, the
+/// daemon and MCP cannot drift on it. A bare `0hit` reads as "the code does not
+/// exist"; the hint names the next step instead.
+pub fn with_zero_hit_hint(out: String) -> String {
+    if out.trim() == "0hit" {
+        format!("{out}-- no term matched the index; try `zincos g \"<pattern>\"`\n")
+    } else {
+        out
+    }
+}
+
 pub fn cmd_loc(
     goal: &str,
     idx_path: &Path,

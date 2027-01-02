@@ -63,6 +63,9 @@ pub fn handle_line(ram: &mut RamIndex, line: &str) -> (String, bool) {
             match ram.loc(q, n, coarse, conf) {
                 Ok(out) => {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    // Decorate at the boundary, not in the engine: the rebuild path
+                    // compares `out.trim() == "0hit"` before this point.
+                    let out = crate::tools::with_zero_hit_hint(out);
                     (
                         format!(
                             "{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}",

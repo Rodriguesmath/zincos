@@ -126,6 +126,24 @@ def span_len(syms, picked, strict):
     return span_end(syms, picked[2], strict) - picked[2]
 
 
+def s_text_skip_single_line(syms, goal):
+    """Text overlap, but never a symbol whose consecutive-name span is a single line.
+
+    A one-line span is what a type alias or a stub looks like next to the declaration it
+    sits above, and slicing it returns the alias instead of the code. Falling through to
+    the next-best sibling costs nothing when the alternative is a body with no answer in it.
+    """
+    if not syms:
+        return None
+    wide = [s for s in syms if span_len(syms, s, False) > 1] or syms
+    best = None
+    for s in wide:
+        sc = text_score(s[1], goal) + (1 if s[0] == "f" and text_score(s[1], goal) > 0 else 0)
+        if best is None or sc > best[0]:
+            best = (sc, s)
+    return best[1] if best else None
+
+
 def s_rank1(syms, goal):
     return syms[0] if syms else None
 
@@ -166,6 +184,7 @@ def s_exact_name(syms, goal):
 STRATEGIES = {
     "rank 1 (loc's order)": s_rank1,
     "text overlap (shipped)": s_text,
+    "text, skip 1-line spans": s_text_skip_single_line,
     "widest span": s_widest,
     "text, then widest": s_text_then_wide,
     "widest, then text": s_wide_then_text,

@@ -249,7 +249,13 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                     &out,
                     &extract_chunks,
                 ) {
-                    Ok(Some(json_out)) => mcp_tool_result(&id, &json_out, false),
+                    // The envelope is structured data that was shipped as a JSON string
+                    // inside `content[].text`, so a client had to parse the answer and then
+                    // parse it again. It goes in `structuredContent` too; the text form
+                    // stays for clients that only read `content`.
+                    Ok(Some(json_out)) => {
+                        mcp_tool_result_with(&id, &json_out, false, Some(&json_out))
+                    }
                     Ok(None) => {
                         if managed_sid {
                             session.advance_seq();

@@ -257,3 +257,84 @@ fn the_machine_answer_carries_the_fields_the_text_answer_shows() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The stateful path has to be drivable by a client that only reads the answers. Delta
+/// needs the caller to echo `sequence` in `ack_seq`; without that the server answers full
+/// forever, and it used to say so nowhere -- four full envelopes in a row look exactly
+/// like a server that ignores the feature. One long-lived server: a session lives in the
+/// process that opened it.
+#[test]
+fn the_envelope_engages_delta_when_acked_and_says_why_when_not() {
+    use std::io::{BufRead, BufReader, Write};
+    let (root, scratch, idx) = fixture("envelope");
+    let idx_s = idx.to_string_lossy().to_string();
+    let mut child = Command::new(bin())
+        .args(["mcp", "-i", idx_s.as_str()])
+        .current_dir(&root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn zincos mcp");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut line = String::new();
+    let mut call = |req: &str| -> String {
+        stdin.write_all(req.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+        line.clear();
+        stdout.read_line(&mut line).unwrap();
+        // The envelope now appears twice: once inside `content[].text` (escaped) and once
+        // as `structuredContent` (raw). Unescaping makes both readable to the assertions.
+        line.replace(r#"\""#, "\"")
+    };
+
+    call(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#,
+    );
+    let opened = call(
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"open"}}}"#,
+    );
+    let sid: u32 = opened
+        .split("sid=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("a sid in the session answer");
+
+    let first = call(&format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"regex escape","n":2,"envelope":true,"sid":{sid}}}}}}}"#
+    ));
+    assert!(first.contains(r#""mode":"full""#), "{first}");
+    assert!(
+        first.contains(r#""full_reason":"forced""#)
+            || first.contains(r#""full_reason":"ack_required""#),
+        "a full envelope must say why: {first}"
+    );
+    let seq: u64 = first
+        .split(r#""sequence":"#)
+        .nth(1)
+        .and_then(|s| s.split([',', '}']).next())
+        .and_then(|s| s.parse().ok())
+        .expect("a sequence in the envelope");
+
+    let second = call(&format!(
+        r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"regex escape","n":2,"envelope":true,"sid":{sid},"ack_seq":{seq}}}}}}}"#
+    ));
+    assert!(
+        second.contains(r#""mode":"delta""#),
+        "an acked turn must be delivered as a delta: {second}"
+    );
+    assert!(second.contains(r#""full_reason":null"#), "{second}");
+
+    let unacked = call(&format!(
+        r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"regex escape","n":2,"envelope":true,"sid":{sid}}}}}}}"#
+    ));
+    assert!(
+        unacked.contains(r#""full_reason":"ack_required""#),
+        "an unacked turn must name the missing ack: {unacked}"
+    );
+    drop(stdin);
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&scratch);
+}

@@ -229,6 +229,14 @@ pub(crate) fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         .map(|w| w[1].as_str())
 }
 
+/// `-b` is the shorthand; `budget` is the name the MCP schemas publish, so a caller that
+/// learned the tool through MCP types `--budget` and used to get the default in silence.
+pub(crate) fn find_budget(args: &[String]) -> Option<usize> {
+    find_flag(args, "-b")
+        .or_else(|| find_flag(args, "--budget"))
+        .and_then(|s| s.parse::<usize>().ok())
+}
+
 pub(crate) fn parse_positional_arg<'a>(
     rest: &'a [String],
     value_flags: &[&str],

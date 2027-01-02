@@ -184,7 +184,7 @@ fn main() -> ExitCode {
                 .filter(|s| !s.starts_with('-'))
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(60);
-            let budget = find_flag(&args[1..], "-b").and_then(|s| s.parse::<usize>().ok());
+            let budget = find_budget(&args[1..]);
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             if let Err(e) = security::validate_cli_path(&cwd, &target) {
                 eprintln!("E:{e}");
@@ -274,9 +274,7 @@ fn main() -> ExitCode {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
-            let budget = find_flag(&args[1..], "-b")
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(400);
+            let budget = find_budget(&args[1..]).unwrap_or(400);
             // H138: progressive disclosure depth (1=paths, 2=signatures, 3=slices/default).
             let depth = find_flag(&args[1..], "--depth")
                 .and_then(|s| s.parse::<u8>().ok())
@@ -387,7 +385,7 @@ fn main() -> ExitCode {
             }
         }
         "sig" => {
-            let budget_tok = find_flag(&args[1..], "-b").and_then(|s| s.parse::<usize>().ok());
+            let budget_tok = find_budget(&args[1..]);
             let compact = args[1..].iter().any(|a| a == "--compact");
             let mut files: Vec<&str> = Vec::new();
             let mut i = 1;
@@ -861,9 +859,7 @@ fn main() -> ExitCode {
             let limit = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(3);
-            let budget = find_flag(&args[1..], "-b")
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(1500);
+            let budget = find_budget(&args[1..]).unwrap_or(1500);
             let repo_root = security::infer_repo_root_or_cwd(&idx);
             match tools::cmd_brief(&args[1], &idx, &repo_root, limit, budget) {
                 Ok(out) => {

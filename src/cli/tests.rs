@@ -640,3 +640,22 @@ fn b06_subcommand_help_covers_all_cli_commands() {
     }
     assert!(super::subcommand_help("nonexistent_cmd").is_none());
 }
+
+/// `--budget` is the name the MCP schemas publish and `-b` the CLI shorthand. The long
+/// form used to be dropped on the floor, so a caller that asked for 200 tokens got the
+/// default and no signal that its flag had been ignored.
+#[test]
+fn budget_answers_to_both_spellings() {
+    let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        crate::cli::find_budget(&v(&["ctx", "-b", "200"])),
+        Some(200)
+    );
+    assert_eq!(
+        crate::cli::find_budget(&v(&["ctx", "--budget", "200"])),
+        Some(200)
+    );
+    assert_eq!(crate::cli::find_budget(&v(&["ctx"])), None);
+    // A non-numeric value is no value; the caller gets the default, not a silent 0.
+    assert_eq!(crate::cli::find_budget(&v(&["ctx", "-b", "abc"])), None);
+}

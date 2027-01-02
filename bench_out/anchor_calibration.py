@@ -130,6 +130,104 @@ def covered_within(row, fine, data, k):
     return False
 
 
+def split_ident_tokens(text):
+    """Mirror of `dsl::split_ident_tokens`: stop at non-alphanumerics and at camel humps."""
+    out, current = [], ""
+    chars = list(text)
+    for i, c in enumerate(chars):
+        if not c.isalnum():
+            if current:
+                out.append(current.lower())
+                current = ""
+            continue
+        prev_lower = i > 0 and chars[i - 1].islower()
+        next_lower = i + 1 < len(chars) and chars[i + 1].islower()
+        if c.isupper() and current and (prev_lower or next_lower):
+            out.append(current.lower())
+            current = ""
+        current += c
+    if current:
+        out.append(current.lower())
+    return out
+
+
+def pick_best_brief_sym(syms_s, goal):
+    """Mirror of `brief::pick_best_brief_sym` (12 exact / 4 token / 2 substring, +1 for `f`).
+
+    Kept in step with the Rust by hand, so a change there is a change here. It exists to
+    make the brief numbers in `BRIEF_MAX_CANDIDATES` checkable: which body the brief
+    slices is a Rust decision, and a benchmark that guessed a different one would report
+    a number for a tool nobody ships.
+    """
+    goal_toks = sorted({t for t in split_ident_tokens(goal) if len(t) >= 2})
+    best = None
+    for raw in syms_s.split(","):
+        entry = raw.strip()
+        if "@" not in entry:
+            continue
+        sym_part, ln_s = entry.rsplit("@", 1)
+        try:
+            line = int(ln_s.strip())
+        except ValueError:
+            continue
+        if ":" in sym_part:
+            kind, label = sym_part.rsplit(":", 1)
+            kind, label = kind.strip(), label.strip()
+        else:
+            kind, label = "", sym_part.strip()
+        low = label.lower()
+        tokens = split_ident_tokens(label)
+        score = 0
+        for gt in goal_toks:
+            if low == gt:
+                score += 12
+            elif gt in tokens:
+                score += 4
+            elif len(gt) >= 4 and (gt in low or any(len(t) >= 4 and t in gt for t in tokens)):
+                score += 2
+        if score > 0 and kind == "f":
+            score += 1
+        if best is None or score > best[2] or (score == best[2] and line < best[1]):
+            best = (label, line, score)
+    return (best[0], best[1]) if best else None
+
+
+def delivered_raw(out):
+    """[(path, "f:name@line, ...")] keeping the kind prefix `pick_best_brief_sym` reads."""
+    rows = []
+    for line in out.splitlines():
+        m = PATH_RE.match(line)
+        if m:
+            rows.append((m.group(1), m.group(2).strip()))
+    return rows
+
+
+def brief_slice_holds(row, fine, data, k):
+    """Does the body the brief would slice, within the first `k` candidates, hold a hunk?
+
+    The span is reconstructed from the candidate's own symbol list (the next listed
+    symbol bounds this one), which is the same proxy the anchor metrics use. It bounds
+    the real answer rather than reproducing `extract_from_line`, which needs the tree.
+    """
+    h = hunks(data[row["instance_id"]]["patch"])
+    rows = delivered_raw(fine.get(row["instance_id"], ""))
+    if not h or not rows:
+        return None
+    for path, syms_s in rows[:k]:
+        hk = h.get(path)
+        picked = pick_best_brief_sym(syms_s, data[row["instance_id"]]["problem_statement"])
+        if not hk or not picked:
+            continue
+        line = picked[1]
+        listed = sorted(int(x) for x in re.findall(r"@(\d+)", syms_s))
+        later = [x for x in listed if x > line]
+        end = later[0] if later else None
+        for h_start, h_end in hk:
+            if (end is None and h_start >= line) or (end is not None and line < h_end and h_start < end):
+                return True
+    return False
+
+
 def build_fine(bin_path, rows, out_path):
     by_repo = collections.defaultdict(list)
     for row in rows:
@@ -278,6 +376,18 @@ def main():
             got = [g for g in got if g is not None]
             if got:
                 print(f"  anchor within first {k:2d} candidates = {sum(got) / len(got) * 100:5.2f}%")
+
+    # What `brief` delivers: one sliced body, or three once the low-confidence marker
+    # tells it to widen (BRIEF_MAX_CANDIDATES).
+    print("\nbrief, body the caller receives (proxy: symbol span from the candidate's list)")
+    for label, subset in (("all", rows), ("low-confidence group", low)):
+        if not subset:
+            continue
+        for k in (1, 2, 3):
+            got = [brief_slice_holds(r, fine, data, k) for r in subset]
+            got = [g for g in got if g is not None]
+            if got:
+                print(f"  {label:20s} k={k}  holds the edit = {sum(got) / len(got) * 100:5.2f}%")
 
     train = [i for i, h in enumerate(is_holdout) if not h]
     hold = [i for i, h in enumerate(is_holdout) if h]

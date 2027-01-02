@@ -550,3 +550,49 @@ fn sig_extracts_cpp_header_class_methods_and_out_of_line_defs() {
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// The marker is an instruction, not decoration: a low-confidence loc already told the
+/// caller to widen, so the brief must widen too instead of slicing one body and stopping.
+#[test]
+fn a_low_confidence_brief_slices_more_than_one_candidate() {
+    let tmp = std::env::temp_dir().join(format!("zincos_brief_widen_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("src")).unwrap();
+    fs::write(
+        tmp.join("src/auth.rs"),
+        "pub fn verify_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/session.rs"),
+        "pub fn verify_session(sid: u64) -> bool {\n    sid != 0\n}\n",
+    )
+    .unwrap();
+    let plain = "src/auth.rs -> f:verify_token@1\nsrc/session.rs -> f:verify_session@1\n";
+    let low = format!("{plain}-- low conf (top=0.71 p=0.31); ranks 2-10 hold the edit ~3x more often -- read them before zincos g\n");
+
+    let confident = cmd_brief_from_loc("verify_token", plain, &tmp, 800).unwrap();
+    assert_eq!(
+        confident.matches("SLICE (").count(),
+        1,
+        "a confident answer must not spend budget on a second body: {confident}"
+    );
+
+    let widened = cmd_brief_from_loc("verify_token", &low, &tmp, 800).unwrap();
+    assert_eq!(
+        widened.matches("SLICE (").count(),
+        2,
+        "the low-confidence brief should slice the ranked candidates too: {widened}"
+    );
+    assert!(
+        widened.contains("SLICE (src/auth.rs:1):") && widened.contains("SLICE (src/session.rs:1):"),
+        "got: {widened}"
+    );
+    assert_eq!(
+        widened.matches("SIG (").count(),
+        1,
+        "only the primary candidate earns a signature block: {widened}"
+    );
+    assert!(widened.len() <= 800 * 4, "budget blown: {}", widened.len());
+    let _ = fs::remove_dir_all(&tmp);
+}

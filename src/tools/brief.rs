@@ -438,117 +438,163 @@ pub fn cmd_brief_from_loc_opts(
         return Ok(out);
     }
 
-    // Parse first ranked `file -> sym1@line, ...` entry
-    let first_line = loc_out.lines().find(|l| l.contains(" -> "));
-    if let Some(line) = first_line {
-        let (file_s, syms_s) = line.split_once(" -> ").unwrap();
-        let Some(file_p) = crate::security::resolve_contained_index_path(repo_root, file_s.trim())
-        else {
-            return Ok(out);
-        };
-        let picked = pick_best_brief_sym(syms_s, goal);
-        let mut target_lines: Vec<usize> = syms_s
-            .split(',')
-            .filter_map(|s| {
-                s.trim()
-                    .rsplit_once('@')
-                    .and_then(|(_, ln)| ln.trim().parse::<usize>().ok())
-            })
-            .collect();
-        if let Some((_, best_ln)) = picked {
-            if let Some(pos) = target_lines.iter().position(|&ln| ln == best_ln) {
-                target_lines.remove(pos);
-                target_lines.insert(0, best_ln);
-            }
+    // Ranked `file -> sym1@line, ...` entries. One slice is the whole point when the
+    // answer is confident: the ranker put the edit there, so spending the budget on a
+    // second body buys nothing. When it is not (`-- low conf`), the marker has already
+    // told the caller to widen, and the numbers are why: on the 245 queries where it
+    // fires, the single slice holds the edited lines `6.1%` of the time and the first
+    // three candidates' slices `15.1%` -- the same order of gain as reading ranks 2-10
+    // instead of trusting rank 1. Extra candidates get a body and not a signature,
+    // because the LOC block above already lists their symbol names; `zincos sig` is one
+    // call away if the body still misses.
+    let widen = loc_out.contains("-- low conf");
+    let mut emitted = 0usize;
+    for line in loc_out.lines().filter(|l| l.contains(" -> ")) {
+        if out.len() + 120 >= max_bytes {
+            break;
         }
-        if file_p.is_file() && out.len() < max_bytes {
-            let mut slice_emitted = false;
-            // 1. Surgical lean slice around the highest-relevance symbol for `goal`
-            if let Some((label, mut ln)) = picked {
-                // For C/C++ implementation files, prefer the actual definition over an early forward-declaration prototype (`;`).
-                let is_c_impl = matches!(
-                    file_p.extension().and_then(|e| e.to_str()),
-                    Some("c" | "cc" | "cpp" | "cxx")
-                );
-                if is_c_impl {
-                    if let Ok(raw_c) = fs::read_to_string(&file_p) {
-                        let c_lines: Vec<&str> = raw_c.lines().collect();
-                        if let Some(cur_l) = c_lines.get(ln.saturating_sub(1)) {
-                            if cur_l.trim().ends_with(';') {
-                                // First check if `syms_s` already lists a later occurrence of `label` without `;`.
-                                let mut better_ln: Option<usize> = None;
-                                for (idx_l, l) in c_lines.iter().enumerate() {
-                                    let cand_ln = idx_l + 1;
-                                    if cand_ln == ln {
-                                        continue;
-                                    }
-                                    let lt = l.trim();
-                                    if lt.ends_with(';')
-                                        || lt.starts_with("//")
-                                        || lt.starts_with('*')
-                                    {
-                                        continue;
-                                    }
-                                    if let Some((_, def_name, _)) = extract_def_pub(l, Lang::C) {
-                                        if def_name == label {
-                                            better_ln = Some(cand_ln);
-                                            break;
-                                        }
-                                    }
-                                }
-                                if let Some(b_ln) = better_ln {
-                                    ln = b_ln;
+        if emitted > 0 && !widen {
+            break;
+        }
+        let Some((file_s, syms_s)) = line.split_once(" -> ") else {
+            continue;
+        };
+        let primary = emitted == 0;
+        if emit_brief_candidate(
+            &mut out, goal, repo_root, file_s, syms_s, max_bytes, concise, primary,
+        ) {
+            emitted += 1;
+        }
+        if emitted >= BRIEF_MAX_CANDIDATES {
+            break;
+        }
+    }
+
+    Ok(out)
+}
+
+/// How many candidates a low-confidence brief may slice. Three is where the measured
+/// gain flattens relative to the budget: the first three candidates' bodies cover the
+/// edited lines `15.10%` of the time against `11.02%` for two and `6.12%` for one.
+const BRIEF_MAX_CANDIDATES: usize = 3;
+
+/// Appends the slice (and, for the primary candidate, the signature block) of one
+/// `file -> sym1@line, ...` entry. Returns whether a slice was written.
+#[allow(clippy::too_many_arguments)]
+fn emit_brief_candidate(
+    out: &mut String,
+    goal: &str,
+    repo_root: &Path,
+    file_s: &str,
+    syms_s: &str,
+    max_bytes: usize,
+    concise: bool,
+    with_sig: bool,
+) -> bool {
+    let Some(file_p) = crate::security::resolve_contained_index_path(repo_root, file_s.trim())
+    else {
+        return false;
+    };
+    if !file_p.is_file() || out.len() >= max_bytes {
+        return false;
+    }
+    let picked = pick_best_brief_sym(syms_s, goal);
+    let mut target_lines: Vec<usize> = syms_s
+        .split(',')
+        .filter_map(|s| {
+            s.trim()
+                .rsplit_once('@')
+                .and_then(|(_, ln)| ln.trim().parse::<usize>().ok())
+        })
+        .collect();
+    if let Some((_, best_ln)) = picked {
+        if let Some(pos) = target_lines.iter().position(|&ln| ln == best_ln) {
+            target_lines.remove(pos);
+            target_lines.insert(0, best_ln);
+        }
+    }
+    let mut slice_emitted = false;
+    if let Some((label, mut ln)) = picked {
+        // For C/C++ implementation files, prefer the actual definition over an early
+        // forward-declaration prototype (`;`).
+        let is_c_impl = matches!(
+            file_p.extension().and_then(|e| e.to_str()),
+            Some("c" | "cc" | "cpp" | "cxx")
+        );
+        if is_c_impl {
+            if let Ok(raw_c) = fs::read_to_string(&file_p) {
+                let c_lines: Vec<&str> = raw_c.lines().collect();
+                if let Some(cur_l) = c_lines.get(ln.saturating_sub(1)) {
+                    if cur_l.trim().ends_with(';') {
+                        let mut better_ln: Option<usize> = None;
+                        for (idx_l, l) in c_lines.iter().enumerate() {
+                            let cand_ln = idx_l + 1;
+                            if cand_ln == ln {
+                                continue;
+                            }
+                            let lt = l.trim();
+                            if lt.ends_with(';') || lt.starts_with("//") || lt.starts_with('*') {
+                                continue;
+                            }
+                            if let Some((_, def_name, _)) = extract_def_pub(l, Lang::C) {
+                                if def_name == label {
+                                    better_ln = Some(cand_ln);
+                                    break;
                                 }
                             }
                         }
-                    }
-                }
-                if let Ok(slice) = extract_from_line(&file_p, ln, label, true, None, Some(goal)) {
-                    let header = format!("\nSLICE ({file_s}:{ln}):\n");
-                    let trunc = "\n...[truncated]\n";
-                    let rem = max_bytes.saturating_sub(out.len() + header.len());
-                    let cap = if concise {
-                        rem.min(600usize.saturating_sub(header.len()))
-                    } else {
-                        rem
-                    };
-                    if cap > 80 {
-                        out.push_str(&header);
-                        if slice.len() <= cap {
-                            out.push_str(&slice);
-                        } else {
-                            let body_cap = cap.saturating_sub(trunc.len());
-                            let cut = truncate_at_line_boundary(&slice, body_cap);
-                            out.push_str(cut);
-                            out.push_str(trunc);
+                        if let Some(b_ln) = better_ln {
+                            ln = b_ln;
                         }
-                        slice_emitted = true;
                     }
                 }
             }
-            // 2. Compact signatures (monotonic when fitting; target-hoisted + divider only if truncated)
-            if (!concise || !slice_emitted) && out.len() + 120 < max_bytes {
-                if let Ok(raw_sig) = cmd_sig_opts(&file_p, true) {
-                    let header = format!("\nSIG ({file_s}):\n");
-                    let trunc = "\n...[truncated]\n";
-                    let rem = max_bytes.saturating_sub(out.len() + header.len());
-                    let sig = reorder_sig_by_targets(&raw_sig, &target_lines, rem);
-                    if rem > 80 && !sig.is_empty() {
-                        out.push_str(&header);
-                        if sig.len() <= rem {
-                            out.push_str(&sig);
-                        } else {
-                            let body_cap = rem.saturating_sub(trunc.len());
-                            let cut = truncate_at_line_boundary(&sig, body_cap);
-                            out.push_str(cut);
-                            out.push_str(trunc);
-                        }
-                    }
+        }
+        if let Ok(slice) = extract_from_line(&file_p, ln, label, true, None, Some(goal)) {
+            let header = format!("\nSLICE ({file_s}:{ln}):\n");
+            let trunc = "\n...[truncated]\n";
+            let rem = max_bytes.saturating_sub(out.len() + header.len());
+            let cap = if concise {
+                rem.min(600usize.saturating_sub(header.len()))
+            } else {
+                rem
+            };
+            if cap > 80 {
+                out.push_str(&header);
+                if slice.len() <= cap {
+                    out.push_str(&slice);
+                } else {
+                    let body_cap = cap.saturating_sub(trunc.len());
+                    let cut = truncate_at_line_boundary(&slice, body_cap);
+                    out.push_str(cut);
+                    out.push_str(trunc);
+                }
+                slice_emitted = true;
+            }
+        }
+    }
+    // Compact signatures for the primary candidate only: a secondary candidate's symbol
+    // names are already in the LOC block, so its budget is better spent on a body.
+    if with_sig && (!concise || !slice_emitted) && out.len() + 120 < max_bytes {
+        if let Ok(raw_sig) = cmd_sig_opts(&file_p, true) {
+            let header = format!("\nSIG ({file_s}):\n");
+            let trunc = "\n...[truncated]\n";
+            let rem = max_bytes.saturating_sub(out.len() + header.len());
+            let sig = reorder_sig_by_targets(&raw_sig, &target_lines, rem);
+            if rem > 80 && !sig.is_empty() {
+                out.push_str(&header);
+                if sig.len() <= rem {
+                    out.push_str(&sig);
+                } else {
+                    let body_cap = rem.saturating_sub(trunc.len());
+                    let cut = truncate_at_line_boundary(&sig, body_cap);
+                    out.push_str(cut);
+                    out.push_str(trunc);
                 }
             }
         }
     }
-    Ok(out)
+    slice_emitted
 }
 
 fn floor_char_boundary(s: &str, max_len: usize) -> usize {

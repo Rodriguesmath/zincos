@@ -23,7 +23,11 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
         return Err("unsupported file type".to_string());
     };
     let lines: Vec<&str> = raw.lines().collect();
-    let mut out = format!("{} {}L [sig]\n", target.display(), lines.len());
+    let mut out = format!(
+        "{} {}L [sig]\n",
+        crate::tools::display_path(target),
+        lines.len()
+    );
     let mut i = 0;
     let mut brace_depth: usize = 0;
     let mut cur_impl: Option<(String, usize)> = None;

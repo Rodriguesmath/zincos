@@ -22,9 +22,17 @@ pub fn cmd_map(
         let raw = fs::read_to_string(target).map_err(|e| format!("read:{e}"))?;
         let Some(lang) = detect_lang_pub(target) else {
             let lines = raw.lines().count();
-            return Ok(format!("{} {}L (no-lang)\n", target.display(), lines));
+            return Ok(format!(
+                "{} {}L (no-lang)\n",
+                crate::tools::display_path(target),
+                lines
+            ));
         };
-        let mut out = format!("{} {}L\n", target.display(), raw.lines().count());
+        let mut out = format!(
+            "{} {}L\n",
+            crate::tools::display_path(target),
+            raw.lines().count()
+        );
         let mut count = 0;
         // The range is what tells a caller whether reading this symbol is 3 lines or 300,
         // and it comes from the same scanner that built the index rather than a guess.

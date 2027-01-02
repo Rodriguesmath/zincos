@@ -408,6 +408,22 @@ pub fn with_zero_hit_hint(out: String) -> String {
     }
 }
 
+/// The spelling of a path that a caller can paste back into the next command.
+///
+/// `LOC:` addresses files repo-relative (`sympy/simplify/cse_main.py`), so the `SLICE` and
+/// `SIG` banners must use that same spelling. They printed the absolute path they were
+/// handed, which meant one answer carried two names for one file and the usable one was
+/// the shorter: a model had to strip a workspace prefix before it could ask for the symbol
+/// it had just been shown. Relative to the current directory when the file is under it,
+/// absolute otherwise, so nothing is lost when the index sits outside the tree.
+pub fn display_path(p: &Path) -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|d| p.strip_prefix(&d).ok().map(|r| r.display().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
 /// What to do when nothing matched, named once so the text answer, the JSON answer and the
 /// daemon cannot drift on it. `--json` drops every `-- ` line, which left a JSON caller
 /// with `"results": []` and no next step -- the same silence the hint exists to break.

@@ -132,8 +132,8 @@ use extract::{hint_filter_lines, slice_lines};
 #[cfg(test)]
 pub use loc::head_probe;
 pub use loc::{
-    cmd_loc, cmd_loc_mem, cmd_loc_ram, confidence_from_answer, loc_json, with_zero_hit_hint,
-    LocOpts, RamScratch,
+    cmd_loc, cmd_loc_mem, cmd_loc_ram, confidence_from_answer, display_path, loc_json,
+    with_zero_hit_hint, LocOpts, RamScratch,
 };
 #[cfg(test)]
 use loc::{extract_traceback_frames, has_test_intent};

@@ -106,3 +106,17 @@ fn the_json_answer_carries_the_symbols_the_text_answer_shows() {
         loc_json("q", mixed)
     );
 }
+
+/// One answer, one spelling. `LOC:` is repo-relative, and the `SLICE`/`SIG` banners under
+/// it used the absolute path they were handed -- so a model had to strip a workspace
+/// prefix before it could ask for the symbol it had just been shown.
+#[test]
+fn a_path_is_spelled_the_way_the_caller_can_paste_it_back() {
+    let cwd = std::env::current_dir().expect("cwd");
+    assert_eq!(display_path(&cwd.join("src/main.rs")), "src/main.rs");
+    // Relative input is already a paste-backable spelling; do not re-root it.
+    assert_eq!(display_path(Path::new("src/main.rs")), "src/main.rs");
+    // Outside the working directory there is no shorter correct spelling.
+    let outside = Path::new("/zz-not-under-cwd/f.rs");
+    assert_eq!(display_path(outside), "/zz-not-under-cwd/f.rs");
+}

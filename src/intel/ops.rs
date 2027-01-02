@@ -329,7 +329,7 @@ pub fn cmd_anchor(spec: &str) -> Result<String, String> {
         if occ == 1 {
             return Ok(format!(
                 "{}#{}-{} [unique]\n{}\n",
-                p.display(),
+                crate::tools::display_path(p),
                 s + 1,
                 e + 1,
                 cand
@@ -339,7 +339,7 @@ pub fn cmd_anchor(spec: &str) -> Result<String, String> {
     let cand = lines[s..=e].join("\n");
     Ok(format!(
         "{}#{}-{} [ambiguous]\n{}\n",
-        p.display(),
+        crate::tools::display_path(p),
         s + 1,
         e + 1,
         cand

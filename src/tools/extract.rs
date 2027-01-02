@@ -673,7 +673,7 @@ fn extract_range(
         .collect();
     let mut out = format!(
         "{}#{s}-{e}{}\n",
-        p.display(),
+        crate::tools::display_path(p),
         format_tags(lean, slice_var, hint, truncated)
     );
     out.push_str(&render_block(&block, lang, lean, slice_var, hint));
@@ -740,7 +740,7 @@ pub(super) fn extract_from_line(
     };
     let mut out = format!(
         "{}#{eff_start}-{header_end} ({label}){}\n",
-        p.display(),
+        crate::tools::display_path(p),
         format_tags(lean, slice_var, hint, was_truncated)
     );
     out.push_str(&rendered);

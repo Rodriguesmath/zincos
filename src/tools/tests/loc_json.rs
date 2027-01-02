@@ -1,5 +1,5 @@
 use super::*;
-use crate::tools::loc::confidence_estimate;
+use crate::tools::loc::{confidence_estimate, ZERO_HIT_HINT};
 
 /// The estimate existed only inside the `-- low conf` line, and `--json` drops every
 /// `-- ` line: the surface that a program reads got a boolean where a person got a
@@ -27,6 +27,16 @@ fn a_hit_with_no_scores_reports_no_estimate_instead_of_a_default() {
     assert!(json.contains("\"p\":null"), "{json}");
     assert!(json.contains("\"low_conf\":false"), "{json}");
     assert_eq!(confidence_from_answer("0hit\n"), None);
+    // The text answer tells the caller what to do next; JSON said `[]` and stopped.
+    assert!(json.contains("\"hint\":"), "{json}");
+    // Escaped in JSON, so compare the stable head rather than the quoted tail.
+    assert!(json.contains("no term matched the index"), "{json}");
+    assert!(ZERO_HIT_HINT.contains("zincos g"), "{ZERO_HIT_HINT}");
+    let hit = loc_json("q", "a.rs\t1.0\n");
+    assert!(
+        !hit.contains("hint"),
+        "a real answer carries no hint: {hit}"
+    );
 }
 
 /// One candidate is a saturated margin, not a missing one: `loc -n 1` still has an answer,

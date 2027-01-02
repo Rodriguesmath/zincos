@@ -344,8 +344,18 @@ pub fn loc_json(query: &str, out: &str) -> String {
         Some(p) => format!("{p:.4}"),
         None => "null".to_string(),
     };
+    // An empty result is where a caller most needs advice and where the text answer's
+    // `-- ` line used to be the only route to it.
+    let hint = if items.is_empty() {
+        format!(
+            ",\"hint\":\"{}\"",
+            crate::cli::args::json_esc(ZERO_HIT_HINT)
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"p\":{p},\"low_conf\":{}}}",
+        "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"p\":{p},\"low_conf\":{}{hint}}}",
         crate::cli::args::json_esc(query),
         items.join(","),
         scored.join(","),
@@ -358,11 +368,16 @@ pub fn loc_json(query: &str, out: &str) -> String {
 /// exist"; the hint names the next step instead.
 pub fn with_zero_hit_hint(out: String) -> String {
     if out.trim() == "0hit" {
-        format!("{out}-- no term matched the index; try `zincos g \"<pattern>\"`\n")
+        format!("{out}-- {ZERO_HIT_HINT}\n")
     } else {
         out
     }
 }
+
+/// What to do when nothing matched, named once so the text answer, the JSON answer and the
+/// daemon cannot drift on it. `--json` drops every `-- ` line, which left a JSON caller
+/// with `"results": []` and no next step -- the same silence the hint exists to break.
+pub const ZERO_HIT_HINT: &str = "no term matched the index; try `zincos g \"<pattern>\"`";
 
 pub fn cmd_loc(
     goal: &str,

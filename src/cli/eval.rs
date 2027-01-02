@@ -3,28 +3,44 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-pub(crate) fn cmd_init(target: &str, print_only: bool) -> Result<String, String> {
-    let file = match target {
+/// Which file an agent actually reads. The snippet is the same for all of them: the
+/// instruction only has to reach the model, and the tool surface behind it does not
+/// change with the client. `AGENTS.md` is the shared one (vibe, codex, cursor agents).
+pub(crate) fn init_file_for(target: &str) -> Result<&'static str, String> {
+    Ok(match target {
         "claude" => "CLAUDE.md",
         "gemini" => "GEMINI.md",
-        _ => return Err("usage: zincos init claude|gemini [--print]".to_string()),
-    };
+        "vibe" | "codex" | "cursor" | "agents" | "generic" => "AGENTS.md",
+        "copilot" => ".github/copilot-instructions.md",
+        _ => return Err(
+            "usage: zincos init <claude|gemini|vibe|codex|cursor|agents|generic|copilot> [--print]"
+                .to_string(),
+        ),
+    })
+}
+
+pub(crate) fn cmd_init(target: &str, print_only: bool) -> Result<String, String> {
+    let file = init_file_for(target)?;
     const SNIPPET: &str = "\n<!-- zincos -->\n\
 ## Code Navigation (Zincos)\n\
 Prefer `zincos` to cut token usage:\n\
 - `zincos b .` builds the index under `.git/zincos/idx` (incremental + co-change history).\n\
-- `zincos brief \"<goal>\" -b 1500` one-shot briefing (loc + lean slice + sig) to cut turns.\n\
-- `zincos loc \"<goal>\" [-i idx] [-n 5]` localizes files and ranked symbols.\n\
-- **Skip `zincos loc`/`brief` if the prompt/traceback already gives an exact `file:line`** — jump straight to that slice to avoid extra turns.\n\
+- `zincos loc \"<goal>\" [-n 5]` localizes files and ranked symbols (`path -> f:sym@line, ...`).\n\
+- `zincos x <file:sym>` reads one symbol and `zincos sig <file>` lists signatures; both print the span (`L246-253`), so page only that window instead of the file.\n\
+- `zincos x <file:LINE>` on a line you already know answers `# inside f:<name> L<a-b>` — use `:a` to read the whole body.\n\
+- `zincos brief \"<goal>\" -b 1500` one-shot briefing (loc + lean slice + sig) to cut turns. `zincos m <dir>` maps a module tree.\n\
+- **Skip `loc`/`brief` if the prompt/traceback already gives an exact `file:line`** — jump straight to that slice to avoid extra turns.\n\
+- If `loc` prints `-- low conf` or `0hit`, fall back to `zincos g` (literal) or `zincos g --code` (bounded regex).\n\
 - For giant files (>1,000 lines), use `zincos sig --compact <file>` or `zincos x <file:sym> --lean` before paging (supports `Type::method`, `Class.method`, `[kind:]sym[@line][#occ]`, and `--file <p> --sym <s>`).\n\
-- `zincos sig <file>` shows signatures without bodies (Rust `impl`, C/C++ `.h`/`.hpp` typedefs & prototypes).\n\
-- `zincos f [--hidden] [-a|--all] [--glob pat] <pat> [dir ...]` finds repo-relative file paths; `zincos g [-l|-c|-w|-s|-a|-E|--no-trunc|--code|--hidden] [-C n] [--glob p] <pat> [dir ...]` searches literals or bounded regex (`(...)`/`(?:...)`/`{m,n}`/`\\b`).\n\
-- If `loc` prints `-- low conf`, fall back to `zincos g`.\n\
+- `zincos f [--hidden] [-a|--all] [--glob pat] <pat> [dir ...]` finds repo-relative file paths.\n\
 <!-- /zincos -->\n";
     if print_only {
         return Ok(SNIPPET.trim_start().to_string());
     }
     let path = Path::new(file);
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+    }
     let existing = fs::read_to_string(path).unwrap_or_default();
     if existing.contains("<!-- zincos -->") {
         return Ok(format!("{file}: already initialized\n"));
@@ -271,9 +287,10 @@ pub(crate) fn subcommand_help(cmd: &str) -> Option<&'static str> {
              Print node/edge/file/size statistics for the index."
         }
         "init" => {
-            "usage: zincos init claude|gemini [--print]\n\
+            "usage: zincos init <claude|gemini|vibe|codex|cursor|agents|generic|copilot> [--print]\n\
              \n\
-             Append (or print) Zincos agent instructions for CLAUDE.md or GEMINI.md."
+             Append (or print) Zincos agent instructions for the file that agent reads\n\
+             (CLAUDE.md, GEMINI.md, AGENTS.md, .github/copilot-instructions.md)."
         }
         "serve" => {
             "usage: zincos serve [-i idx] [--stdio | --sock <path> [--idle-sec n] | --batch <file> [--threads n]]\n\
@@ -337,7 +354,7 @@ pub(crate) fn print_help() {
          zincos sem-impact <sym> [--depth d] [--format json]    semantic graph blast radius\n\
          zincos cf <target> [-d depth] [-i idx]                 counterfactual blast radius + blind spots\n\
          zincos temporal <path> [-n limit] [-i idx]             co-change + hist tokens + recent commits\n\
-         zincos init claude|gemini [--print]                    agent instruction snippet\n\
+         zincos init <claude|gemini|vibe|codex|agents|...> [--print]  agent instruction snippet\n\
          zincos serve [-i idx] --stdio|--sock p|--batch f       RAM-resident JSONL server\n\
          zincos mcp [-i idx]                                    MCP JSON-RPC 2.0 server (stdio)\n\
          zincos eval <cases.jsonl> [-i idx]                     local localization benchmark\n\

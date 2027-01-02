@@ -522,6 +522,15 @@ fn json_and_eval_helpers_work() {
     let snip = super::cmd_init("claude", true).unwrap();
     assert!(snip.contains("<!-- zincos -->") && snip.contains("zincos loc"));
     assert!(super::cmd_init("unknown", true).is_err());
+    // Every agent reads a different file, and the pointer must reach the one it reads.
+    assert_eq!(crate::eval::init_file_for("claude").unwrap(), "CLAUDE.md");
+    assert_eq!(crate::eval::init_file_for("vibe").unwrap(), "AGENTS.md");
+    assert_eq!(crate::eval::init_file_for("codex").unwrap(), "AGENTS.md");
+    assert_eq!(
+        crate::eval::init_file_for("copilot").unwrap(),
+        ".github/copilot-instructions.md"
+    );
+    assert!(crate::eval::init_file_for("").is_err());
 }
 
 #[test]

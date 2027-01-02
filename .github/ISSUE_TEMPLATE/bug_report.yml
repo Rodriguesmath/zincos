@@ -1,0 +1,110 @@
+name: Bug report
+description: A command answered wrongly, crashed, or refused a surface it documents.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One report, one failure. A reproduction that runs against a small repository — or against
+        this one — is worth more than any amount of prose.
+
+        Do not paste secrets, private source, or a working exploit. Security reports go to
+        [SECURITY.md](https://github.com/Rodriguesmath/zincos/blob/main/SECURITY.md), not here.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The answer you got, verbatim, and what you expected instead.
+      placeholder: |
+        `zincos loc "session token verification" -n 3` printed 0hit on a repository where `grep -rn "verify_token"` finds three call sites.
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact command
+      description: The whole line, including flags, the working directory, and the index path if you passed `-i`.
+      render: shell
+      placeholder: |
+        cd ~/src/myproject
+        zincos b
+        zincos loc "session token verification" -n 3 -i .git/zincos/idx
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: zincos version
+      description: Output of `zincos --version`.
+      placeholder: zincos 1.7.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      description: Linux and Windows are supported. macOS is not, and a report against it will be closed.
+      options:
+        - Linux (x86_64)
+        - Linux (aarch64)
+        - Windows (x86_64)
+        - Other (state it below)
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `zincos doctor`
+      description: If available in your version — paste it whole. If the subcommand does not exist yet, write `not available` and state the toolchain instead.
+      render: shell
+      placeholder: |
+        not available (1.7.0 has no doctor)
+        rustc --version: rustc 1.101.0
+    validations:
+      required: false
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What the same command should have printed, and how you know — a test, a stack trace, or a file you read.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Repository shape and build details
+      description: |
+        Approximate file count and language mix, whether the tree is a git repository, whether it is a
+        monorepo, and the index files present (`.git/zincos/idx`, `idx.inv`, `idx.bnd`). If you built
+        with `--release`, say so; if the index was built by an older version, say that too.
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Additional output
+      description: Stderr, `RUST_BACKTRACE=1` output, or a `zincos check -- <cmd>` report. Redact paths you do not want public.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I ran `zincos --help` and the command exists as I spelled it.
+          required: true
+        - label: I rebuilt the index (`zincos b -f`) and the failure survived.
+          required: false
+        - label: This is not a security report.
+          required: true

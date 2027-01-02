@@ -1,0 +1,84 @@
+name: Feature request
+description: Propose a command, flag, answer change, or benchmark addition.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This project is `std` only, with zero external crates and no network access, and it is
+        deliberately small. A proposal that adds a dependency, a macOS build leg, or a second way to
+        ask the same question will be declined on those grounds alone.
+
+        Read `docs/ROADMAP.md` first: the seven open gaps are already listed there, and a proposal
+        that moves one of them forward is the easiest to accept.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The failure you hit, in the terms the tool already uses. Not the feature you want — the thing that made you want it.
+      placeholder: |
+        `zincos ctx` on a 6k-file monorepo packs the same six files every time, so the pack is useless after the first read in a session.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: The smallest behavior change that fixes it, with the exact command line or MCP tool call you would use afterwards.
+      render: shell
+      placeholder: |
+        zincos ctx "..." --seen <file>
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      description: Which surface changes. Answer text that agents parse is covered by `docs/SEMVER.md`.
+      options:
+        - CLI command or flag
+        - Answer text or line format
+        - MCP tool (name, schema, or behavior)
+        - Index format (`Z2C`, `.inv`, `.bnd`, `.sem`)
+        - Benchmark, script, or measurement
+        - Documentation
+        - Build, CI, or release
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence or measurement
+      description: |
+        What number would move, and by how much, on what corpus with what `n`. A replayable command
+        from `bench_out/` or `scripts/` is ideal. If you have not measured, say so — say how it would
+        be measured instead.
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: The workaround available today (`zincos g`, `zincos f`, plain `rg`), and why it is not enough.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints
+      options:
+        - label: This needs no external crate (`Cargo.lock` keeps exactly one package).
+          required: true
+        - label: This works on both Linux and Windows.
+          required: true
+        - label: This does not require network access at runtime.
+          required: true
+        - label: If this changes answer text, I have read `docs/SEMVER.md` and state whether it is breaking.
+          required: false

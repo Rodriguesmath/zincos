@@ -26,7 +26,7 @@ cargo build --release --locked        # target/release/zincos
 
 ## Gates
 
-Every pull request must pass these five, in this order, on your machine before it is opened:
+Every pull request must pass these six, in this order, on your machine before it is opened:
 
 ```bash
 cargo fmt --all --check
@@ -34,11 +34,16 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 bash scripts/check_invariants.sh
 python3 scripts/smoke_surfaces.py     # needs target/release/zincos: cargo build --release --locked
+python3 scripts/perf_gate.py --gate   # order-of-magnitude latency/build regressions only
 ```
 
 `smoke_surfaces.py` runs one plausible call per command against this repository and fails when a call
 exits non-zero without being a documented refusal. It asserts nothing about the content — it is the
 floor. If your change adds or renames a command or a flag, add its case there in the same PR.
+
+`perf_gate.py` is a smoke alarm, not a benchmark: its budgets are ten times the measured
+value, so it fails when a fast path is lost or a per-query scan appears, not when a shared
+runner is noisy. CI runs it on Linux only, because a Windows runner's timing is not comparable.
 
 CI additionally parses every `docs/figures/*.svg` and runs `cargo check --locked` on 1.88.
 

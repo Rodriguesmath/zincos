@@ -31,6 +31,9 @@ jobs:
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Performance gate (order-of-magnitude regressions only)
+        if: runner.os == 'Linux'
+        run: python3 scripts/perf_gate.py --gate
       - name: Validate SVG figures
         run: |
           python3 -c '

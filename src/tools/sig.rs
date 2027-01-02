@@ -15,6 +15,12 @@ pub fn cmd_sig(target: &Path) -> Result<String, String> {
 /// Signature extractor with optional `--compact` minification (H132),
 /// Go struct field folding >15 fields (H136), and TS/JS union folding >5 branches (H137).
 pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
+    if target.is_dir() {
+        return Err(format!(
+            "is a directory; `zincos sig` lists one file, `zincos m {}` maps a tree",
+            target.display()
+        ));
+    }
     if !target.is_file() {
         return Err(format!("not found: {}", target.display()));
     }

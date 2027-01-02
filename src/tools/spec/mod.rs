@@ -211,6 +211,16 @@ pub(crate) fn parse_target_spec(
     }
 
     if single_colons.is_empty() {
+        // A directory is not a malformed selector: it is a wrapper of files, and the tool that
+        // answers about a directory is `m`. A usage line leaves the caller to guess that.
+        let as_path = base_dir
+            .map(|b| b.join(spec))
+            .unwrap_or_else(|| std::path::PathBuf::from(spec));
+        if as_path.is_dir() {
+            return Err(format!(
+                "is a directory, not a spec; `zincos m {spec}` maps it, `zincos sig <file>` lists one file"
+            ));
+        }
         return Err(
             "usage: zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint <goal>]"
                 .to_string(),

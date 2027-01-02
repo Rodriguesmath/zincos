@@ -469,7 +469,7 @@ fn main() -> ExitCode {
             let mut failed = false;
             for f in files {
                 if let Err(e) = security::validate_cli_path(&cwd, Path::new(f)) {
-                    eprintln!("E:{f}:{e}");
+                    eprintln!("E:{f}: {e}");
                     failed = true;
                     continue;
                 }
@@ -491,7 +491,7 @@ fn main() -> ExitCode {
                         used += out.len();
                     }
                     Err(e) => {
-                        eprintln!("E:{f}:{e}");
+                        eprintln!("E:{f}: {e}");
                         failed = true;
                     }
                 }

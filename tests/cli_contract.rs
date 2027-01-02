@@ -692,3 +692,28 @@ fn the_first_loc_in_a_git_repo_builds_the_index_instead_of_failing() {
     assert!(err.contains("no index at nope.idx"), "{out}{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A directory is the most common wrong argument, and neither tool used to say what to run
+/// instead: `x` answered a usage line and `sig` answered `not found`, which is false.
+#[test]
+fn a_directory_argument_names_the_tool_that_takes_one() {
+    let scratch = std::env::temp_dir().join(format!("zincos_dir_arg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("pkg")).unwrap();
+    std::fs::write(scratch.join("pkg/a.rs"), "pub fn a() {}\n").unwrap();
+
+    let (code, _out, err) = run(&scratch, &["x", "pkg"]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("is a directory, not a spec") && err.contains("zincos m pkg"),
+        "{err}"
+    );
+
+    let (code, _out, err) = run(&scratch, &["sig", "pkg"]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("is a directory") && err.contains("zincos m pkg"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

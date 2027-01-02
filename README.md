@@ -57,7 +57,7 @@ This is not a tagline added on top of the work; it is where the measurements wer
 - **Turns, not only tokens.** `zincos brief` collapses `loc + slice + sig` into one response, and the stateful MCP `DeltaEnvelope` sends only what changed since the previous turn: `+27.1%` tokens saved, `−8` calls, `100%` coverage on the 9-task agent-economy bench.
 - **Determinism is an AIX feature.** A caller cannot cache or A/B against output that drifts. Same index plus same query yields the same bytes, checked bit-for-bit (`diff = 0/850` on `django`), with `0` external crates and `0` LLM calls in the path.
 - **Errors address the caller.** `E:path not found: <path>` and `0hit` followed by the next command exist because a model handed an empty string either stops or guesses. The CLI, the daemon and MCP return the same text, and [`tests/loc_parity.rs`](tests/loc_parity.rs) fails the build when they stop agreeing.
-- **Two surfaces, one contract.** The 16 MCP tools and the CLI answer identically, so a caller does not have to know which one it reached.
+- **Two surfaces, one contract.** The 18 MCP tools and the CLI answer identically, so a caller does not have to know which one it reached.
 
 The rules that follows from, stated so a new surface can be checked against them. Each one was a defect that shipped, and each is now held by [`tests/aix_contract.rs`](tests/aix_contract.rs):
 
@@ -94,7 +94,7 @@ This repository is organized around four explicit research questions:
 | **C1** | **Deterministic hybrid ranker (`ZINV3` + `DQP` + `PPR` + Repo Memory)** combining 3-field BM25F, $q$-log IDF, entity/IDF probes, confidence-gated graph expansion, and commit decay memory. | [`src/intel/`](src/intel/mod.rs), [`src/graph/`](src/graph/mod.rs), [`src/tools/`](src/tools/mod.rs) | SWE-bench Full **`59.50% / 85.48% / 91.33%`**, MRR **`0.7043`**, `+4.27pp @1` ($p=1.10\times10^{-10}$). |
 | **C2** | **Hypothesis-driven experimental ledger (`H001–H174`)** documenting both accepted mechanisms and falsified hypotheses (including negative ablations). | [`docs/hypotheses_150.md`](docs/hypotheses_150.md), [`bench_out/audit_report.md`](bench_out/audit_report.md) | 6 sealed Full `n=2294` checkpoints (`e3adbe0 → v240`) + paired McNemar logs. |
 | **C3** | **Peer-review token evaluation protocol** with exact `tiktoken/cl100k_base` counts, equal hard token budgets, Wilcoxon signed-rank, Bonferroni correction, Cliff's $\delta$, bootstrap 95% CI, and scale stratification. | [`scripts/bench_vs_rg.py`](scripts/bench_vs_rg.py), [`bench_out/token_eval_vs_rg.jsonl`](bench_out/token_eval_vs_rg.jsonl) | `n=282`, `Any@5k`: **`81.2%` vs `2.5%`** (`+222/-0`), Entry **`18.8×`**, $\delta=+0.9919$. |
-| **C4** | **Zero-dependency RAM-resident runtime & MCP server** (`ZBND1` atomic `tmp+rename()`, Unix `mmap`, `FlatInv3`, `serve --batch`, `zincos mcp`). | [`src/serve/`](src/serve/mod.rs), [`src/main.rs`](src/main.rs) | Full 2,294 batch in **`1.03s` (PGO)**; Django `0.364s` (`diff=0/850`); 16 MCP tools. |
+| **C4** | **Zero-dependency RAM-resident runtime & MCP server** (`ZBND1` atomic `tmp+rename()`, Unix `mmap`, `FlatInv3`, `serve --batch`, `zincos mcp`). | [`src/serve/`](src/serve/mod.rs), [`src/main.rs`](src/main.rs) | Full 2,294 batch in **`1.03s` (PGO)**; Django `0.364s` (`diff=0/850`); 18 MCP tools. |
 
 ---
 
@@ -148,7 +148,7 @@ flowchart LR
         CLI["CLI\nloc · ctx · sig · x · g · f"]
         STDIO["serve --stdio / --sock\nJSONL (~0.97ms MISS, 16µs HIT)"]
         BATCH["serve --batch --threads N\nstd::thread::scope"]
-        MCP["zincos mcp\nJSON-RPC 2.0 (16 tools)"]
+        MCP["zincos mcp\nJSON-RPC 2.0 (18 tools)"]
     end
 
     SRC --> SCAN --> GRAPH --> BND
@@ -415,7 +415,7 @@ zincos mcp [-i idx]                                               # MCP JSON-RPC
 zincos init claude|gemini [--print] | eval <cases.jsonl>          # agent rules / local self-eval
 ```
 
-**MCP configuration (`mcpServers`)** — exposes 16 tools (`zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_sig`, `zincos_extract`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, `zincos_find`, `zincos_memory`, `zincos_counterfactual`, `zincos_temporal`, `zincos_relations`, `zincos_explain`, `zincos_sem_impact`, `zincos_session`) with unified `repo` precedence (`explicit repo > session > error`), `sid` stateful sessions, `files_only`/`count`/`hidden`/`regex` on `zincos_grep`, and `paths`/`hidden` on `zincos_find` (`zincos_sem_impact` queries the `<idx>.sem` semantic graph; `zincos_impact` remains git-diff impact):
+**MCP configuration (`mcpServers`)** — exposes 18 tools (`zincos_map`, `zincos_brief`, `zincos_loc`, `zincos_ctx`, `zincos_sig`, `zincos_extract`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, `zincos_find`, `zincos_memory`, `zincos_counterfactual`, `zincos_temporal`, `zincos_relations`, `zincos_explain`, `zincos_sem_impact`, `zincos_session`, `zincos_diagnose`) with unified `repo` precedence (`explicit repo > session > error`), `sid` stateful sessions, `files_only`/`count`/`hidden`/`regex` on `zincos_grep`, and `paths`/`hidden` on `zincos_find` (`zincos_sem_impact` queries the `<idx>.sem` semantic graph; `zincos_impact` remains git-diff impact):
 
 ```json
 { "mcpServers": { "zincos": { "command": "zincos", "args": ["mcp"] } } }

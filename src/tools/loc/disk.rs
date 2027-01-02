@@ -588,7 +588,7 @@ pub(super) fn cmd_loc_inner(
             .take(20)
             .filter(|&&(_, s)| s >= top_score * 0.8)
             .count();
-        let cascade_thresh = opts.casc_thresh.unwrap_or(0.96);
+        let cascade_thresh = opts.casc_thresh.unwrap_or(super::policy::CASCADE_THRESH);
         let cascaded = opts.cascade.is_some() && top_score < cascade_thresh;
         let eff_limit = if cascaded {
             opts.cascade.unwrap()

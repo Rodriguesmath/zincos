@@ -39,13 +39,32 @@ fn a_hit_with_no_scores_reports_no_estimate_instead_of_a_default() {
     );
 }
 
-/// One candidate is a saturated margin, not a missing one: `loc -n 1` still has an answer,
-/// and `anchor_confidence` is defined for it. Zero-scored neighbours are the case that is
-/// genuinely uncalibrated, and they take the same saturated path the fit uses.
+/// One score has no margin to calibrate against, and the fit's margin term saturates:
+/// reporting from it would turn `loc -n 1` into a claim of certainty about a list the
+/// caller truncated. No estimate is the honest answer; so is a zero-scored neighbour.
 #[test]
-fn a_single_candidate_uses_the_saturated_margin() {
-    let p = confidence_from_answer("a.rs\t1.5000\n").expect("one score is still an answer");
-    assert!((p - confidence_estimate(1.5, 999.0)).abs() < 1e-6);
-    let q = confidence_from_answer("a.rs\t1.5000\nb.rs\t0.0000\n").expect("zero is not a margin");
-    assert!((q - p).abs() < 1e-6);
+fn one_candidate_is_no_margin_and_so_no_estimate() {
+    assert_eq!(confidence_from_answer("a.rs\t1.5000\n"), None);
+    assert_eq!(confidence_from_answer("a.rs\t1.5000\nb.rs\t0.0000\n"), None);
+    let two = confidence_from_answer("a.rs\t1.5000\nb.rs\t0.7500\n").expect("a real margin");
+    assert!((two - confidence_estimate(1.5, 2.0)).abs() < 1e-6, "{two}");
+}
+
+/// `--json` asks the coarse backend, which never prints the marker, so reading
+/// `low_conf` off the marker text made it a field that could only be false. It now
+/// applies the same threshold the text path prints, on the same number.
+#[test]
+fn the_json_flag_agrees_with_the_marker_it_cannot_read() {
+    let below = loc_json("q", "a.rs\t0.9000\nb.rs\t0.7500\n");
+    assert!(below.contains("\"low_conf\":true"), "{below}");
+    let above = loc_json("q", "a.rs\t1.0627\nb.rs\t0.9937\n");
+    assert!(above.contains("\"low_conf\":false"), "{above}");
+    // The marker's own wording wins when it is there: it also fires on a zero-term
+    // match, which no score threshold can see.
+    let zero_term = loc_json(
+        "q",
+        "a.rs\t2.5000\n-- low conf (0 term match); try zincos g\n",
+    );
+    assert!(zero_term.contains("\"low_conf\":true"), "{zero_term}");
+    assert!(!zero_term.contains("low conf"), "{zero_term}");
 }

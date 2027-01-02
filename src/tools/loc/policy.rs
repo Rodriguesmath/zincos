@@ -33,6 +33,10 @@ pub(super) const W_SHARP: (f32, f32, f32) = (0.65, 0.25, 0.10);
 /// Channel weights for a flat `inv` distribution.
 pub(super) const W_FLAT: (f32, f32, f32) = (0.50, 0.35, 0.15);
 /// Score awarded to a path the issue names verbatim.
+/// Below this top score the fine answer says so and the brief widens. Named because the
+/// threshold was repeated at each call site and the JSON surface has to apply the same
+/// rule the text surface prints -- two spellings of one number drift into two answers.
+pub(super) const CASCADE_THRESH: f32 = 0.96;
 pub(super) const HINT_EXACT: f32 = 0.18;
 /// Score awarded to a near-miss path (4-gram Jaccard, then substring).
 pub(super) const HINT_NEAR: f32 = 0.04;

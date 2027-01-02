@@ -315,10 +315,11 @@ pub fn confidence_from_answer(out: &str) -> Option<f32> {
             .and_then(|(_, s)| s.trim().parse::<f32>().ok())
     });
     let top = numbers.next()?;
-    match numbers.next() {
-        Some(second) if second > 0.0 => Some(confidence_estimate(top, top / second)),
-        _ => Some(confidence_estimate(top, 999.0)),
-    }
+    // A single score has no margin, and the fit's margin term saturates: `-n 1` would
+    // report `p=1.0000` off a list the caller deliberately truncated. No margin is "no
+    // estimate", which is the one answer worse to get wrong than to omit.
+    let second = numbers.next()?;
+    (second > 0.0).then(|| confidence_estimate(top, top / second))
 }
 
 /// The machine-readable `loc` answer: ranked paths, their scores, the calibrated hit
@@ -340,6 +341,14 @@ pub fn loc_json(query: &str, out: &str) -> String {
             Err(_) => scored.push("null".to_string()),
         }
     }
+    let top_score = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("zconf=") && !l.starts_with("-- "))
+        .find_map(|l| {
+            l.split_once('\t')
+                .and_then(|(_, s)| s.trim().parse::<f32>().ok())
+        });
     let p = match confidence_from_answer(out) {
         Some(p) => format!("{p:.4}"),
         None => "null".to_string(),
@@ -354,12 +363,15 @@ pub fn loc_json(query: &str, out: &str) -> String {
     } else {
         String::new()
     };
+    // `--json` answers from the coarse backend, which never prints the marker, so
+    // `out.contains("-- low conf")` was a field that could only ever be false. The same
+    // rule the text path prints is applied to the same number instead.
+    let low = out.contains("-- low conf") || top_score.is_some_and(|t| t < policy::CASCADE_THRESH);
     format!(
-        "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"p\":{p},\"low_conf\":{}{hint}}}",
+        "{{\"query\":\"{}\",\"results\":[{}],\"scores\":[{}],\"p\":{p},\"low_conf\":{low}{hint}}}",
         crate::cli::args::json_esc(query),
         items.join(","),
-        scored.join(","),
-        out.contains("-- low conf")
+        scored.join(",")
     )
 }
 

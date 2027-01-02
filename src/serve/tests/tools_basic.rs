@@ -1252,7 +1252,9 @@ fn zincos_map_answers_with_pasteable_repo_relative_rows() {
         &idx,
         &format!(
             r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_map","arguments":{{"dir":"pkg","limit":5,"repo":"{}"}}}}}}"#,
-            root.display()
+            // A Windows path is full of backslashes, and a JSON string that carries them raw
+            // is a parse error rather than a repo.
+            crate::cli::args::json_esc(&root.display().to_string())
         ),
     )
     .unwrap();

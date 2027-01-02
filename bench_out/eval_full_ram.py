@@ -41,6 +41,7 @@ def main():
     ap.add_argument("--save", default=None, help="Optional JSONL output path")
     ap.add_argument("--rebuild", action="store_true", help="Force rebuild of all 12 ZBND1 indexes")
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 6), help="Parallel repo workers")
+    ap.add_argument("--n", type=int, default=10, help="Candidates requested per query (coverage/token frontier)")
     args = ap.parse_args()
 
     IDX_DIR.mkdir(parents=True, exist_ok=True)
@@ -62,9 +63,31 @@ def main():
     if built:
         print(f"Built {built} ZBND1 indexes in {time.perf_counter()-t_build:.2f}s")
 
+    def indexed_gold(repo):
+        """Gold paths that the HEAD index can actually serve, mapped to themselves.
+
+        The screen indexes each repo at HEAD but grades against `a/` paths from
+        `base_commit`. A file renamed between the two (sklearn turned `ridge.py`
+        into `_ridge.py`) cannot be returned by *any* ranker, so scoring it as a
+        miss measures the harness, not the tool. Presence is a plain substring
+        test over the bundle: no false negatives, and a false positive would only
+        count the case as answerable, which is the pessimistic direction.
+        """
+        bnd = pathlib.Path(f"{IDX_DIR / repo.replace('/', '__')}.bnd")
+        golds = sorted({g for r in by_repo[repo] for g in GOLD_RE.findall(r["patch"])})
+        if not bnd.is_file() or not golds:
+            return set(golds)
+        pat = subprocess.run(
+            ["grep", "-aoF", "-f", "-", str(bnd)],
+            input="\n".join(golds) + "\n", capture_output=True, text=True,
+        ).stdout
+        present = set(pat.splitlines())
+        return {g for g in golds if g in present}
+
     def eval_one_repo(repo):
         slug = repo.replace("/", "__")
         idx = str(IDX_DIR / slug)
+        servable = indexed_gold(repo)
         local_rows = []
         proc = subprocess.Popen([args.bin, "serve", "-i", idx, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         proc.stdin.write('{"cmd":"ping"}\n')
@@ -72,11 +95,11 @@ def main():
         proc.stdout.readline()
         for r in by_repo[repo]:
             gold = sorted(set(GOLD_RE.findall(r["patch"])))
-            req = json.dumps({"cmd": "loc", "q": r["problem_statement"], "n": 10, "coarse": True}) + "\n"
+            req = json.dumps({"cmd": "loc", "q": r["problem_statement"], "n": args.n, "coarse": True}) + "\n"
             proc.stdin.write(req)
             proc.stdin.flush()
             resp = json.loads(proc.stdout.readline())
-            top = resp["out"].splitlines()[:10] if resp.get("ok") else []
+            top = resp["out"].splitlines()[:args.n] if resp.get("ok") else []
             ranks = [top.index(g) + 1 if g in top else 0 for g in gold]
             local_rows.append({
                 "instance_id": r["instance_id"],
@@ -84,6 +107,8 @@ def main():
                 "gold_files": gold,
                 "top10_files": top,
                 "ranks_of_gold": ranks,
+                "servable_gold": sorted(g for g in gold if g in servable),
+                "answerable": any(g in servable for g in gold),
                 "cited_in_issue": is_cited(r["problem_statement"], gold),
                 "latency_ms": resp.get("ms", 0.0),
             })
@@ -113,13 +138,15 @@ def main():
         vals = [v for v in r["ranks_of_gold"] if v > 0]
         return min(vals) if vals else 999
 
+    n_all = len(out_rows)
+    out_rows = [r for r in out_rows if r["answerable"]]
     n = len(out_rows)
     a1 = sum(1 for r in out_rows if best_rank(r) <= 1) / n
     a5 = sum(1 for r in out_rows if best_rank(r) <= 5) / n
     a10 = sum(1 for r in out_rows if best_rank(r) <= 10) / n
     mrr = sum(1.0 / best_rank(r) if best_rank(r) <= 10 else 0.0 for r in out_rows) / n
     avg_q = sum(r["latency_ms"] for r in out_rows) / n
-    print(f"=== FULL 2294 RAM EVAL (n={n}, wall={wall:.2f}s, srv_avg={avg_q:.2f}ms/q) ===")
+    print(f"=== FULL 2294 RAM EVAL (n={n} answerable, {n_all - n} unservable, wall={wall:.2f}s, srv_avg={avg_q:.2f}ms/q) ===")
     print(f"  Any@1={a1*100:.2f}%  Any@5={a5*100:.2f}%  Any@10={a10*100:.2f}%  MRR@10={mrr:.4f}")
     for tier, pred in (("cited", lambda r: r["cited_in_issue"]), ("uncited", lambda r: not r["cited_in_issue"])):
         sub = [r for r in out_rows if pred(r)]

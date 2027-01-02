@@ -97,7 +97,14 @@ def covers(spans_, hunks_):
 
 
 def anchor(row, fine, data):
-    """(covered_at_rank1, covered_anywhere) or None when the patch has no hunks."""
+    """(list_at_rank1, covered_anywhere) or None when the patch has no hunks.
+
+    `list_at_rank1` is the top candidate's *symbol list* covering a hunk, not the one body
+    the brief prints: with five symbols in hand, some of them covering is a different --
+    and much easier -- claim than the one symbol `pick_best_brief_sym` chooses being the
+    right one. `pick_at_rank1` measures the second, and the gap between them is the
+    headroom in the pick rather than in the ranking.
+    """
     h = hunks(data[row["instance_id"]]["patch"])
     rows = delivered(fine.get(row["instance_id"], ""))
     if not h or not rows:
@@ -187,7 +194,10 @@ def pick_best_brief_sym(syms_s, goal):
                 score += 2
         if score > 0 and kind == "f":
             score += 1
-        if best is None or score > best[2] or (score == best[2] and line < best[1]):
+        # Ties keep the one `loc` printed first, which is its own relevance order -- the
+        # Rust keeps the first it sees, and adding a line-order tie-break here would hide
+        # a divergence between this mirror and the shipped picker.
+        if best is None or score > best[2]:
             best = (label, line, score)
     return (best[0], best[1]) if best else None
 
@@ -200,6 +210,38 @@ def delivered_raw(out):
         if m:
             rows.append((m.group(1), m.group(2).strip()))
     return rows
+
+
+def pick_at_rank1(row, fine, data):
+    """Does the body `brief` would slice from the top candidate hold a hunk?
+
+    Same span rule as `anchor`, but only for the symbol `pick_best_brief_sym` picks. The
+    difference between this and `list@1` is what the picker is worth.
+    """
+    h = hunks(data[row["instance_id"]]["patch"])
+    rows = delivered_raw(fine.get(row["instance_id"], ""))
+    if not h or not rows:
+        return 0
+    path, syms_s = rows[0]
+    hk = h.get(path)
+    if not hk:
+        return 0
+    picked = pick_best_brief_sym(syms_s, data[row["instance_id"]]["problem_statement"])
+    if picked is None:
+        return 0
+    spans_ = dict((name, (start, end)) for (name, (start, end)) in
+                  zip((n for n, _ in syms_of(syms_s)), spans(syms_of(syms_s))))
+    span = spans_.get(picked[0])
+    if span is None:
+        return 0
+    start, end = span
+    return int(any((end is None and h0 >= start) or (end is not None and start < h1 and h0 < end)
+                   for h0, h1 in hk))
+
+
+def syms_of(syms_s):
+    """`f:name@line, ...` -> [(name, line)] in delivered order."""
+    return [(n, int(x)) for n, x in SYM_RE.findall(syms_s)]
 
 
 def brief_slice_holds(row, fine, data, k):
@@ -343,7 +385,7 @@ def main():
         fine = {json.loads(l)["instance_id"]: json.loads(l)["out"] for l in open(fine_path) if l.strip()}
 
     xs, ys, is_holdout = [], [], []
-    first_hits = list_hits = 0
+    first_hits = list_hits = picked_hits = 0
     chars = 0
     for row in rows:
         got = anchor(row, fine, data)
@@ -352,6 +394,7 @@ def main():
         first, anywhere = got
         first_hits += first
         list_hits += anywhere
+        picked_hits += pick_at_rank1(row, fine, data)
         chars += len(fine.get(row["instance_id"], ""))
         scores = row["top10_scores"]
         if len(scores) < 2 or not scores[0] or not scores[1]:
@@ -362,7 +405,8 @@ def main():
 
     n = len(rows)
     print(f"delivered answer, {n} answerable queries")
-    print(f"  anchor@1    = {first_hits / n * 100:5.2f}%")
+    print(f"  list@1      = {first_hits / n * 100:5.2f}%   (some delivered symbol covers)")
+    print(f"  pick@1      = {picked_hits / n * 100:5.2f}%   (the one body brief slices)")
     print(f"  anchor@list = {list_hits / n * 100:5.2f}%")
     print(f"  cost        = {chars / n / 4:.0f} tokens/query (loc lines only)")
 

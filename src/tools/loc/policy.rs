@@ -42,6 +42,10 @@ pub(super) const HINT_JACCARD: f32 = 0.45;
 /// that trades tokens for the thing an agent acts on, the edit anchor. Measured on the
 /// 2197 answerable SWE-bench queries, anchor in the first file / in the list:
 ///
+/// The `first` column is the whole delivered list of the top candidate covering a hunk,
+/// not one body: with five names in hand, *some* of them covering is the easy claim. The
+/// one body `brief` prints covers `19.53%`, so the picker — not this cap — owns that gap.
+///
 /// | cap | first | list | tokens | tokens per anchor point past the previous row |
 /// | --: | ----: | ---: | -----: | ---------------------------------------------: |
 /// | 2   | 49.84% | 77.56% | 192 | — |

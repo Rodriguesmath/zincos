@@ -611,3 +611,43 @@ fn a_map_row_counts_the_names_it_did_not_print() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A rename is the case that made `impact` useless: the call sites are in the file that
+/// changed, and the file-level BFS skips anything in the changed set on purpose. The removed
+/// definition names the call sites that no longer compile.
+#[test]
+fn impact_names_the_symbol_a_rename_orphaned() {
+    let dir = std::env::temp_dir().join(format!("zincos_impact_rename_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), INITIAL_LIB).unwrap();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    assert!(git(&["init"]), "git init required");
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test User"]);
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+
+    let idx = dir.join("idx");
+    let (code, out, err) = run(&dir, &["b", ".", "-o", idx.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    std::fs::write(dir.join("src/lib.rs"), RENAMED_LIB).unwrap();
+    let (code, out, err) = run(&dir, &["impact", "-i", idx.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("SYM:src/lib.rs:1 helper_v2 <- src/lib.rs:6 (was helper)"),
+        "the orphaned call site must be named: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const INITIAL_LIB: &str =
+    "pub fn helper(x: u32) -> u32 {\n    x + 1\n}\n\npub fn caller() -> u32 {\n    helper(1)\n}\n";
+const RENAMED_LIB: &str = "pub fn helper_v2(x: u32) -> u32 {\n    x + 1\n}\n\npub fn caller() -> u32 {\n    helper(1)\n}\n";

@@ -278,10 +278,321 @@ pub fn cmd_impact_from_bytes(
             }
         }
     }
+    // Symbol-level impact: the file BFS above starts from whole files and skips anything in
+    // the changed set, which is exactly the case a rename creates -- every call site is in
+    // the file that was renamed, so the answer to "what did this break" was `0 IMP`.
+    let hunks = changed_hunk_lines(inferred_root.as_deref(), git_args);
+    if !hunks.is_empty() {
+        let touched = touched_symbols(&g, inferred_root.as_deref(), &hunks);
+        if !touched.rows.is_empty() {
+            let sites = reference_sites(inferred_root.as_deref(), &touched);
+            for (idx, (path, line, name)) in touched.rows.iter().enumerate() {
+                let mut row = format!("SYM:{path}:{line} {name}");
+                let empty: Vec<String> = Vec::new();
+                let mut refs: Vec<String> = sites.get(name).cloned().unwrap_or_default();
+                // A renamed symbol's call sites still spell the name the diff removed, and
+                // those are exactly the lines the caller has to fix.
+                for (alias_idx, old) in &touched.aliases {
+                    if *alias_idx != idx {
+                        continue;
+                    }
+                    for r in sites.get(old).map(|v| v.as_slice()).unwrap_or(&empty) {
+                        refs.push(format!("{r} (was {old})"));
+                    }
+                }
+                refs.sort();
+                refs.dedup();
+                if !refs.is_empty() {
+                    let shown = refs.len().min(3);
+                    row.push_str(" <- ");
+                    row.push_str(&refs[..shown].join(", "));
+                    if refs.len() > shown {
+                        row.push_str(&format!(" +{}", refs.len() - shown));
+                    }
+                }
+                out.push_str(&row);
+                out.push('\n');
+            }
+        }
+    }
     if out.lines().count() == 1 {
         out.push_str("IMP:0\n");
     }
     Ok(out)
+}
+
+/// Most symbols one diff will be detailed for; past this the list stops being an answer.
+const MAX_IMPACT_SYMS: usize = 8;
+
+/// `name` as a whole word: `norm_clamped_z` must not answer for `norm_clamped_z_renamed`.
+fn mentions_word(text: &str, name: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut from = 0usize;
+    while let Some(pos) = text[from..].find(name) {
+        let start = from + pos;
+        let end = start + name.len();
+        let before_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let after_ok = end >= bytes.len() || !is_ident_byte(bytes[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Where each changed name is mentioned in the repository, by literal search.
+///
+/// The scan graph records imports and definitions, not calls, so "who calls this" has no
+/// answer inside the index -- and a rename is precisely when the caller needs it. The name
+/// itself is the evidence, it costs one pass over the tree, and it works on every language.
+fn reference_sites(
+    root: Option<&Path>,
+    touched: &Touched,
+) -> std::collections::HashMap<String, Vec<String>> {
+    let mut sites: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let Some(root) = root else {
+        return sites;
+    };
+    let mut names: Vec<&str> = touched
+        .rows
+        .iter()
+        .map(|(_, _, n)| n.as_str())
+        .chain(touched.aliases.iter().map(|(_, n)| n.as_str()))
+        .filter(|n| n.len() >= 4)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    if names.is_empty() {
+        return sites;
+    }
+    let opts = crate::grep::GrepOpts {
+        word: true,
+        code_only: true,
+        collect_matches: true,
+        per_file: 4,
+        ..Default::default()
+    };
+    let Ok(gout) = crate::grep::cmd_grep_in_repo(root, root, &names.join("|"), &[], &opts) else {
+        return sites;
+    };
+    let mut file_lines: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for m in &gout.matches {
+        let lines = file_lines.entry(m.path.clone()).or_insert_with(|| {
+            fs::read_to_string(root.join(&m.path))
+                .map(|t| t.lines().map(str::to_string).collect())
+                .unwrap_or_default()
+        });
+        let Some(text) = lines.get(m.line.saturating_sub(1)) else {
+            continue;
+        };
+        for name in &names {
+            if !mentions_word(text, name) {
+                continue;
+            }
+            // The definition line is not a call site.
+            if touched
+                .rows
+                .iter()
+                .any(|(p, l, n)| n == name && p == &m.path && *l as usize == m.line)
+            {
+                continue;
+            }
+            sites
+                .entry(name.to_string())
+                .or_default()
+                .push(format!("{}:{}", m.path, m.line));
+        }
+    }
+    for v in sites.values_mut() {
+        v.sort();
+        v.dedup();
+    }
+    sites
+}
+
+/// The new-side lines each file's hunks touch, from `git diff -U0`.
+///
+/// `impact` asked git only for file names, so it could say which files changed but not which
+/// symbols did -- and the symbol is what a caller acts on when a rename breaks its call sites.
+fn changed_hunk_lines(
+    root: Option<&Path>,
+    git_args: &[&str],
+) -> std::collections::BTreeMap<String, Vec<DiffHunk>> {
+    let mut cmd = Command::new("git");
+    if let Some(root) = root {
+        cmd.current_dir(root);
+    }
+    cmd.arg("diff").arg("-U0").arg("--no-color");
+    cmd.args(git_args);
+    let Ok(output) = cmd.output() else {
+        return std::collections::BTreeMap::new();
+    };
+    if !output.status.success() {
+        return std::collections::BTreeMap::new();
+    }
+    parse_hunk_lines(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// One `@@` block: the lines the diff added (with their new numbers) and the text it removed.
+struct DiffHunk {
+    added: Vec<(usize, String)>,
+    removed: Vec<String>,
+}
+
+/// `+++ b/path` names the file; `@@ -a,b +c,d @@` says the new side starts at `c` for `d`;
+/// the `+` lines that follow are the added ones, and their text is the only exact statement
+/// of what changed -- the index is from before the edit, so a lookup by line number can name
+/// the symbol that used to be there. Removed lines are kept because a rename's call sites
+/// still spell the old name.
+fn parse_hunk_lines(diff: &str) -> std::collections::BTreeMap<String, Vec<DiffHunk>> {
+    let mut out: std::collections::BTreeMap<String, Vec<DiffHunk>> =
+        std::collections::BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut next_line = 0usize;
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            current = Some(rest.trim().replace('\\', "/"));
+            continue;
+        }
+        if line.starts_with("+++ ") {
+            // A deleted file has `+++ /dev/null`, which names no path to map symbols onto.
+            current = None;
+            continue;
+        }
+        if line.starts_with("--- ") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            next_line = rest
+                .split(' ')
+                .find(|p| p.starts_with('+'))
+                .and_then(|plus| plus.trim_start_matches('+').split(',').next()?.parse().ok())
+                .unwrap_or(0);
+            if let Some(path) = &current {
+                out.entry(path.clone()).or_default().push(DiffHunk {
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                });
+            }
+            continue;
+        }
+        let Some(paths) = current.as_ref().and_then(|p| out.get_mut(p)) else {
+            continue;
+        };
+        let Some(hunk) = paths.last_mut() else {
+            continue;
+        };
+        if let Some(text) = line.strip_prefix('+') {
+            if next_line > 0 {
+                hunk.added.push((next_line, text.to_string()));
+            }
+            next_line += 1;
+            continue;
+        }
+        if let Some(text) = line.strip_prefix('-') {
+            hunk.removed.push(text.to_string());
+            continue;
+        }
+        if line.starts_with('\\') {
+            continue;
+        }
+        next_line += 1;
+    }
+    out
+}
+
+/// The symbols a diff touched, plus the names a rename left behind.
+struct Touched {
+    rows: Vec<(String, u32, String)>,
+    /// `(row index, old name)`: the diff removed a definition in this row's hunk.
+    aliases: Vec<(usize, String)>,
+}
+
+/// The symbols a diff touched, from the added lines themselves.
+///
+/// An added definition names itself; a changed body line belongs to the declaration above it,
+/// which is the closest the index can say without reindexing the tree mid-answer.
+fn touched_symbols(
+    g: &Graph,
+    root: Option<&Path>,
+    hunks: &std::collections::BTreeMap<String, Vec<DiffHunk>>,
+) -> Touched {
+    let mut rows: Vec<(String, u32, String)> = Vec::new();
+    let mut aliases: Vec<(usize, String)> = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, u32, String)> =
+        std::collections::BTreeSet::new();
+    for (path, hs) in hunks {
+        let lang = root
+            .map(|r| r.join(path))
+            .as_deref()
+            .and_then(crate::scan::detect_lang_pub);
+        let mut syms: Vec<&crate::graph::Node> = g
+            .nodes
+            .iter()
+            .filter(|n| n.path == *path && n.kind != crate::graph::Kind::File)
+            .collect();
+        syms.sort_by_key(|n| n.line);
+        for hunk in hs {
+            let mut row_idx: Option<usize> = None;
+            for (ln, text) in &hunk.added {
+                let ln = *ln as u32;
+                if let Some((_, name, _)) = lang.and_then(|l| crate::scan::extract_def_pub(text, l))
+                {
+                    let row = (path.clone(), ln, name);
+                    if seen.insert(row.clone()) {
+                        rows.push(row);
+                    }
+                    row_idx = Some(rows.len() - 1);
+                    continue;
+                }
+                if let Some(n) = syms.iter().rev().find(|n| n.line <= ln) {
+                    // The index was built before this edit, so the declaration it names may
+                    // have moved. A symbol whose declaration is not at its indexed line is a
+                    // guess, and a wrong name in an impact report is worse than no name.
+                    let declared = root
+                        .map(|r| r.join(&n.path))
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .and_then(|t| {
+                            t.lines()
+                                .nth(n.line as usize - 1)
+                                .map(|l| l.contains(&n.name))
+                        })
+                        .unwrap_or(false);
+                    if !declared {
+                        continue;
+                    }
+                    let row = (n.path.clone(), n.line, n.name.clone());
+                    if seen.insert(row.clone()) {
+                        rows.push(row);
+                    }
+                    row_idx = Some(rows.len() - 1);
+                }
+            }
+            // A definition removed in the hunk that added one is a rename, and the call sites
+            // of the old name are the work the caller still has to do.
+            for text in &hunk.removed {
+                let Some((_, old, _)) = lang.and_then(|l| crate::scan::extract_def_pub(text, l))
+                else {
+                    continue;
+                };
+                if let Some(idx) = row_idx {
+                    if rows[idx].2 != old {
+                        aliases.push((idx, old));
+                    }
+                }
+            }
+        }
+    }
+    rows.truncate(MAX_IMPACT_SYMS);
+    aliases.retain(|(idx, _)| *idx < rows.len());
+    Touched { rows, aliases }
 }
 
 fn rebuild_idx_if_git(idx_path: &Path, repo_root: &Path) -> bool {

@@ -138,7 +138,11 @@ pub(super) fn handle_session_tool<S: RamStore>(
                     let ledger = session.ledger.summary();
                     let (cc_entries, cc_bytes, cc_hits) = session.comp_cache.stats();
                     Ok(format!(
-                        "SESSION runtime_version={} protocol_version=2024-11-05 generation={} seq={} ledger(entries={} bytes_delivered={} bytes_saved={} queries={}) comp_cache(entries={} bytes={} hits={}) low_conf_streak={} accounted_bytes={} evictions={}\n",
+                        // `initialize` answers in the caller's protocol (2025-06-18 for a
+                        // client that can read `structuredContent`, 2024-11-05 otherwise), so
+                        // a fixed date here read as a contradiction: the handshake and the
+                        // status agreed on nothing. The field names what the server speaks.
+                        "SESSION runtime_version={} protocol_version=2025-06-18,2024-11-05 generation={} seq={} ledger(entries={} bytes_delivered={} bytes_saved={} queries={}) comp_cache(entries={} bytes={} hits={}) low_conf_streak={} accounted_bytes={} evictions={}\n",
                         env!("CARGO_PKG_VERSION"),
                         active_gen,
                         session.next_seq.0,

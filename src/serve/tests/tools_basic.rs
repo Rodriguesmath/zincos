@@ -940,7 +940,7 @@ fn mcp_session_status_and_reset_work() {
     );
     assert!(
         status_default.contains(&format!("runtime_version={}", env!("CARGO_PKG_VERSION")))
-            && status_default.contains("protocol_version=2024-11-05")
+            && status_default.contains("protocol_version=2025-06-18,2024-11-05")
             && status_default.contains(&format!("generation={}", session.generation))
             && status_default.contains("queries=3")
             && status_default.contains("comp_cache(entries=2")

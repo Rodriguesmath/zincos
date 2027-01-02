@@ -6,3 +6,5 @@ bench_out/bins/
 bench_out/data/
 __pycache__/
 *.pyc
+# benchmark artifacts (34MB of index copies and logs); never tracked
+bench_out/semantic_graph/

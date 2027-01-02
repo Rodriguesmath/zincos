@@ -181,6 +181,7 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                     }
                 }
                 "zincos_sig"
+                | "zincos_map"
                 | "zincos_anchor"
                 | "zincos_diagnose"
                 | "zincos_grep"
@@ -227,7 +228,7 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                     | "zincos_relations"
                     | "zincos_explain"
                     | "zincos_sem_impact" => tools_graph::handle_graph_tool(tool, &mut ctx),
-                    "zincos_sig" | "zincos_extract" | "zincos_anchor" => {
+                    "zincos_sig" | "zincos_extract" | "zincos_anchor" | "zincos_map" => {
                         tools_files::handle_file_tool(tool, &mut ctx)
                     }
                     "zincos_grep" | "zincos_find" | "zincos_memory" | "zincos_diagnose" => {

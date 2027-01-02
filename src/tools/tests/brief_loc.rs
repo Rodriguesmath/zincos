@@ -596,3 +596,20 @@ fn a_low_confidence_brief_slices_more_than_one_candidate() {
     assert!(widened.len() <= 800 * 4, "budget blown: {}", widened.len());
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// The cut-off summary names directories, not files, so prefixing it would invent a path.
+#[test]
+fn map_rows_take_the_repo_relative_prefix_and_the_summary_does_not() {
+    let out = "args.rs: parse_build_args (+2)\n+106 more in 17 dirs: tests/fixtures 25\n";
+    let relabeled = crate::tools::relabel_map_paths(out, "src/cli/");
+    assert!(
+        relabeled.starts_with("src/cli/args.rs: parse_build_args (+2)\n"),
+        "got:{relabeled}"
+    );
+    assert!(
+        relabeled.contains("\n+106 more in 17 dirs"),
+        "got:{relabeled}"
+    );
+    // Mapping the root itself needs no prefix.
+    assert_eq!(crate::tools::relabel_map_paths(out, "."), out);
+}

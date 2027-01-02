@@ -39,6 +39,7 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
     assert!(
         list.contains("zincos_loc")
             && list.contains("zincos_sig")
+            && list.contains("zincos_map")
             && list.contains("zincos_extract")
             && list.contains("\"delta\"")
             && list.contains("\"id\":\"abc\"")
@@ -1223,4 +1224,42 @@ fn mcp_diagnose_prunes_a_log_and_names_the_frames() {
     );
     assert!(!resp.contains("RUST_BACKTRACE"), "got: {resp}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// `zincos_map` is the orientation call, and the only one that needs no index: the model
+/// asks it before it knows any name to search for. Its rows must be spelled the way
+/// `zincos_extract` reads them back, or the answer cannot be used without editing.
+#[test]
+fn zincos_map_answers_with_pasteable_repo_relative_rows() {
+    let mut ram = None;
+    let mut session = SessionState::new("mcp-map");
+    let root = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_map_{}", std::process::id())),
+    );
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("pkg")).unwrap();
+    fs::write(root.join("pkg/entry.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        root.join("pkg/logic.rs"),
+        "pub fn collect_spans() {}\npub fn merge_spans() {}\n",
+    )
+    .unwrap();
+    let idx = root.join(".zincos/idx");
+
+    let out = mcp_handle_line(
+        &mut ram,
+        &mut session,
+        &idx,
+        &format!(
+            r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"zincos_map","arguments":{{"dir":"pkg","limit":5,"repo":"{}"}}}}}}"#,
+            root.display()
+        ),
+    )
+    .unwrap();
+    assert!(
+        out.contains("pkg/logic.rs: collect_spans,merge_spans"),
+        "{out}"
+    );
+    assert!(out.contains("pkg/entry.rs"), "{out}");
+    let _ = fs::remove_dir_all(&root);
 }

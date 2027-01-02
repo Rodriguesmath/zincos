@@ -355,6 +355,56 @@ pub(super) fn handle_file_tool<S: RamStore>(
                 Ok(combined)
             }
         }
+        "zincos_map" => {
+            let dir = match opt_str(args, "dir") {
+                Ok(Some(d)) => d,
+                Ok(None) => ".",
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            };
+            let limit = match opt_usize(args, "limit", 60) {
+                Ok(v) => v,
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            };
+            let budget = match opt_usize(args, "budget", 0) {
+                Ok(0) => None,
+                Ok(v) => Some(v),
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            };
+            let explicit_repo = match parse_explicit_repo_arg(args) {
+                Ok(r) => r,
+                Err((true, e)) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+                Err((false, e)) => return ToolDispatch::Early(mcp_tool_result(id, &e, true)),
+            };
+            let (_, map_root) = match resolve_mcp_repo_for_tool(
+                idx_path,
+                session,
+                explicit_repo.as_deref(),
+                &[PathBuf::from(dir)],
+            ) {
+                Ok(pair) => pair,
+                Err(e) => return ToolDispatch::Early(mcp_tool_result(id, &e, true)),
+            };
+            let (abs, rel) =
+                match crate::grep::resolve_contained_target(&map_root, &map_root, Path::new(dir)) {
+                    Ok(v) => v,
+                    Err(e) => return ToolDispatch::Early(mcp_tool_result(id, &e, true)),
+                };
+            if !abs.exists() {
+                return ToolDispatch::Early(mcp_tool_result(
+                    id,
+                    &format!("not found: {dir}"),
+                    true,
+                ));
+            }
+            session.ledger.record_query();
+            crate::tools::cmd_map(&abs, limit, budget).map(|out| {
+                if abs.is_dir() {
+                    crate::tools::relabel_map_paths(&out, &rel)
+                } else {
+                    out
+                }
+            })
+        }
         "zincos_anchor" => {
             let target = match req_str(args, "target") {
                 Ok(s) => s,

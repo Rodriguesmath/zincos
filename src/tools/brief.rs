@@ -673,6 +673,31 @@ fn floor_char_boundary(s: &str, max_len: usize) -> usize {
     i
 }
 
+/// Spell a map's rows repo-relative, so they paste straight into `x`/`sig`.
+///
+/// `m src/cli` prints `args.rs` because it maps the directory it was given; every other
+/// surface addresses files from the repository root, and a caller that copies `args.rs` into
+/// `zincos x` is addressing a different file whenever the basename is not unique.
+pub fn relabel_map_paths(out: &str, dir_rel: &str) -> String {
+    let prefix = dir_rel.trim_end_matches('/');
+    if prefix.is_empty() || prefix == "." {
+        return out.to_string();
+    }
+    let mut res = String::with_capacity(out.len() + 64);
+    for line in out.lines() {
+        // The cut-off summary names directories, not files; it is already repo-relative.
+        if line.is_empty() || line.starts_with('+') {
+            res.push_str(line);
+        } else {
+            res.push_str(prefix);
+            res.push('/');
+            res.push_str(line);
+        }
+        res.push('\n');
+    }
+    res
+}
+
 /// Entry points, by the names the toolchains themselves agree on. A repo map that buries
 /// `main.rs` under `(+34)` modules has told the caller nothing about how the program starts.
 fn is_entry_path(rel: &str) -> bool {

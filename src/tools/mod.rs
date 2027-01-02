@@ -144,7 +144,10 @@ pub fn index_bytes_error(len: usize, e: &std::io::Error) -> String {
 
 #[cfg(test)]
 pub use brief::cmd_brief_from_loc;
-pub use brief::{cmd_brief, cmd_brief_from_loc_opts, cmd_impact, cmd_impact_from_bytes, cmd_map};
+pub use brief::{
+    cmd_brief, cmd_brief_from_loc_opts, cmd_impact, cmd_impact_from_bytes, cmd_map,
+    relabel_map_paths,
+};
 #[cfg(test)]
 use brief::{pick_best_brief_sym, reorder_sig_by_targets};
 pub use extract::cmd_extract;

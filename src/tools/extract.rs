@@ -228,6 +228,7 @@ pub(super) fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<
             || t.starts_with("return ")
             || t.starts_with("throw ")
             || t.starts_with("raise ")
+            || is_doc_summary_row(t)
             || line_toks.iter().any(|x| toks.contains(x));
     }
     // Preserve enclosing control-flow guards for every kept inner line.
@@ -260,6 +261,16 @@ pub(super) fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<
     let mut kept = Vec::new();
     let mut skipped = 0usize;
     for (pos, (ln, text)) in block.into_iter().enumerate() {
+        // A marker is not a line. Counting one as skipped added a phantom line to the
+        // next gap, so `...[+4L]` could stand for three real lines.
+        if ln == 0 {
+            if skipped > 0 {
+                kept.push((0, format!("...[+{skipped}L]")));
+                skipped = 0;
+            }
+            kept.push((0, text));
+            continue;
+        }
         if keep[pos] {
             if skipped > 0 {
                 kept.push((0, format!("...[+{skipped}L]")));
@@ -276,6 +287,15 @@ pub(super) fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<
     kept
 }
 
+/// A one-line docstring carries the function's contract, so a hint filter that shares no
+/// word with it must not drop it: the line already stands in for a whole prose block, and
+/// dropping it leaves the caller with code and no stated intent.
+fn is_doc_summary_row(t: &str) -> bool {
+    ["\"\"\"", "'''"]
+        .iter()
+        .any(|d| t.starts_with(d) && t.ends_with(d) && t.len() > d.len() * 2)
+}
+
 /// LLMLingua-2 + Selective Context: collapse multi-line docstrings to 1st line and monotonous runs.
 fn lean_collapse(
     rows: Vec<(usize, String)>,
@@ -286,6 +306,11 @@ fn lean_collapse(
     let mut in_doc = false;
     let mut doc_delim = "";
     let mut doc_skipped = 0usize;
+    // `"""` on a line of its own says nothing; the sentence one line below it is the
+    // function's contract. The opener is rewritten to carry that sentence, so the
+    // docstring costs one line instead of vanishing into a bare delimiter.
+    let mut doc_bare_opener: Option<(usize, String)> = None;
+    let mut doc_summary: Option<String> = None;
     let mut run_sig: Option<(usize, char)> = None;
     let mut run_count = 0usize;
     let mut run_buf: Vec<(usize, String)> = Vec::new();
@@ -314,10 +339,27 @@ fn lean_collapse(
             if in_doc {
                 if t.contains(doc_delim) {
                     in_doc = false;
+                    // The closing delimiter is elided as well; leaving it out of the
+                    // count made every `...[+NL doc]` one line short.
+                    doc_skipped += 1;
+                    if let Some((open_ln, open_text)) = doc_bare_opener.take() {
+                        let indent = &open_text[..open_text.len() - open_text.trim_start().len()];
+                        match doc_summary.take() {
+                            Some(sum) => {
+                                // The sentence rides on the opener's line number, so the
+                                // summary line joins the elided range.
+                                doc_skipped += 1;
+                                out.push((open_ln, format!("{indent}{doc_delim}{sum}{doc_delim}")));
+                            }
+                            None => out.push((open_ln, open_text)),
+                        }
+                    }
                     if doc_skipped > 0 {
                         out.push((0, format!("...[+{doc_skipped}L doc]")));
                         doc_skipped = 0;
                     }
+                } else if doc_summary.is_none() && !t.is_empty() && doc_bare_opener.is_some() {
+                    doc_summary = Some(t.to_string());
                 } else {
                     doc_skipped += 1;
                 }
@@ -328,9 +370,14 @@ fn lean_collapse(
                     flush_run(&mut out, &mut run_buf);
                     run_sig = None;
                     run_count = 0;
-                    out.push((ln, text.clone()));
+                    let bare = t == delim;
+                    if !bare {
+                        out.push((ln, text.clone()));
+                    }
                     in_doc = true;
                     doc_delim = delim;
+                    doc_summary = None;
+                    doc_bare_opener = bare.then(|| (ln, text.clone()));
                     break;
                 }
             }
@@ -366,6 +413,9 @@ fn lean_collapse(
         let _ = run_count;
     }
     flush_run(&mut out, &mut run_buf);
+    if let Some((open_ln, open_text)) = doc_bare_opener.take() {
+        out.push((open_ln, open_text));
+    }
     if doc_skipped > 0 {
         out.push((0, format!("...[+{doc_skipped}L doc]")));
     }
@@ -388,13 +438,18 @@ fn render_block(
         block.iter().map(|&(ln, t)| (ln, t.to_string())).collect()
     };
     let is_long = block.len() >= LEAN_MIN_LINES;
+    if lean {
+        // Prose first. `hint_filter_lines` keeps any line that shares a token with the
+        // goal, and a docstring shares tokens by construction -- so a 300-line docstring
+        // won every match, the filter kept its lines one by one, and the code the caller
+        // asked for was elided. Collapsing the docstring first turns it into one summary
+        // line plus `...[+NL doc]`, and the tokens the filter spends go to code.
+        rows = lean_collapse(rows, lang, is_long);
+    }
     if let Some(h) = hint {
         if !lean || is_long {
             rows = hint_filter_lines(rows, h);
         }
-    }
-    if lean {
-        rows = lean_collapse(rows, lang, is_long);
     }
     // Merge adjacent plain elision markers (`...[+aL]` followed by `...[+bL]`) so output stays compact.
     let mut merged: Vec<(usize, String)> = Vec::with_capacity(rows.len());

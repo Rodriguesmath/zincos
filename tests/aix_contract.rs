@@ -338,3 +338,96 @@ fn the_envelope_engages_delta_when_acked_and_says_why_when_not() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A docstring is prose, and prose shares the goal's words by construction. The hint
+/// filter kept every docstring line that matched a token and elided the code, so a
+/// 900-token `brief` for `sympy.solvers.solvers.solve` arrived as 60 lines of doctest
+/// examples and not one line of the body. Prose is now collapsed first: one summary line
+/// and a marker that accounts for every line it hides.
+#[test]
+fn a_long_docstring_does_not_eat_the_slice() {
+    let scratch = std::env::temp_dir().join(format!("zincos_aix_doc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("pkg")).unwrap();
+    let mut src =
+        String::from("def process(rows):\n    \"\"\"\n    Turn the rows into a table.\n\n");
+    for i in 0..40 {
+        src.push_str(&format!(
+            "    Prose line {i}: process the rows into a table, zebra.\n"
+        ));
+    }
+    src.push_str(
+        "    \"\"\"\n    out = []\n    for row in rows:\n        out.append(row.strip())\n    return out\n",
+    );
+    std::fs::write(scratch.join("pkg/flow.py"), &src).unwrap();
+    let idx = scratch.join("idx");
+    let build = Command::new(bin())
+        .args(["b", ".", "-o", idx.to_str().unwrap()])
+        .current_dir(&scratch)
+        .output()
+        .expect("spawn zincos b");
+    assert!(
+        build.status.success(),
+        "index build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let (code, stdout, stderr) = run(
+        &scratch,
+        &[
+            "x",
+            "pkg/flow.py:process",
+            "-i",
+            idx.to_str().unwrap(),
+            "--lean",
+            "--hint",
+            "process the rows into a table",
+        ],
+    );
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stdout.contains("for row in rows:"),
+        "the body was elided for prose: {stdout}"
+    );
+    assert!(
+        !stdout.contains("zebra"),
+        "docstring prose survived the collapse: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"\"\"Turn the rows into a table.\"\"\""),
+        "the one-line contract is gone: {stdout}"
+    );
+
+    // Between two numbered lines the markers must account for exactly the gap: a caller
+    // that reads `...[+43L doc]` and then a jump to the displayed line learns the file
+    // lied about where it is.
+    let numbered = |needle: &str| -> usize {
+        stdout
+            .lines()
+            .find(|l| {
+                l.contains(needle)
+                    && l.split('|')
+                        .next()
+                        .is_some_and(|n| n.trim().parse::<usize>().is_ok())
+            })
+            .and_then(|l| l.split('|').next())
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            .unwrap_or_else(|| panic!("no numbered line for {needle}: {stdout}"))
+    };
+    let (contract, loop_head) = (numbered("Turn the rows"), numbered("for row in rows:"));
+    let hidden: usize = stdout
+        .lines()
+        .skip_while(|l| !l.contains("Turn the rows"))
+        .take_while(|l| !l.contains("for row in rows:"))
+        .filter_map(|l| l.trim().strip_prefix("...[+"))
+        .filter_map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .filter_map(|n| n.parse::<usize>().ok())
+        .sum();
+    assert!(loop_head > contract + 1, "the fixture must hide lines");
+    assert_eq!(
+        hidden,
+        loop_head - contract - 1,
+        "the markers must account for exactly the hidden lines: {stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

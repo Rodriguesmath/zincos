@@ -34,6 +34,18 @@ pub(super) fn handle_search_tool<S: RamStore>(
         }};
     }
     let res: Result<String, String> = match tool {
+        "zincos_diagnose" => {
+            let text = match req_str(args, "text") {
+                Ok(s) => s,
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            };
+            let max_lines = match opt_usize(args, "max_lines", 40) {
+                Ok(v) => v,
+                Err(e) => return ToolDispatch::Early(mcp_error(id, -32602, &e)),
+            };
+            resolve_repo_here!();
+            Ok(crate::intel::cmd_diagnose(text, target_idx, max_lines))
+        }
         "zincos_grep" => {
             let pat = match req_str(args, "pattern") {
                 Ok(s) => s,

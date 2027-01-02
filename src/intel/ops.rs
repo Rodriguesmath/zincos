@@ -443,6 +443,23 @@ pub fn cmd_check(idx_path: &Path, cmd_argv: &[String]) -> Result<(bool, String),
     Ok((false, out))
 }
 
+/// A failing output the caller already has: no command is run on their behalf, which is
+/// why this is the shape the MCP server exposes instead of `check`. It answers what
+/// `check` answers after running the command -- the compact log, then the graph's reading
+/// of the frames.
+pub fn cmd_diagnose(raw: &str, idx_path: &Path, max_lines: usize) -> String {
+    let mut out = compact_log_str(raw, max_lines);
+    if idx_path.is_file() {
+        if let Ok(tr) = trace_str(raw, idx_path) {
+            if tr != "0frame\n" && tr != "0match\n" {
+                out.push_str("TRACE:\n");
+                out.push_str(&tr);
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn compact_log_str(raw: &str, max_lines: usize) -> String {
     let mut out = String::new();
     let mut prev: Option<String> = None;
@@ -498,7 +515,7 @@ pub(super) fn compact_log_str(raw: &str, max_lines: usize) -> String {
     out
 }
 
-pub(super) fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
+pub fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
     let g = Graph::load(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let frames = extract_trace_frames(raw);
     if frames.is_empty() {

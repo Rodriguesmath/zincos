@@ -1166,3 +1166,49 @@ fn mcp_loc_zero_hit_reports_the_next_step_like_the_cli() {
     assert!(resp.contains("\"isError\":false"), "got: {resp}");
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// The output a caller already has is where a failing run is diagnosed, and until now the
+/// MCP roster had no tool for it: `check` runs a command, which an MCP server should not
+/// do on a model's behalf, so the same answer is offered over text the model brings.
+#[test]
+fn mcp_diagnose_prunes_a_log_and_names_the_frames() {
+    let mut ram = None;
+    let mut session = SessionState::new("mcp-diagnose");
+    let dir = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_diag_{}", std::process::id())),
+    );
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join(".git/zincos")).unwrap();
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/pager.rs"),
+        "pub fn clamp_index(i: usize) -> usize {\n    i.min(3)\n}\n",
+    )
+    .unwrap();
+    let idx = dir.join(".git/zincos/idx");
+    rebuild_mcp_idx(&idx).unwrap();
+
+    let log = "    at Object.<anonymous> (/x/node_modules/dep/index.js:1:1)\\n\
+               thread 'main' panicked at src/pager.rs:2:9:\\n\
+               index out of bounds\\n\
+               note: run with `RUST_BACKTRACE=1`\\n";
+    let req = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_diagnose","arguments":{{"text":"{}","repo":"{}"}}}}}}"#,
+        crate::json::escape_str(log),
+        jpath(&dir)
+    );
+    let resp = mcp_handle_line(&mut ram, &mut session, &idx, &req).unwrap();
+    assert!(resp.contains(r#""isError":false"#), "got: {resp}");
+    // The dependency frame is collapsed, and the frame the index knows is named with its
+    // symbol: that is the whole answer a caller needs next.
+    assert!(
+        !resp.contains("node_modules/dep/index.js:1:1"),
+        "got: {resp}"
+    );
+    assert!(
+        resp.contains("src/pager.rs#2 -> f:clamp_index@1"),
+        "got: {resp}"
+    );
+    assert!(!resp.contains("RUST_BACKTRACE"), "got: {resp}");
+    let _ = fs::remove_dir_all(&dir);
+}

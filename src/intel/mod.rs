@@ -26,6 +26,8 @@ pub use ops::{
     cmd_anchor, cmd_check, cmd_log, cmd_mem, cmd_sim, cmd_trace, compute_manifest,
     file_value_density,
 };
+#[allow(unused_imports)]
+pub use ops::{cmd_diagnose, trace_str};
 #[cfg(test)]
 use std::fs;
 #[cfg(test)]

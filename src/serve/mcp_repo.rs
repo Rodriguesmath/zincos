@@ -138,8 +138,16 @@ pub(super) fn resolve_mcp_repo_for_tool(
     let canon_default =
         crate::security::canonicalize_clean(&default_root).unwrap_or(default_root.clone());
     if is_parent_multi_repo_workspace(&canon_default) {
+        // The index the caller named is why it is here at all: a server started with
+        // `-i /nope/idx` from a workspace that is not a repository was told only about
+        // the workspace, so the one path it had typed never came back.
+        let idx_note = if default_idx.is_file() {
+            String::new()
+        } else {
+            format!("; no index at {}", default_idx.display())
+        };
         return Err(format!(
-            "missing repository context: pass explicit 'repo' parameter (workspace '{}' is not a repository)",
+            "missing repository context: pass explicit 'repo' parameter (workspace '{}' is not a repository{idx_note})",
             canon_default.display()
         ));
     }

@@ -257,6 +257,23 @@ pub(crate) fn reject_unknown_flags(
     Ok(())
 }
 
+/// `-i <idx>`, else a leading positional path, else the default location.
+///
+/// `zincos mcp /tmp/x.idx` and `zincos serve /tmp/x.idx` started on the default index
+/// without a word, which is the worst kind of wrong: the server runs, answers, and every
+/// answer describes a tree the caller did not name. `-i` still wins, and the positional is
+/// read only as the *first* argument after the subcommand, so a value belonging to a later
+/// flag (`serve --batch cases.jsonl`) can never be mistaken for an index.
+pub(crate) fn idx_path_arg(rest: &[String]) -> PathBuf {
+    if let Some(p) = find_flag(rest, "-i") {
+        return PathBuf::from(p);
+    }
+    match rest.first() {
+        Some(a) if !a.starts_with('-') => PathBuf::from(a),
+        _ => default_read_idx(),
+    }
+}
+
 /// `-b` is the shorthand; `budget` is the name the MCP schemas publish, so a caller that
 /// learned the tool through MCP types `--budget` and used to get the default in silence.
 pub(crate) fn find_budget(args: &[String]) -> Option<usize> {

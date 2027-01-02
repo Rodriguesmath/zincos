@@ -653,7 +653,7 @@ pub(super) fn cmd_loc_inner(
     }
 
     // Legacy Z2 text format fallback
-    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let g = Graph::load(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let seeds = bm25_scores(&g, goal);
     let has_graph_seeds = seeds.iter().any(|&x| x > 0.0);
     if !has_graph_seeds && body_ranked.is_empty() {

@@ -135,6 +135,13 @@ pub fn index_load_error(idx_path: &Path, e: &std::io::Error) -> String {
     }
 }
 
+/// The bytes were already read, so a failure here is not a missing file: the buffer is
+/// not an index. Saying `No such file or directory (os error 2)` about bytes held in
+/// memory sent the caller looking for a path that had just been opened successfully.
+pub fn index_bytes_error(len: usize, e: &std::io::Error) -> String {
+    format!("load: the index bytes ({len}B) are not a readable index: {e}")
+}
+
 #[cfg(test)]
 pub use brief::cmd_brief_from_loc;
 pub use brief::{cmd_brief, cmd_brief_from_loc_opts, cmd_impact, cmd_impact_from_bytes, cmd_map};

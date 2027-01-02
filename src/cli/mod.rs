@@ -8,8 +8,8 @@ use crate::{default_build_idx, dsl, graph, scan, tools};
 #[cfg(test)]
 use args::infer_repo_root;
 pub(crate) use args::{
-    find_budget, find_flag, json_esc, parse_build_args, parse_extract_args, parse_grep_args,
-    parse_positional_arg, read_hist, reject_unknown_flags,
+    find_budget, find_flag, idx_path_arg, json_esc, parse_build_args, parse_extract_args,
+    parse_grep_args, parse_positional_arg, read_hist, reject_unknown_flags,
 };
 pub(crate) use eval::{cmd_eval, cmd_init, print_help, subcommand_help};
 #[cfg(test)]

@@ -459,7 +459,8 @@ pub fn cmd_ctx_from_bytes(
     budget_tokens: usize,
 ) -> Result<String, String> {
     let _ = hist_str;
-    let g = Graph::load_from_bytes(idx_bytes).map_err(|e| format!("load:{e}"))?;
+    let g = Graph::load_from_bytes(idx_bytes)
+        .map_err(|e| crate::tools::index_bytes_error(idx_bytes.len(), &e))?;
     let seeds = bm25_scores(&g, goal);
     if seeds.iter().all(|&x| x <= 0.0) {
         return Ok("0hit\n".to_string());

@@ -128,7 +128,8 @@ pub fn cmd_impact_from_bytes(
     git_args: &[&str],
     topo: bool,
 ) -> Result<String, String> {
-    let g = Graph::load_from_bytes(idx_bytes).map_err(|e| format!("load:{e}"))?;
+    let g = Graph::load_from_bytes(idx_bytes)
+        .map_err(|e| crate::tools::index_bytes_error(idx_bytes.len(), &e))?;
     let inferred_root = crate::security::infer_repo_root(idx_path).filter(|p| p.is_dir());
     let mut cmd = Command::new("git");
     if let Some(ref root) = inferred_root {

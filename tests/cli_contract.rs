@@ -155,3 +155,103 @@ fn an_index_outside_the_cwd_is_still_an_index() {
     assert!(stderr.contains("traversal"), "got: {stderr}");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The path the caller named is the first thing a load failure has to repeat.
+/// `E:load:No such file or directory (os error 2)` never said which of the paths in a
+/// session was wrong, and the fix it hinted at (`run 'zincos b'`) did not say where.
+#[test]
+fn a_missing_index_names_the_path_it_looked_at() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let (code, _out, stderr) = run(&root, &["q", "?x", "-i", "/nonexistent/idx"]);
+    assert_ne!(code, 0, "a missing index is a failure");
+    assert!(
+        stderr.contains("no index at /nonexistent/idx"),
+        "expected the path in the error, got: {stderr}"
+    );
+    assert!(stderr.contains("zincos b"), "expected the fix: {stderr}");
+
+    // The byte path read fine and failed to decode: it must not blame the filesystem.
+    let scratch = std::env::temp_dir().join(format!("zincos_badbytes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let bad = scratch.join("idx");
+    std::fs::write(&bad, b"not an index").unwrap();
+    let bad_s = bad.to_string_lossy().to_string();
+    let (code, _out, stderr) = run(&root, &["ctx", "handle a line", "-i", bad_s.as_str()]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("not a readable index"),
+        "expected a decode error, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("No such file"),
+        "a file that was just read cannot be missing: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// `mcp` and `serve` read only `-i`, so `zincos mcp /tmp/x.idx` dropped the path in
+/// silence: the server came up on the default index and every answer described a tree
+/// the caller never named. Both now read a leading positional, and `-i` still wins.
+#[test]
+fn the_mcp_server_takes_the_index_positionally() {
+    use std::io::Write;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_mcp_pos_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = build_index(&root, &scratch);
+    let idx_s = idx.to_string_lossy().to_string();
+
+    let ask = |args: &[&str]| -> String {
+        let mut child = Command::new(bin())
+            .arg("mcp")
+            .args(args)
+            .current_dir(&root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn zincos mcp");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(
+                b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"zincos_loc\",\"arguments\":{\"query\":\"handle a line\"}}}\n",
+            )
+            .unwrap();
+        drop(child.stdin.take());
+        let out = child.wait_with_output().expect("wait");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+
+    let positional = ask(&[idx_s.as_str()]);
+    let flagged = ask(&["-i", idx_s.as_str()]);
+    assert!(
+        positional.contains("src/serve/mcp/mod.rs"),
+        "the positional index was ignored: {positional}"
+    );
+    assert_eq!(
+        positional, flagged,
+        "a positional index must answer exactly like -i"
+    );
+
+    // A flag value must never be mistaken for the index: `--batch` takes a file, and
+    // reading it as the index served the wrong tree with no warning.
+    let out = Command::new(bin())
+        .args(["serve", "--batch", "/nonexistent/cases.jsonl"])
+        .current_dir(&scratch)
+        .output()
+        .expect("spawn zincos serve");
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !stderr.contains("cases.jsonl (run"),
+        "the batch file was read as the index: {stderr}"
+    );
+    assert!(
+        stderr.contains("no index at .zincos/idx"),
+        "expected the default index to be named, got: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

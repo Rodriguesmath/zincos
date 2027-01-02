@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// `zincos sim <symbol_or_term> [-i idx] [-n limit]` — RepoFuse analogy finder.
 pub fn cmd_sim(query: &str, idx_path: &Path, limit: usize) -> Result<String, String> {
-    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let g = Graph::load(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let q_toks: HashSet<String> = split_ident_tokens(query)
         .into_iter()
         .filter(|t| t.len() >= 2)
@@ -117,7 +117,7 @@ pub(super) fn extract_trace_frames(text: &str) -> Vec<(String, u32)> {
 /// `zincos trace [file] [-i idx]` — AutoCodeRover/DARS stacktrace-to-graph mapping.
 pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, String> {
     let raw = read_input_opt(input_path)?;
-    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let g = Graph::load(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let frames = extract_trace_frames(&raw);
     if frames.is_empty() {
         return Ok("0frame\n".to_string());
@@ -490,7 +490,7 @@ pub(super) fn compact_log_str(raw: &str, max_lines: usize) -> String {
 }
 
 pub(super) fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
-    let g = Graph::load(idx_path).map_err(|e| format!("load:{e}"))?;
+    let g = Graph::load(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
     let frames = extract_trace_frames(raw);
     if frames.is_empty() {
         return Ok("0frame\n".to_string());

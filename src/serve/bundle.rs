@@ -299,7 +299,8 @@ impl RamIndex {
             self.fingerprint = new_fingerprint;
             return Ok(());
         }
-        let idx_fallback = fs::read(&self.idx_path).map_err(|e| format!("load:{e}"))?;
+        let idx_fallback = fs::read(&self.idx_path)
+            .map_err(|e| crate::tools::index_load_error(&self.idx_path, &e))?;
         let inv_fallback = fs::read(format!("{}.inv", self.idx_path.display())).unwrap_or_default();
         let fg = crate::graph::OwnedFastLoc::from_bytes(&idx_fallback);
         let inv = crate::intel::FlatInv3::from_zinv3_bytes(&inv_fallback);

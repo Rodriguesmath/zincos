@@ -154,11 +154,7 @@ fn main() -> ExitCode {
             let g = match Graph::load(&idx) {
                 Ok(g) => g,
                 Err(e) => {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        eprintln!("E:load:{e} (hint: run 'zincos b' to build the index)");
-                    } else {
-                        eprintln!("E:load:{e}");
-                    }
+                    eprintln!("E:{}", crate::tools::index_load_error(&idx, &e));
                     return ExitCode::FAILURE;
                 }
             };
@@ -802,11 +798,7 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        eprintln!("E:load:{e} (hint: run 'zincos b' to build the index)");
-                    } else {
-                        eprintln!("E:load:{e}");
-                    }
+                    eprintln!("E:{}", crate::tools::index_load_error(&idx, &e));
                     ExitCode::FAILURE
                 }
             }
@@ -826,9 +818,7 @@ fn main() -> ExitCode {
             }
         }
         "serve" => {
-            let idx = find_flag(&args[1..], "-i")
-                .map(PathBuf::from)
-                .unwrap_or_else(default_read_idx);
+            let idx = idx_path_arg(&args[1..]);
             let stdio = args[1..].iter().any(|a| a == "--stdio");
             let batch_file = find_flag(&args[1..], "--batch").map(PathBuf::from);
             let threads = find_flag(&args[1..], "--threads")
@@ -896,9 +886,7 @@ fn main() -> ExitCode {
             }
         }
         "mcp" => {
-            let idx = find_flag(&args[1..], "-i")
-                .map(PathBuf::from)
-                .unwrap_or_else(default_read_idx);
+            let idx = idx_path_arg(&args[1..]);
             match serve::serve_mcp(&idx) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {

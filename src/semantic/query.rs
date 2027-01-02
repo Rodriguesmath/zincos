@@ -817,11 +817,11 @@ fn compact_sym_key(canonical: &str) -> String {
 
 pub fn format_text(res: &QueryResult) -> String {
     let mut out = String::new();
-    let header_sym = if res.command == "explain" {
-        res.symbol.canonical_key.clone()
-    } else {
-        compact_sym_key(&res.symbol.canonical_key)
-    };
+    // The full canonical key is 110-odd characters -- `Zincos::src/…::crate::…::impl_method::parse_escape@301#0`
+    // -- and `explain` printed it for both ends of every edge, which is the same name twice
+    // on a line whose payload is the rule and the reason. Text keeps the compact form; the
+    // machine answer (`--format json`) keeps the key, because resolving one is its job.
+    let header_sym = compact_sym_key(&res.symbol.canonical_key);
     out.push_str(&format!(
         "{} {} ({}:{} [{}]) dir={} depth={} edges={} unresolved={}{}\n",
         res.command,
@@ -842,8 +842,8 @@ pub fn format_text(res: &QueryResult) -> String {
                 e.relation,
                 e.evidence,
                 e.resolution,
-                e.source,
-                e.target,
+                compact_sym_key(&e.source),
+                compact_sym_key(&e.target),
                 e.location.path,
                 e.location.line,
                 e.location.end_line,
@@ -896,7 +896,7 @@ pub fn format_text(res: &QueryResult) -> String {
     }
     for u in &res.unresolved {
         let src = if res.command == "explain" {
-            u.source.clone()
+            compact_sym_key(&u.source).to_string()
         } else {
             compact_sym_key(&u.source)
         };

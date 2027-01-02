@@ -57,13 +57,53 @@ pub fn one_line_sig_lines(lines: &[&str], lang: Option<Lang>, line_no: usize) ->
     Some(sig)
 }
 
-/// The first sentence of the doc comment above a symbol, if the language puts it there.
+/// The first line of a Python docstring, which begins after the `def` rather than above it.
+fn py_docstring(lines: &[&str], line_no: usize) -> Option<String> {
+    let mut i = line_no;
+    while i < lines.len() && i < line_no + 4 {
+        let t = lines[i].trim();
+        i += 1;
+        let delim = if t.starts_with("\"\"\"") {
+            "\"\"\""
+        } else if t.starts_with("'''") {
+            "'''"
+        } else if t.is_empty() || t.ends_with(':') || t.ends_with(',') || t.ends_with(')') {
+            continue;
+        } else {
+            return None;
+        };
+        let body = t.trim_start_matches(delim);
+        let body = body.split(delim).next().unwrap_or("").trim();
+        if body.is_empty() {
+            // The opener alone: the summary is the next non-empty line.
+            while i < lines.len() {
+                let next = lines[i].trim();
+                i += 1;
+                if next.is_empty() {
+                    continue;
+                }
+                let cut = next.split(delim).next().unwrap_or(next).trim();
+                return (!cut.is_empty()).then(|| cut.chars().take(80).collect());
+            }
+            return None;
+        }
+        return Some(body.chars().take(80).collect());
+    }
+    None
+}
+
+/// The first sentence of a symbol's doc, wherever the language puts it.
 ///
 /// Rust and the `/** ... */` family (C, C++, Java, TS) document an item from above, so the
-/// text is outside the definition and no slice of the symbol contains it. Python and Go keep
-/// their prose inside or after the declaration, where the slice already has it.
+/// text is outside the definition and no slice of the symbol contains it. Python documents
+/// from inside the body, so the summary is the first line of the docstring.
 pub fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) -> Option<String> {
     let lang = lang?;
+    // Python documents from inside the body, so the prose a caller wants is the first line of
+    // the docstring rather than a comment above the definition.
+    if matches!(lang, Lang::Py) {
+        return py_docstring(lines, line_no);
+    }
     let mut i = line_no.checked_sub(1)?;
     let mut text: Option<String> = None;
     while i > 0 {
@@ -794,5 +834,55 @@ mod doc_tests {
         // A doxygen tag is not a summary.
         let tag_only = vec!["/** @param x the thing", " */", "fn f() {}"];
         assert_eq!(doc_summary_before(&tag_only, 3, Some(Lang::C)), None);
+    }
+}
+
+#[cfg(test)]
+mod py_doc_tests {
+    use super::doc_summary_before;
+    use crate::scan::Lang;
+
+    /// Python documents from inside the body, so a signature list without the docstring hides
+    /// the one line that says what the function is for.
+    #[test]
+    fn a_python_docstring_is_read_from_inside_the_body() {
+        let one_liner = vec![
+            "def dup_add_term(f, c, i, K):",
+            "    \"\"\"Add c*x**i to f.\"\"\"",
+            "    return f",
+        ];
+        assert_eq!(
+            doc_summary_before(&one_liner, 1, Some(Lang::Py)).as_deref(),
+            Some("Add c*x**i to f.")
+        );
+
+        // A multi-line signature puts the docstring after the colon line.
+        let multi = vec![
+            "def compute(",
+            "    value,",
+            "):",
+            "    \"\"\"Compute the thing.\"\"\"",
+        ];
+        assert_eq!(
+            doc_summary_before(&multi, 1, Some(Lang::Py)).as_deref(),
+            Some("Compute the thing.")
+        );
+
+        // Opener alone: the summary is the next line.
+        let block = vec![
+            "def f():",
+            "    \"\"\"",
+            "    Summarise the block.",
+            "    \"\"\"",
+            "    pass",
+        ];
+        assert_eq!(
+            doc_summary_before(&block, 1, Some(Lang::Py)).as_deref(),
+            Some("Summarise the block.")
+        );
+
+        // No docstring at all stays silent instead of inventing one.
+        let bare = vec!["def f():", "    return 1"];
+        assert_eq!(doc_summary_before(&bare, 1, Some(Lang::Py)), None);
     }
 }

@@ -256,21 +256,26 @@ impl Graph {
         if data.len() < 30 || !data.starts_with(b"NINV1\0") {
             return None;
         }
-        let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
-        let n = u32_at(6) as usize;
+        // A killed writer leaves a truncated `.ninv` beside a good index, and `loc` reads it on
+        // every question: every offset below is read through `get`, so a short file answers
+        // "no scores" instead of panicking the process that an agent is talking to.
+        let u32_at = |o: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?))
+        };
+        let n = u32_at(6)? as usize;
         if n != n_nodes || n == 0 {
             return None;
         }
-        let avgdl = f32::from_le_bytes(data[10..14].try_into().unwrap()).max(1.0);
-        let n_terms = u32_at(14) as usize;
-        let dls_off = u32_at(18) as usize;
-        let tdir_off = u32_at(22) as usize;
-        let terms_off = u32_at(26) as usize;
+        let avgdl = f32::from_le_bytes(data.get(10..14)?.try_into().ok()?).max(1.0);
+        let n_terms = u32_at(14)? as usize;
+        let dls_off = u32_at(18)? as usize;
+        let tdir_off = u32_at(22)? as usize;
+        let terms_off = u32_at(26)? as usize;
         if n_terms == 0 {
             return Some(vec![0.0f32; n]);
         }
-        let last_t_off = terms_off + u32_at(tdir_off + (n_terms - 1) * 4) as usize;
-        let last_tlen = data[last_t_off] as usize;
+        let last_t_off = terms_off + u32_at(tdir_off + (n_terms - 1) * 4)? as usize;
+        let last_tlen = *data.get(last_t_off)? as usize;
         let postings_base = last_t_off + 1 + last_tlen + 12;
 
         let q_toks: Vec<String> = crate::dsl::split_ident_tokens(goal)
@@ -303,15 +308,15 @@ impl Graph {
             let mut found = None;
             while lo < hi {
                 let mid = lo + (hi - lo) / 2;
-                let toff = terms_off + u32_at(tdir_off + mid * 4) as usize;
-                let tlen = data[toff] as usize;
-                let tb = &data[toff + 1..toff + 1 + tlen];
+                let toff = terms_off + u32_at(tdir_off + mid * 4)? as usize;
+                let tlen = *data.get(toff)? as usize;
+                let tb = data.get(toff + 1..toff + 1 + tlen)?;
                 match tb.cmp(qtb) {
                     std::cmp::Ordering::Less => lo = mid + 1,
                     std::cmp::Ordering::Greater => hi = mid,
                     std::cmp::Ordering::Equal => {
                         let meta = toff + 1 + tlen;
-                        found = Some((u32_at(meta), u32_at(meta + 4), u32_at(meta + 8)));
+                        found = Some((u32_at(meta)?, u32_at(meta + 4)?, u32_at(meta + 8)?));
                         break;
                     }
                 }
@@ -341,7 +346,12 @@ impl Graph {
                 prev = nid;
                 let ni = nid as usize;
                 if ni < n {
-                    let dl = u32_at(dls_off + ni * 4) as f32;
+                    // A doc-length table that stops short is a truncated file, not a reason
+                    // to panic mid-question.
+                    let Some(dl_u) = u32_at(dls_off + ni * 4) else {
+                        break;
+                    };
+                    let dl = dl_u as f32;
                     let tf = tf_u as f32;
                     scores[ni] +=
                         q_mult * idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
@@ -368,6 +378,13 @@ impl Graph {
             let files = u32_at(12)? as usize;
             let n_paths = u32_at(16)? as usize;
             let name_bytes_len = u32_at(20)? as usize;
+            // Every node costs at least one byte in the kinds array, every edge one byte in
+            // the ops array and every path two, so a count larger than the file is a corrupt
+            // header. Without this, `Vec::with_capacity(n_nodes)` trusts the number and asks
+            // the allocator for gigabytes -- an abort that no `Result` can catch.
+            if n_nodes > data.len() || n_edges > data.len() || n_paths > data.len() / 2 {
+                return Err(bad());
+            }
             let mut pos = 24usize;
             pos += n_paths.div_ceil(8); // noise bitset
             let mut paths = Vec::with_capacity(n_paths);
@@ -420,7 +437,15 @@ impl Graph {
             for i in 0..n_nodes {
                 let os = u32_at(out_off_pos + i * 4)? as usize;
                 let oe = u32_at(out_off_pos + (i + 1) * 4)? as usize;
-                let mut adj = Vec::with_capacity(oe - os);
+                // A decreasing offset pair is a corrupt table; the subtraction used to
+                // underflow here (a panic under `debug_assertions`, a huge capacity in
+                // release), and `span` is also capped by the declared edge count so a
+                // header cannot ask for more adjacency than there are edges.
+                let span = oe.checked_sub(os).ok_or_else(bad)?;
+                if span > n_edges {
+                    return Err(bad());
+                }
+                let mut adj = Vec::with_capacity(span);
                 for k in os..oe {
                     let dst = u32_at(out_dst_pos + k * 4)?;
                     let op = Op::from_char(*data.get(out_ops_pos + k).ok_or_else(bad)? as char)

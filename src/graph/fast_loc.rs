@@ -6,11 +6,23 @@ impl Graph {
     /// with fallback for legacy `Z2B` indexes.
     pub fn load_fast_loc<'a>(data: &'a [u8]) -> Option<FastLocGraph<'a>> {
         if data.starts_with(b"Z2C\0") && data.len() >= 24 {
-            let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
-            let n_nodes = u32_at(4) as usize;
-            let n_edges = u32_at(8) as usize;
-            let n_paths = u32_at(16) as usize;
-            let name_bytes_len = u32_at(20) as usize;
+            // Every read is bounded: this loader runs on `loc` and inside the daemon, on a
+            // file that a killed writer may have left truncated. A panic here ends the
+            // process an agent is talking to, and an `Option` already says "no fast path,
+            // fall back to the full loader".
+            let u32_at = |o: usize| -> Option<u32> {
+                Some(u32::from_le_bytes(data.get(o..o + 4)?.try_into().ok()?))
+            };
+            let n_nodes = u32_at(4)? as usize;
+            let n_edges = u32_at(8)? as usize;
+            let n_paths = u32_at(16)? as usize;
+            let name_bytes_len = u32_at(20)? as usize;
+            // A node costs at least one byte in the kinds array, an edge one byte in the ops
+            // array, a path two bytes, so a count larger than the file is a corrupt header --
+            // and it is what a `with_capacity` would otherwise trust.
+            if n_nodes > data.len() || n_edges > data.len() || n_paths > data.len() / 2 {
+                return None;
+            }
             let mut pos = 24usize;
             let noise_len = n_paths.div_ceil(8);
             let noise_bits = data.get(pos..pos + noise_len)?;
@@ -28,40 +40,48 @@ impl Graph {
                 paths.push(s);
             }
             let kinds_off = pos;
-            let pids_off = kinds_off + n_nodes;
-            let lines_off = pids_off + n_nodes * 4;
-            let noffs_off = lines_off + n_nodes * 4;
-            let nbytes_off = noffs_off + (n_nodes + 1) * 4;
-            let out_off_pos = nbytes_off + name_bytes_len;
-            let out_dst_pos = out_off_pos + (n_nodes + 1) * 4;
-            let out_ops_pos = out_dst_pos + n_edges * 4;
-            let in_off_pos = out_ops_pos + n_edges;
-            let in_dst_pos = in_off_pos + (n_nodes + 1) * 4;
-            if in_dst_pos + n_edges * 4 > data.len() {
+            let pids_off = kinds_off.checked_add(n_nodes)?;
+            let lines_off = pids_off.checked_add(n_nodes.checked_mul(4)?)?;
+            let noffs_off = lines_off.checked_add(n_nodes.checked_mul(4)?)?;
+            let nbytes_off = noffs_off.checked_add((n_nodes + 1).checked_mul(4)?)?;
+            let out_off_pos = nbytes_off.checked_add(name_bytes_len)?;
+            let out_dst_pos = out_off_pos.checked_add((n_nodes + 1).checked_mul(4)?)?;
+            let out_ops_pos = out_dst_pos.checked_add(n_edges.checked_mul(4)?)?;
+            let in_off_pos = out_ops_pos.checked_add(n_edges)?;
+            let in_dst_pos = in_off_pos.checked_add((n_nodes + 1).checked_mul(4)?)?;
+            if in_dst_pos.checked_add(n_edges.checked_mul(4)?)? > data.len() {
                 return None;
             }
-            let read_u32_vec = |off: usize, count: usize| -> Vec<u32> {
-                data[off..off + count * 4]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| u32::from_le_bytes(*c))
-                    .collect()
+            let read_u32_vec = |off: usize, count: usize| -> Option<Vec<u32>> {
+                Some(
+                    data.get(off..off.checked_add(count.checked_mul(4)?)?)?
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| u32::from_le_bytes(*c))
+                        .collect(),
+                )
             };
-            let kinds = data[kinds_off..kinds_off + n_nodes].to_vec();
-            let path_ids = read_u32_vec(pids_off, n_nodes);
-            let lines = read_u32_vec(lines_off, n_nodes);
-            let noffs = read_u32_vec(noffs_off, n_nodes + 1);
+            let kinds = data
+                .get(kinds_off..kinds_off.checked_add(n_nodes)?)?
+                .to_vec();
+            let path_ids = read_u32_vec(pids_off, n_nodes)?;
+            let lines = read_u32_vec(lines_off, n_nodes)?;
+            let noffs = read_u32_vec(noffs_off, n_nodes + 1)?;
             let mut names = Vec::with_capacity(n_nodes);
             for i in 0..n_nodes {
-                let ns = noffs[i] as usize;
-                let ne = noffs[i + 1] as usize;
-                names.push(&data[nbytes_off + ns..nbytes_off + ne]);
+                let ns = *noffs.get(i)? as usize;
+                let ne = *noffs.get(i + 1)? as usize;
+                // A name that ends before it starts is a corrupt offset table.
+                if ne < ns {
+                    return None;
+                }
+                names.push(data.get(nbytes_off.checked_add(ns)?..nbytes_off.checked_add(ne)?)?);
             }
-            let out_off = read_u32_vec(out_off_pos, n_nodes + 1);
-            let out_dst = read_u32_vec(out_dst_pos, n_edges);
-            let in_off = read_u32_vec(in_off_pos, n_nodes + 1);
-            let in_dst = read_u32_vec(in_dst_pos, n_edges);
+            let out_off = read_u32_vec(out_off_pos, n_nodes + 1)?;
+            let out_dst = read_u32_vec(out_dst_pos, n_edges)?;
+            let in_off = read_u32_vec(in_off_pos, n_nodes + 1)?;
+            let in_dst = read_u32_vec(in_dst_pos, n_edges)?;
             return Some(FastLocGraph {
                 paths,
                 path_noise,

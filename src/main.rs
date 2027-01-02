@@ -6,6 +6,8 @@ mod intel;
 mod json;
 mod planner;
 mod predict;
+#[cfg(test)]
+mod robustness;
 mod scan;
 mod security;
 mod semantic;

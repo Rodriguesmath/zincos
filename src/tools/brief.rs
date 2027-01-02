@@ -444,7 +444,19 @@ pub fn cmd_brief_from_loc_opts(
     budget_tokens: usize,
     concise: bool,
 ) -> Result<String, String> {
-    let max_bytes = budget_tokens.clamp(200, 1_000_000).saturating_mul(4);
+    // The floor is real -- a LOC block plus one slice does not fit in fewer bytes -- but it
+    // used to be silent: `brief -b 20` answered 200 tokens' worth and said nothing, which
+    // reads as a budget that was honoured. The note follows the `-- ` convention, which
+    // `--json` and the MCP envelope already drop.
+    const BUDGET_FLOOR_TOKENS: usize = 200;
+    let max_bytes = budget_tokens
+        .clamp(BUDGET_FLOOR_TOKENS, 1_000_000)
+        .saturating_mul(4);
+    let floor_note = (budget_tokens < BUDGET_FLOOR_TOKENS).then(|| {
+        format!(
+            "-- budget {budget_tokens} is below the {BUDGET_FLOOR_TOKENS}-token floor (a LOC block plus one slice); answered at {BUDGET_FLOOR_TOKENS}\n"
+        )
+    });
     let mut out = String::from("LOC:\n");
     if concise {
         for line in loc_out.lines().filter(|l| !l.trim().is_empty()).take(2) {
@@ -458,6 +470,9 @@ pub fn cmd_brief_from_loc_opts(
         }
     }
     if loc_out.trim() == "0hit" || loc_out.contains("-- low conf (0 term match)") {
+        if let Some(note) = floor_note {
+            out.push_str(&note);
+        }
         return Ok(out);
     }
 
@@ -491,6 +506,9 @@ pub fn cmd_brief_from_loc_opts(
         if emitted >= BRIEF_MAX_CANDIDATES {
             break;
         }
+    }
+    if let Some(note) = floor_note {
+        out.push_str(&note);
     }
 
     Ok(out)

@@ -57,6 +57,23 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
             }
         }
     };
+    // The range is the only thing that tells a caller how much code sits behind a
+    // signature, and `sig` is the surface an agent uses to decide what to read next.
+    let span_end: std::collections::HashMap<usize, usize> =
+        if matches!(lang, Lang::Md | Lang::Sql | Lang::Toml) {
+            std::collections::HashMap::new()
+        } else {
+            crate::scan::def_spans(&raw, lang)
+                .into_iter()
+                .map(|d| (d.start, d.end))
+                .collect()
+        };
+    let lrange = |start: usize| -> String {
+        match span_end.get(&start) {
+            Some(&e) if e > start => format!("L{start}-{e}"),
+            _ => format!("L{start}"),
+        }
+    };
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim();
@@ -93,8 +110,8 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                     if eff_trim.contains(';') {
                         if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
                             out.push_str(&format!(
-                                "L{}:{}: typedef {name}\n",
-                                c_typedef_start,
+                                "{}:{}: typedef {name}\n",
+                                lrange(c_typedef_start),
                                 kind.as_char()
                             ));
                         }
@@ -123,8 +140,8 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                     if eff_trim.contains(';') {
                         if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
                             out.push_str(&format!(
-                                "L{}:{}: typedef {name}\n",
-                                c_typedef_start,
+                                "{}:{}: typedef {name}\n",
+                                lrange(c_typedef_start),
                                 kind.as_char()
                             ));
                         }
@@ -217,7 +234,11 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                         if compact {
                             sig = compact_sig_line(&sig);
                         }
-                        out.push_str(&format!("L{}:{}:   {cls}:: {sig}\n", i + 1, kind.as_char()));
+                        out.push_str(&format!(
+                            "{}:{}:   {cls}:: {sig}\n",
+                            lrange(i + 1),
+                            kind.as_char()
+                        ));
                         for l in lines.iter().take(j + 1).skip(i) {
                             update_braces(l, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
                         }
@@ -448,7 +469,11 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
             } else {
                 String::new()
             };
-            out.push_str(&format!("L{}:{}: {prefix}{sig}\n", i + 1, kind.as_char()));
+            out.push_str(&format!(
+                "{}:{}: {prefix}{sig}\n",
+                lrange(i + 1),
+                kind.as_char()
+            ));
             if lang == Lang::C
                 && depth_before == 0
                 && kind == crate::graph::Kind::Class

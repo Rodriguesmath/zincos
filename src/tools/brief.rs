@@ -26,10 +26,22 @@ pub fn cmd_map(
         };
         let mut out = format!("{} {}L\n", target.display(), raw.lines().count());
         let mut count = 0;
+        // The range is what tells a caller whether reading this symbol is 3 lines or 300,
+        // and it comes from the same scanner that built the index rather than a guess.
+        let spans = crate::scan::def_spans(&raw, lang);
+        let mut ends: BTreeMap<(usize, String), usize> = BTreeMap::new();
+        for sp in &spans {
+            ends.insert((sp.start, sp.name.clone()), sp.end);
+        }
         for (idx, line) in raw.lines().enumerate() {
             if let Some((kind, name, is_exp)) = extract_def_pub(line, lang) {
                 let mark = if is_exp { "*" } else { "" };
-                let row = format!("L{}:{}:{mark}{name}\n", idx + 1, kind.as_char());
+                let start = idx + 1;
+                let range = match ends.get(&(start, name.clone())) {
+                    Some(&e) if e > start => format!("L{start}-{e}"),
+                    _ => format!("L{start}"),
+                };
+                let row = format!("{range}:{}:{mark}{name}\n", kind.as_char());
                 if let Some(bb) = budget_bytes {
                     if out.len() + row.len() > bb {
                         out.push_str("...\n");

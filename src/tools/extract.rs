@@ -77,7 +77,8 @@ pub fn cmd_extract(
     match parsed.selector {
         TargetSelector::LineRange(a, b) => extract_range(p, a, b, lean, slice_var, hint),
         TargetSelector::Line(line_no) => {
-            extract_from_line(p, line_no, &line_no.to_string(), lean, slice_var, hint)
+            let out = extract_from_line(p, line_no, &line_no.to_string(), lean, slice_var, hint)?;
+            Ok(note_enclosing_def(p, line_no, out))
         }
         TargetSelector::Symbol {
             qualified_symbol,
@@ -91,6 +92,33 @@ pub fn cmd_extract(
             extract_from_line(p, resolved.line, &resolved.qualified, lean, slice_var, hint)
         }
     }
+}
+
+/// Prefix a slice with the definition it landed inside.
+///
+/// An agent that guesses a line number usually guesses one that is *in* the function it
+/// means, not the `fn` line itself, and a slice starting mid-body answers nothing: the
+/// first slice of `push_ranked_line` at a line inside it is two lines of closing brace.
+/// One comment line names the enclosing definition and the range to ask for instead, which
+/// is cheaper than the round trip it replaces and does not change what was sliced.
+fn note_enclosing_def(p: &Path, line_no: usize, out: String) -> String {
+    let Some(lang) = crate::scan::detect_lang_pub(p) else {
+        return out;
+    };
+    let Ok(raw) = fs::read_to_string(p) else {
+        return out;
+    };
+    let spans = crate::scan::def_spans(&raw, lang);
+    let Some(span) = crate::scan::enclosing_def(&spans, line_no) else {
+        return out;
+    };
+    if span.start >= line_no {
+        return out;
+    }
+    format!(
+        "# inside {}:{} L{}-{}; use :{} for the whole body\n{out}",
+        span.kind, span.name, span.start, span.end, span.start
+    )
 }
 
 fn is_control_flow_header(t: &str) -> bool {

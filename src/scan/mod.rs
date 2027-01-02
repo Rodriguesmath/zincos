@@ -529,3 +529,88 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
 
     g.reorder_by_pagerank()
 }
+
+/// One definition with the line range it occupies in the source.
+///
+/// `Node` in the index stores only the definition *line*, so every surface that wants to
+/// say how big a symbol is -- `sig`, `m`, the brief's slice header, the "you are inside
+/// X" note when an agent guesses a line number -- has to recompute the end from the file.
+/// Doing it here, from the same `extract_def` the indexer uses, keeps the answer identical
+/// to what was indexed instead of to a second opinion about it.
+///
+/// The end is the line before the next definition at the same or a lower nesting depth, or
+/// end-of-file. Nesting is approximated by indentation width, which is exact for the
+/// brace-less languages and good enough where every surface only reports a range for
+/// navigation: a range that is one definition too wide still contains the code an agent
+/// asked for, and the alternative -- claiming a function ends four lines into its own body
+/// -- does not.
+#[derive(Debug)]
+pub struct DefSpan {
+    pub kind: char,
+    pub name: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Definitions in `raw` with their line ranges. `start` is 1-based, `end` inclusive.
+pub fn def_spans(raw: &str, lang: Lang) -> Vec<DefSpan> {
+    let mut out: Vec<(usize, char, String, usize)> = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        if let Some((kind, name, _)) = extract_def_pub(line, lang) {
+            let indent = line.len() - line.trim_start().len();
+            out.push((idx + 1, kind.as_char(), name, indent));
+        }
+    }
+    let total = raw.lines().count().max(1);
+    let src: Vec<&str> = raw.lines().collect();
+    let mut spans = Vec::with_capacity(out.len());
+    for i in 0..out.len() {
+        let (start, kind, ref name, indent) = out[i];
+        let mut end = total;
+        for &(next_start, _, _, next_indent) in &out[i + 1..] {
+            if next_indent <= indent {
+                end = next_start.saturating_sub(1).max(start);
+                break;
+            }
+        }
+        // The next definition's line is not the last line of this one: the blank lines and
+        // the doc block that introduce the next symbol belong to neither, and reporting
+        // them inflates every range a caller uses to decide what to read. A function
+        // followed by `///` comments was reported as running twenty-five lines past its own
+        // closing brace, which is exactly the kind of range that sends a reader to the
+        // wrong place.
+        while end > start && src.get(end - 1).is_some_and(|l| is_blank_or_comment(l)) {
+            end -= 1;
+        }
+        spans.push(DefSpan {
+            kind,
+            name: name.clone(),
+            start,
+            end,
+        });
+    }
+    spans
+}
+
+/// A line that carries no code: blank, or a comment in the syntaxes the scanner knows.
+/// Used only to trim a range's tail, so a false positive costs one line of the range and a
+/// false negative swallows the next symbol's documentation.
+fn is_blank_or_comment(line: &str) -> bool {
+    let t = line.trim();
+    t.is_empty()
+        || t.starts_with("//")
+        || t.starts_with("/*")
+        || t.starts_with('*')
+        || t.starts_with('#')
+        || t.starts_with("--")
+        || t.starts_with("'''")
+        || t.starts_with("\"\"\"")
+}
+
+/// The innermost definition containing `line`, if any.
+pub fn enclosing_def(spans: &[DefSpan], line: usize) -> Option<&DefSpan> {
+    spans
+        .iter()
+        .filter(|s| s.start <= line && line <= s.end)
+        .max_by_key(|s| s.start)
+}

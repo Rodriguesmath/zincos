@@ -759,9 +759,9 @@ fn ts_sig_preserves_string_unions_and_separates_adjacent_consts() {
     );
     assert!(
         out.contains(
-            "L4:v: export const fetchItems = async ( limit: number, ): Promise<string[]> =>"
+            "L4-8:v: export const fetchItems = async ( limit: number, ): Promise<string[]> =>"
         ) || out.contains(
-            "L4:f: export const fetchItems = async ( limit: number, ): Promise<string[]> =>"
+            "L4-8:f: export const fetchItems = async ( limit: number, ): Promise<string[]> =>"
         ),
         "multiline arrow fn should still join:\n{out}"
     );

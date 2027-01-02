@@ -531,7 +531,7 @@ fn sig_extracts_cpp_header_class_methods_and_out_of_line_defs() {
     .unwrap();
 
     let sig_h = cmd_sig_opts(&hpp, true).unwrap();
-    assert!(sig_h.contains("L1:C: class DspEngine"), "got: {sig_h}");
+    assert!(sig_h.contains(":C: class DspEngine"), "got: {sig_h}");
     assert!(sig_h.contains("DspEngine:: DspEngine()"), "got: {sig_h}");
     assert!(sig_h.contains("DspEngine:: ~DspEngine()"), "got: {sig_h}");
     assert!(

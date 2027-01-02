@@ -468,3 +468,54 @@ fn monorepo_call_disambiguation_avoids_cross_package_homonym_spray() {
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// The index stores a definition line and nothing else, so every surface that has to say
+/// how big a symbol is recomputes the end from the source. That recomputation has exactly
+/// one job: never report a range that stops inside the thing it is describing, and never
+/// swallow the next symbol's blank lines.
+#[test]
+fn def_spans_end_where_the_symbol_ends() {
+    let py = "class AuthMgr:\n    pass\n\ndef verify_token(x):\n    if x:\n        return True\n    return False\n";
+    let spans = def_spans(py, Lang::Py);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(
+        (spans[0].name.as_str(), spans[0].start, spans[0].end),
+        ("AuthMgr", 1, 2)
+    );
+    assert_eq!(
+        (spans[1].name.as_str(), spans[1].start, spans[1].end),
+        ("verify_token", 4, 7)
+    );
+}
+
+/// A method is nested inside its class, so the class's range has to survive the method's
+/// start: indentation is the only nesting signal the line scanner has, and getting this
+/// wrong makes every class look like a two-line declaration.
+#[test]
+fn a_nested_definition_does_not_end_its_container() {
+    let py =
+        "class Cache:\n    def get(self):\n        return 1\n\n    def put(self):\n        pass\n";
+    let spans = def_spans(py, Lang::Py);
+    let cache = spans.iter().find(|s| s.name == "Cache").expect("class");
+    assert_eq!(
+        (cache.start, cache.end),
+        (1, 6),
+        "class truncated by its own method: {cache:?}"
+    );
+    let get = spans.iter().find(|s| s.name == "get").expect("get");
+    assert_eq!((get.start, get.end), (2, 3), "{get:?}");
+    let put = spans.iter().find(|s| s.name == "put").expect("put");
+    assert_eq!((put.start, put.end), (5, 6), "{put:?}");
+}
+
+/// A range that runs to end-of-file must still exclude trailing blank lines, and the
+/// enclosing lookup must return the innermost definition rather than the outermost.
+#[test]
+fn enclosing_prefers_the_innermost_definition() {
+    let py = "class A:\n    def m(self):\n        pass\n\n\n";
+    let spans = def_spans(py, Lang::Py);
+    let inner = enclosing_def(&spans, 3).expect("line 3 is inside m");
+    assert_eq!(inner.name, "m");
+    assert_eq!(inner.end, 3);
+    assert!(enclosing_def(&spans, 99).is_none(), "line past eof");
+}

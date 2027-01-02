@@ -70,7 +70,10 @@ fn map_extract_grep_work() {
     .unwrap();
 
     let m = tools::cmd_map(&py, 20, None).unwrap();
-    assert!(m.contains("L1:C:AuthMgr") && m.contains("L4:f:verify_token"));
+    assert!(
+        m.contains("L1-2:C:AuthMgr") && m.contains("L4-9:f:verify_token"),
+        "ranges must be the symbol's own lines, not the next one's: {m}"
+    );
 
     let ex = tools::cmd_extract(
         &format!("{}:verify_token", py.display()),

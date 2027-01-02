@@ -316,7 +316,12 @@ pub fn cmd_anchor(spec: &str) -> Result<String, String> {
         }
     };
     if target_line == 0 || target_line > lines.len() {
-        return Err("line out of range".to_string());
+        // The same rule `x` follows: a range error names the length, so the caller can
+        // retry against a fact instead of a guess.
+        return Err(format!(
+            "line {target_line} out of range (file has {} lines)",
+            lines.len()
+        ));
     }
     let center = target_line - 1;
     let mut s = center;

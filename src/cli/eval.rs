@@ -54,7 +54,7 @@ pub(crate) fn cmd_init(target: &str, print_only: bool) -> Result<String, String>
     const SNIPPET: &str = "\n<!-- zincos -->\n\
 ## Code Navigation (Zincos)\n\
 Prefer `zincos` over reading whole files:\n\
-- `zincos b .` builds the index under `.git/zincos/idx` (incremental + co-change history).\n\
+- `zincos b .` builds the index under `.git/zincos/idx` (incremental + co-change history); `zincos doctor` says whether the install can answer at all (schema, age, git, MCP) and ends on the fix.\n\
 - `zincos m [dir]` is the first call in a repository you have not seen: entry points first (`[entry]`), then files by how much their definitions say, `(+N)` for names not printed, and a closing line naming the directories the cut-off left out.\n\
 - `zincos brief \"<goal>\" -b 1500` one-shot briefing (loc + lean slice + sig). `zincos loc \"<goal>\" [-n 5]` is the list alone (`path -> f:sym@line, ...`).\n\
 - `zincos x <file:sym>` reads one symbol and `zincos sig <file>` lists signatures with their span (`L246-253`) and doc sentence; both are cheaper than the file. `--compact` drops the prose.\n\
@@ -63,6 +63,7 @@ Prefer `zincos` over reading whole files:\n\
 - Before editing, `zincos anchor <file:sym>` returns the smallest block that appears once in the file, so the patch applies on the first try.\n\
 - After editing, `zincos impact` names the symbols the diff touched and the call sites a rename orphaned; `zincos d` is the compact diff.\n\
 - A failing test or compiler log goes to `zincos diagnose` (ANSI stripped, duplicate frames collapsed, `TRACE:` names file and symbol); `zincos log <file>` prunes a long log.\n\
+- After a batch of edits, `zincos watch --once` refreshes the index so the next answer does not pay the scan; `watch` in the background keeps it current.\n\
 - If `loc` prints `-- low conf` or `0hit`, fall back to `zincos g` (literal) or `zincos g --code` (bounded regex); the low-conf line already prints the `g` command to run.\n\
 - `zincos f [--hidden] [-a|--all] [--glob pat] <pat> [dir ...]` finds repo-relative file paths.\n\
 - With the MCP server (`zincos mcp`) every surface above is a tool: `zincos_map`, `zincos_brief`, `zincos_loc`, `zincos_extract`, `zincos_sig`, `zincos_anchor`, `zincos_impact`, `zincos_grep`, `zincos_find`, `zincos_diagnose`, `zincos_ctx`, and the semantic graph tools.\n\

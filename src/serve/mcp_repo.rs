@@ -186,10 +186,29 @@ pub(super) fn mcp_error(id: &str, code: i32, msg: &str) -> String {
 }
 
 pub(super) fn mcp_tool_result(id: &str, text: &str, is_error: bool) -> String {
-    format!(
-        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{}"}}],"isError":{is_error}}}}}"#,
-        json_esc_local(text)
-    )
+    mcp_tool_result_with(id, text, is_error, None)
+}
+
+/// `structured` is already-serialised JSON for the same answer, emitted beside the text.
+/// A caller that can read fields does not have to re-parse `path -> sym@line` out of the
+/// prose, and a caller that cannot ignores the field -- which is why this is additive
+/// rather than a second shape of the same tool.
+pub(super) fn mcp_tool_result_with(
+    id: &str,
+    text: &str,
+    is_error: bool,
+    structured: Option<&str>,
+) -> String {
+    match structured {
+        Some(json) => format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{}"}}],"structuredContent":{json},"isError":{is_error}}}}}"#,
+            json_esc_local(text)
+        ),
+        None => format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{}"}}],"isError":{is_error}}}}}"#,
+            json_esc_local(text)
+        ),
+    }
 }
 
 pub(super) fn req_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<&'a str, String> {

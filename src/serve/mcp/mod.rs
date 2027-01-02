@@ -11,7 +11,8 @@ use super::mcp_envelope::{
     ExtractChunk,
 };
 use super::mcp_repo::{
-    mcp_error, mcp_tool_result, mcp_tools_list_json, opt_sid, resolve_tool_session,
+    mcp_error, mcp_tool_result, mcp_tool_result_with, mcp_tools_list_json, opt_sid,
+    resolve_tool_session,
 };
 use crate::session::{SessionManager, SessionState};
 use std::io::{self, BufRead, Write};
@@ -103,10 +104,26 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
     };
 
     match method {
-        "initialize" => Some(format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}},"experimental":{{"statefulContext":{{"protocolVersion":1,"sessionTool":"zincos_session","envelopeParams":["sid","envelope","ack_seq","mode","scope"]}}}}}},"serverInfo":{{"name":"zincos","version":"{}"}}}}}}"#,
-            env!("CARGO_PKG_VERSION")
-        )),
+        "initialize" => {
+            // Reply with the caller's protocol when it is one this server speaks. It
+            // answered `2024-11-05` to everything, which is the version before
+            // `structuredContent` existed -- so the answers below could carry fields and
+            // the client would never look for them.
+            let asked = val
+                .get("params")
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(crate::json::Value::as_str)
+                .unwrap_or("");
+            let version = if asked == "2025-06-18" {
+                "2025-06-18"
+            } else {
+                "2024-11-05"
+            };
+            Some(format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"{version}","capabilities":{{"tools":{{}},"experimental":{{"statefulContext":{{"protocolVersion":1,"sessionTool":"zincos_session","envelopeParams":["sid","envelope","ack_seq","mode","scope"]}}}}}},"serverInfo":{{"name":"zincos","version":"{}"}}}}}}"#,
+                env!("CARGO_PKG_VERSION")
+            ))
+        }
         "ping" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)),
         "tools/list" => Some(format!(
             r#"{{"jsonrpc":"2.0","id":{id},"result":{}}}"#,
@@ -237,7 +254,20 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                         if managed_sid {
                             session.advance_seq();
                         }
-                        mcp_tool_result(&id, &out, false)
+                        // The text answer is `path -> f:sym@line, ...`; the same answer as
+                        // fields is what `loc --json` already emits, so a client that can
+                        // read fields does not re-parse the prose, and one that cannot sees
+                        // no difference.
+                        if tool == "zincos_loc" {
+                            let q = args
+                                .get("query")
+                                .and_then(crate::json::Value::as_str)
+                                .unwrap_or("");
+                            let json = crate::tools::loc_json(q, &out);
+                            mcp_tool_result_with(&id, &out, false, Some(&json))
+                        } else {
+                            mcp_tool_result(&id, &out, false)
+                        }
                     }
                     Err(e) => mcp_tool_result(&id, &e, true),
                 },

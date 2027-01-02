@@ -204,3 +204,56 @@ fn a_token_budget_is_actually_spent() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The machine answer must carry the fields the text answer shows. `zincos_loc` returned
+/// prose in `content` and nothing else, so a client had to re-parse `path -> f:sym@line`
+/// out of it; the server also answered `2024-11-05` to every handshake, which is the
+/// protocol version *before* `structuredContent` existed.
+#[test]
+fn the_machine_answer_carries_the_fields_the_text_answer_shows() {
+    use std::io::Write;
+    let (root, scratch, idx) = fixture("mcp_structured");
+    let idx_s = idx.to_string_lossy().to_string();
+    let mut child = Command::new(bin())
+        .args(["mcp", "-i", idx_s.as_str()])
+        .current_dir(&root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn zincos mcp");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zincos_loc","arguments":{{"query":"regex escape unsupported metacharacter","n":2}}}}}}"#
+        )
+        .unwrap();
+    }
+    let out = child.wait_with_output().expect("wait");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let init = lines.next().expect("initialize response");
+    assert!(
+        init.contains(r#""protocolVersion":"2025-06-18""#),
+        "the handshake must answer in the version it was asked in: {init}"
+    );
+    let call = lines.next().expect("tools/call response");
+    assert!(
+        call.contains(r#""structuredContent""#),
+        "the loc answer carries no fields: {call}"
+    );
+    for field in [r#""results""#, r#""symbols""#, r#""p""#, r#""low_conf""#] {
+        assert!(call.contains(field), "{field} missing from {call}");
+    }
+    assert!(
+        call.contains("src/grep/regex/compiler.rs"),
+        "the structured answer names no path: {call}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

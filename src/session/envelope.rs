@@ -44,6 +44,10 @@ pub struct DeltaEnvelope {
     pub generation: u64,
     pub sequence: u64,
     pub mode: DeltaMode,
+    /// Why a `full` answer is full. Delta needs the caller to echo the previous
+    /// `sequence` in `ack_seq`; a client that does not is answered in full forever and
+    /// had no way to learn that from the answer.
+    pub full_reason: Option<&'static str>,
     pub scope: Option<String>,
     pub added: Vec<DeltaItem>,
     pub updated: Vec<DeltaItem>,
@@ -105,6 +109,8 @@ impl DeltaEnvelope {
                 DeltaMode::Delta => "delta",
             },
         );
+        out.push_str(",\"full_reason\":");
+        push_opt_json_str(&mut out, self.full_reason);
         out.push_str(",\"scope\":");
         push_opt_json_str(&mut out, self.scope.as_deref());
         out.push_str(",\"added\":");
@@ -172,13 +178,24 @@ pub fn compute_context_delta_checked(
     items: &[ScopedEvidenceInput],
 ) -> (DeltaEnvelope, Vec<PendingEvidence>, Vec<EvidenceKey>) {
     let next_seq = current_seq.saturating_add(1);
-    let resync_needed =
-        continuity_broken || (!force_full && current_seq > 0 && ack_seq != Some(current_seq));
+    let unacked = !force_full && current_seq > 0 && ack_seq != Some(current_seq);
+    let resync_needed = continuity_broken || unacked;
     let is_full = force_full || resync_needed;
     let mode = if is_full {
         DeltaMode::Full
     } else {
         DeltaMode::Delta
+    };
+    let full_reason = if !is_full {
+        None
+    } else if force_full {
+        Some("forced")
+    } else if continuity_broken {
+        Some("index_changed")
+    } else if unacked {
+        Some("ack_required")
+    } else {
+        None
     };
 
     let mut added = Vec::new();
@@ -250,6 +267,7 @@ pub fn compute_context_delta_checked(
         generation: index_gen,
         sequence: next_seq,
         mode,
+        full_reason,
         scope: scope.map(str::to_owned),
         added,
         updated,

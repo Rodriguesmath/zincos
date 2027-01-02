@@ -58,6 +58,19 @@ pub fn cmd_diff(extra_args: &[String]) -> Result<String, String> {
     if skipped > 0 {
         out.push_str(&format!("+{skipped}L\n"));
     }
+    if out.trim().is_empty() {
+        // An empty stdout is indistinguishable from a command that did nothing. It also
+        // hides the case an agent hits most: new files, which `git diff` does not track.
+        let untracked = Command::new("git")
+            .args(["ls-files", "--others", "--exclude-standard"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).lines().count())
+            .unwrap_or(0);
+        out = match untracked {
+            0 => "0chg\n".to_string(),
+            n => format!("0chg ({n} untracked file(s) are not in a diff; `zincos f` lists them)\n"),
+        };
+    }
     log_gain("d", raw_str.len(), out.len());
     Ok(out)
 }

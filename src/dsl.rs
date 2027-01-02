@@ -523,6 +523,15 @@ pub fn fmt_nodes(g: &Graph, ids: &[u32], with_degree: bool) -> String {
         dir_map.insert(*dir, alias);
     }
 
+    // The leading base36 is the only address every other tool accepts (`x <id>`), while
+    // `pN/file` is a within-answer abbreviation that `x` cannot resolve. Say so once:
+    // without it a model pastes `p1/cse_main.py:cse` back and gets `E: path not found`.
+    if dirs.is_empty() {
+        out.push_str("-- id:K:name@path#line; `x <id>` reads one\n");
+    } else {
+        out.push_str("-- id:K:name@alias/path#line; `x <id>` reads one\n");
+    }
+
     // Track exact file repeats for even tighter output (e.g., @= reuses previous node's path)
     let mut last_path: Option<&str> = None;
     for &id in ids {

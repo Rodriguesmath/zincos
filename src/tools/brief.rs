@@ -145,7 +145,10 @@ pub fn cmd_impact_from_bytes(
             .map(str::trim)
             .find(|l| !l.is_empty())
             .unwrap_or("git diff failed");
-        return Err(format!("git:{reason}"));
+        return Err(format!(
+            "git:impact diff {} failed ({reason}); pass a path or a revision, e.g. `zincos impact HEAD~1`",
+            git_args.join(" ")
+        ));
     }
     let raw = String::from_utf8_lossy(&output.stdout);
     let changed: Vec<String> = raw

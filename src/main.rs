@@ -780,7 +780,7 @@ fn main() -> ExitCode {
                         );
                     } else {
                         println!(
-                            "N{} E{} F{} {}B",
+                            "N{} E{} F{} {}B (nodes,edges,files,bytes)",
                             g.nodes.len(),
                             g.edges.len(),
                             g.files,

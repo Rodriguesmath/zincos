@@ -10,13 +10,13 @@ artifact, not the working tree: work in progress counts when it ships.
 
 | Gap | Name | Status |
 | :-- | :--- | :----- |
-| P0 | Distribution (installer, musl, docker, action, attestation) | Planned |
-| P1 | First contact (doctor, help examples, exit codes) | Planned |
-| P2 | Confidence (codec fuzzing, bench gate in CI, coverage) | Planned |
+| P0 | Distribution (installer, musl, docker, action, attestation) | **Done** — `scripts/install.sh`, `scripts/install.ps1`, musl leg, `SHA256SUMS`, provenance, `Dockerfile`, `action.yml`, README `## Install` |
+| P1 | First contact (doctor, help examples, exit codes) | **Done** — `zincos doctor` (0/1, `--json`), `help <cmd>`, first-turn help footer, `--version --json`, exit-code contract |
+| P2 | Confidence (codec fuzzing, bench gate in CI, coverage) | **Done** — `src/robustness.rs` (900 mutated cases over the three codecs, found and fixed two panics), `scripts/perf_gate.py --gate` on the Linux CI leg. Line coverage is still not measured |
 | P3 | Governance (this batch) | **Done** |
-| P4 | Scale (measure beyond 4k files, RSS of `serve`) | Planned |
-| P5 | Multi-language benchmark | Planned |
-| P6 | Integration (watch, MCP resources/cancellation, editor) | Planned |
+| P4 | Scale (measure beyond 4k files, RSS of `serve`) | **Done** — `bench_out/scale_probe.py` + `docs/scale.md`, measured to 200 000 files (build RSS linear, daemon 1.63 B per index byte, latency the wall) |
+| P5 | Multi-language benchmark | **Done** — `bench_out/multilang_recall.py` + `docs/multilang-benchmark.md` (Go .80, Java .867, Rust .85, Python .617, JS .265 at @5) |
+| P6 | Integration (watch, MCP resources/cancellation, editor) | **Partial** — `zincos watch` shipped; MCP `resources`/`list` and an editor client are still planned |
 
 ## P0 — Distribution (installer, musl, docker, action, attestation)
 

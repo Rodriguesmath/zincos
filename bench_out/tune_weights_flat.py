@@ -3,10 +3,10 @@
 
 The weights are compiled constants (`intel/inv/query.rs` for the disk path,
 `intel/inv/flat.rs` for the RAM path, both mirrored from the same numbers). To run a
-point, patch both, `cargo build --release`, and run this script with the value; it
-prints the row that goes in the table below. An earlier revision of this experiment
-carried a `ZINCOS_W_*` environment override; it was removed once the sweep showed no
-effect worth keeping a backdoor in the ranking hot path for.
+point, patch both, `cargo build --release`, and run `bench_out/eval_full_ram.py`; the
+rows below are what it printed. An earlier revision of this experiment carried a
+`ZINCOS_W_*` environment override; it was removed once the sweep showed no effect
+worth keeping a backdoor in the ranking hot path for.
 
 Measured 2027-01-02, fast screen n=2197 answerable, 4.0s per point:
 
@@ -31,20 +31,9 @@ sampling error of the screen at this n is about 1pp. The surface is flat, so the
 weights are not where the remaining loss is: the miss is structural (a file that no
 field mentions), not a misallocation between fields. Do not spend more time here
 without a new feature in the index.
-"""
 
-import sys
-
-
-def main():
-    print(__doc__)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
-
-## A second structural attempt, also inside the noise
+A second structural attempt, also inside the noise
+--------------------------------------------------
 
 `apply_directory_spread` -- lift the weaker members of a directory by a fraction of its
 best score, motivated by the `39.9%` of rank-2/3 misses that have a same-directory
@@ -65,3 +54,15 @@ What this closes: lexical ranking, field weighting and directory proximity all s
 `~59%` rank 1. The remaining loss is a file that the issue text and the file's own terms
 do not connect at all -- which needs a signal the index does not have today, not a
 redistribution of the signals it does.
+"""
+
+import sys
+
+
+def main():
+    print(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

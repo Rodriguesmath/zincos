@@ -548,3 +548,22 @@ fn braces_inside_literals_do_not_move_a_span() {
     let spans = def_spans(js, Lang::Js);
     assert_eq!(spans[0].end, 4);
 }
+
+/// Python 3 identifiers are Unicode. An ASCII-only predicate cut `verificar_ação` at the
+/// `ç`: `sig` printed `verificar_a`, `loc` offered `f:verificar_a@2`, and asking for the
+/// symbol by the name in the source answered `symbol not found`.
+#[test]
+fn a_unicode_identifier_is_kept_whole() {
+    let py = "# Conversão de açaí\n\ndef verificar_ação(entrada):\n    resultado = entrada.strip()\n    return resultado\n";
+    let spans = def_spans(py, Lang::Py);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].name, "verificar_ação");
+    assert_eq!((spans[0].start, spans[0].end), (3, 5));
+
+    // ASCII is unchanged, and a leading digit is still not an identifier.
+    assert_eq!(
+        crate::scan::langs::take_ident("plain_name(1)").as_deref(),
+        Some("plain_name")
+    );
+    assert_eq!(crate::scan::langs::take_ident("1abc"), None);
+}

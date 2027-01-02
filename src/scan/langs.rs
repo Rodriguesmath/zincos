@@ -74,7 +74,7 @@ pub fn extract_cpp_member_def(eff_trim: &str, class_name: &str) -> Option<(Kind,
     }
     // Regular member function: `[qualifiers] RetType MethodName(...)`
     let name = before
-        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .rsplit(|c: char| !is_ident_char(c))
         .next()
         .unwrap_or("");
     if name.len() < 2
@@ -200,14 +200,27 @@ pub(super) fn is_comment(trimmed: &str, lang: Lang) -> bool {
     }
 }
 
+/// Identifier characters, Unicode-aware. Python 3 allows `verificar_ação`, and an
+/// ASCII-only predicate cut the name at the `ç` -- `sig` printed `verificar_a`, `loc`
+/// offered `f:verificar_a@2`, and `x file:verificar_ação` answered `symbol not found`.
+/// Rust, C and Go identifiers are ASCII in practice, so the wider predicate changes
+/// nothing for them.
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn is_ident_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_'
+}
+
 pub(super) fn take_ident(s: &str) -> Option<String> {
     let end = s
         .char_indices()
         .take_while(|(i, c)| {
             if *i == 0 {
-                c.is_ascii_alphabetic() || *c == '_'
+                is_ident_start(*c)
             } else {
-                c.is_ascii_alphanumeric() || *c == '_'
+                is_ident_char(*c)
             }
         })
         .last()
@@ -372,7 +385,7 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                 if rest.ends_with(';') && !rest.contains('(') {
                     let no_semi = rest.trim_end_matches(';').trim_end();
                     let name = no_semi
-                        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .rsplit(|c: char| !is_ident_char(c))
                         .next()
                         .unwrap_or("");
                     if !name.is_empty()
@@ -414,7 +427,7 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                 if let Some(paren) = t.find('(') {
                     let before = t[..paren].trim_end();
                     let name = before
-                        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .rsplit(|c: char| !is_ident_char(c))
                         .next()
                         .unwrap_or("");
                     if name.len() >= 2

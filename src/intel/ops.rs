@@ -264,6 +264,9 @@ pub fn cmd_log(input_path: Option<&str>, max_lines: usize) -> Result<String, Str
         if t.trim().is_empty() {
             continue;
         }
+        if is_build_progress(t) {
+            continue;
+        }
         if is_ext_frame(t) {
             ext_skipped += 1;
             continue;
@@ -589,6 +592,21 @@ pub fn cmd_diagnose(raw: &str, idx_path: &Path, max_lines: usize) -> String {
     out
 }
 
+/// Toolchain progress that says nothing about why a run failed.
+///
+/// `Compiling`, `Finished` and `Running unittests` open every cargo run, pass or fail, so in a
+/// failure report they are the lines a caller scrolls past. The advisory `RUST_BACKTRACE=1` note
+/// only appears when backtraces are off, which is the default for every run that prints it.
+fn is_build_progress(t: &str) -> bool {
+    let t = t.trim_start();
+    t.starts_with("Compiling ")
+        || t.starts_with("Finished ")
+        || t.starts_with("Running unittests")
+        || t.starts_with("Running Doc-tests")
+        || t.starts_with("Blocking waiting")
+        || t.starts_with("note: run with `RUST_BACKTRACE=1`")
+}
+
 pub(super) fn compact_log_str(raw: &str, max_lines: usize) -> String {
     let mut out = String::new();
     let mut prev: Option<String> = None;
@@ -599,6 +617,9 @@ pub(super) fn compact_log_str(raw: &str, max_lines: usize) -> String {
         let clean = strip_ansi(raw_line);
         let t = clean.trim_end();
         if t.trim().is_empty() {
+            continue;
+        }
+        if is_build_progress(t) {
             continue;
         }
         if is_ext_frame(t) {

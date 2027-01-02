@@ -186,3 +186,20 @@ fn a_trace_frame_outside_a_definition_is_marked_as_a_landmark() {
     assert!(outside.contains("marks a landmark"), "got:\n{outside}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A cargo run prints its build progress whether it passes or fails, so those lines say
+/// nothing about why it failed; the failure and its frame are what the caller needs.
+#[test]
+fn a_failure_report_drops_toolchain_progress() {
+    let raw = "   Compiling chk v0.1.0 (/tmp/chk)\n    Finished `test` profile in 0.56s\n     Running unittests src/lib.rs\n\
+               test tests::adds ... FAILED\n\
+               thread 'tests::adds' panicked at src/lib.rs:10:9:\n\
+               note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\
+               error: test failed, to rerun pass `--lib`\n";
+    let out = super::ops::compact_log_str(raw, 40);
+    assert!(!out.contains("Compiling chk"), "got:\n{out}");
+    assert!(!out.contains("Running unittests"), "got:\n{out}");
+    assert!(!out.contains("RUST_BACKTRACE"), "got:\n{out}");
+    assert!(out.contains("tests::adds ... FAILED"), "got:\n{out}");
+    assert!(out.contains("panicked at src/lib.rs:10:9"), "got:\n{out}");
+}

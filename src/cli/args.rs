@@ -12,7 +12,9 @@ pub(crate) fn parse_build_args(rest: &[String]) -> Result<(PathBuf, PathBuf, boo
     while i < rest.len() {
         let a = &rest[i];
         if a == "-o" {
-            let val = rest.get(i + 1).ok_or_else(|| format!("missing value for -o; {USAGE}"))?;
+            let val = rest
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for -o; {USAGE}"))?;
             explicit_out = Some(PathBuf::from(val));
             i += 2;
         } else if a == "-f" || a == "--force" {
@@ -30,7 +32,9 @@ pub(crate) fn parse_build_args(rest: &[String]) -> Result<(PathBuf, PathBuf, boo
 }
 
 /// `zincos g` argv: `[-l|-c|-w|-s|-E|--no-trunc] [-C n] [--glob p] <pat> [dir|file ...]`. Unknown flags are rejected.
-pub(crate) fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, tools::GrepOpts), String> {
+pub(crate) fn parse_grep_args(
+    rest: &[String],
+) -> Result<(String, Vec<PathBuf>, tools::GrepOpts), String> {
     const USAGE: &str = "usage: zincos g [-l|-c|-w|-s|-E|--no-trunc] [-C n] [--glob pat] <pat> [dir|file ...]  (see `zincos g --help`)";
     let mut opts = tools::GrepOpts::default();
     let mut pos: Vec<&String> = Vec::new();
@@ -59,7 +63,16 @@ pub(crate) fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, 
         } else if !flags_done
             && matches!(
                 a.as_str(),
-                "--ignore-case" | "-n" | "--line-number" | "-r" | "-R" | "--recursive" | "-rn" | "-nr" | "-H" | "--with-filename"
+                "--ignore-case"
+                    | "-n"
+                    | "--line-number"
+                    | "-r"
+                    | "-R"
+                    | "--recursive"
+                    | "-rn"
+                    | "-nr"
+                    | "-H"
+                    | "--with-filename"
             )
         {
             // No-op compatibility with rg/grep muscle memory (line numbers & recursion are always on).
@@ -70,17 +83,27 @@ pub(crate) fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, 
         } else if !flags_done && a == "--rank" {
             opts.rank = true;
         } else if !flags_done && (a == "-m" || a == "--per-file") {
-            let n = rest.get(i + 1).ok_or_else(|| format!("missing value for {a}; {USAGE}"))?;
-            let val: usize = n.parse().map_err(|_| format!("invalid {a} value '{n}'; {USAGE}"))?;
+            let n = rest
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for {a}; {USAGE}"))?;
+            let val: usize = n
+                .parse()
+                .map_err(|_| format!("invalid {a} value '{n}'; {USAGE}"))?;
             opts.per_file = val.min(100);
             i += 1;
         } else if !flags_done && a == "-C" {
-            let n = rest.get(i + 1).ok_or_else(|| format!("missing value for -C; {USAGE}"))?;
-            let val: usize = n.parse().map_err(|_| format!("invalid -C value '{n}'; {USAGE}"))?;
+            let n = rest
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for -C; {USAGE}"))?;
+            let val: usize = n
+                .parse()
+                .map_err(|_| format!("invalid -C value '{n}'; {USAGE}"))?;
             opts.context = val.min(5);
             i += 1;
         } else if !flags_done && a == "--glob" {
-            let pat = rest.get(i + 1).ok_or_else(|| format!("missing value for --glob; {USAGE}"))?;
+            let pat = rest
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value for --glob; {USAGE}"))?;
             opts.globs.push(pat.clone());
             i += 1;
         } else if !flags_done && a.starts_with('-') && a.len() > 1 {
@@ -91,13 +114,18 @@ pub(crate) fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, 
         i += 1;
     }
     if opts.files_only && opts.count_only {
-        return Err(format!("mutually exclusive flags '-l' and '-c' cannot be combined; {USAGE}"));
+        return Err(format!(
+            "mutually exclusive flags '-l' and '-c' cannot be combined; {USAGE}"
+        ));
     }
     match pos.as_slice() {
         [] => Err(USAGE.to_string()),
         [p] => Ok(((*p).clone(), vec![PathBuf::from(".")], opts)),
         [p, rest_paths @ ..] => {
-            let roots = rest_paths.iter().map(|d| PathBuf::from(d.as_str())).collect();
+            let roots = rest_paths
+                .iter()
+                .map(|d| PathBuf::from(d.as_str()))
+                .collect();
             Ok(((*p).clone(), roots, opts))
         }
     }
@@ -106,7 +134,18 @@ pub(crate) fn parse_grep_args(rest: &[String]) -> Result<(String, Vec<PathBuf>, 
 #[allow(clippy::type_complexity)]
 pub(crate) fn parse_extract_args(
     rest: &[String],
-) -> Result<(Vec<String>, PathBuf, bool, bool, bool, Option<String>, Option<String>), String> {
+) -> Result<
+    (
+        Vec<String>,
+        PathBuf,
+        bool,
+        bool,
+        bool,
+        Option<String>,
+        Option<String>,
+    ),
+    String,
+> {
     const USAGE: &str = "usage: zincos x <id|file:a-b|file:sym> [spec2 ...] [--file <path> --sym <sel>] [--lean] [--slice <var>] [--hint <goal>] [--deps]";
     let mut specs: Vec<String> = Vec::new();
     let mut idx: Option<PathBuf> = None;
@@ -125,27 +164,37 @@ pub(crate) fn parse_extract_args(
             "--deps" => want_deps = true,
             "--seen" => use_seen = true,
             "-i" => {
-                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for -i; {USAGE}"))?;
+                let v = rest
+                    .get(i + 1)
+                    .ok_or_else(|| format!("missing value for -i; {USAGE}"))?;
                 idx = Some(PathBuf::from(v));
                 i += 1;
             }
             "--slice" => {
-                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for --slice; {USAGE}"))?;
+                let v = rest
+                    .get(i + 1)
+                    .ok_or_else(|| format!("missing value for --slice; {USAGE}"))?;
                 slice_var = Some(v.clone());
                 i += 1;
             }
             "--hint" => {
-                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for --hint; {USAGE}"))?;
+                let v = rest
+                    .get(i + 1)
+                    .ok_or_else(|| format!("missing value for --hint; {USAGE}"))?;
                 hint = Some(v.clone());
                 i += 1;
             }
             "--file" => {
-                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for --file; {USAGE}"))?;
+                let v = rest
+                    .get(i + 1)
+                    .ok_or_else(|| format!("missing value for --file; {USAGE}"))?;
                 explicit_file = Some(v.clone());
                 i += 1;
             }
             "--sym" | "--line" => {
-                let v = rest.get(i + 1).ok_or_else(|| format!("missing value for {a}; {USAGE}"))?;
+                let v = rest
+                    .get(i + 1)
+                    .ok_or_else(|| format!("missing value for {a}; {USAGE}"))?;
                 explicit_sym = Some(v.clone());
                 i += 1;
             }
@@ -163,14 +212,27 @@ pub(crate) fn parse_extract_args(
     if specs.is_empty() {
         return Err(USAGE.to_string());
     }
-    Ok((specs, idx.unwrap_or_else(default_read_idx), lean, want_deps, use_seen, slice_var, hint))
+    Ok((
+        specs,
+        idx.unwrap_or_else(default_read_idx),
+        lean,
+        want_deps,
+        use_seen,
+        slice_var,
+        hint,
+    ))
 }
 
 pub(crate) fn find_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].as_str())
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].as_str())
 }
 
-pub(crate) fn parse_positional_arg<'a>(rest: &'a [String], value_flags: &[&str]) -> Option<&'a str> {
+pub(crate) fn parse_positional_arg<'a>(
+    rest: &'a [String],
+    value_flags: &[&str],
+) -> Option<&'a str> {
     let mut i = 0;
     while i < rest.len() {
         let a = rest[i].as_str();
@@ -211,4 +273,3 @@ pub(crate) fn json_esc(s: &str) -> String {
     }
     out
 }
-

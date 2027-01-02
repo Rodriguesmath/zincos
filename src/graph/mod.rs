@@ -191,7 +191,13 @@ impl Graph {
         if kind == Kind::File {
             self.files += 1;
         }
-        self.nodes.push(Node { id, kind, name, path, line });
+        self.nodes.push(Node {
+            id,
+            kind,
+            name,
+            path,
+            line,
+        });
         self.out_adj.push(Vec::new());
         self.in_adj.push(Vec::new());
         id
@@ -213,7 +219,13 @@ impl Graph {
         self.out_adj[id as usize].len() + self.in_adj[id as usize].len()
     }
 
-    pub fn bfs(&self, start: u32, max_depth: usize, outgoing: bool, limit: usize) -> (Vec<u32>, Vec<Edge>) {
+    pub fn bfs(
+        &self,
+        start: u32,
+        max_depth: usize,
+        outgoing: bool,
+        limit: usize,
+    ) -> (Vec<u32>, Vec<Edge>) {
         let mut seen = HashSet::new();
         let mut order = Vec::new();
         let mut edges = Vec::new();
@@ -354,8 +366,11 @@ impl Graph {
                 }
             } else {
                 let b = seg.as_bytes();
-                let starts = |pre: &[u8]| b.len() >= pre.len() && b[..pre.len()].eq_ignore_ascii_case(pre);
-                let ends = |suf: &[u8]| b.len() >= suf.len() && b[b.len() - suf.len()..].eq_ignore_ascii_case(suf);
+                let starts =
+                    |pre: &[u8]| b.len() >= pre.len() && b[..pre.len()].eq_ignore_ascii_case(pre);
+                let ends = |suf: &[u8]| {
+                    b.len() >= suf.len() && b[b.len() - suf.len()..].eq_ignore_ascii_case(suf)
+                };
                 if (include_tests
                     && (starts(b"test_")
                         || starts(b"mock_")
@@ -593,7 +608,11 @@ impl Graph {
             .filter(|&u| !self.is_noise_node(u as u32) && core[u] > 0)
             .map(|u| (u as u32, core[u]))
             .collect();
-        res.sort_by(|a, b| b.1.cmp(&a.1).then(self.degree(b.0).cmp(&self.degree(a.0))).then(a.0.cmp(&b.0)));
+        res.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then(self.degree(b.0).cmp(&self.degree(a.0)))
+                .then(a.0.cmp(&b.0))
+        });
         res.truncate(limit);
         res
     }
@@ -644,7 +663,11 @@ impl Graph {
         for e in &self.edges {
             let s = remap[e.src as usize];
             let d = remap[e.dst as usize];
-            edges.push(Edge { src: s, op: e.op, dst: d });
+            edges.push(Edge {
+                src: s,
+                op: e.op,
+                dst: d,
+            });
             out_deg[s as usize] += 1;
             in_deg[d as usize] += 1;
         }
@@ -668,7 +691,6 @@ impl Graph {
         }
     }
 }
-
 
 mod codec;
 mod fast_loc;

@@ -89,7 +89,10 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         let ids: Vec<u32> = cores.iter().map(|(id, _)| *id).collect();
         let mut out = fmt_nodes(g, &ids, false);
         if !cores.is_empty() {
-            let tags: Vec<String> = cores.iter().map(|(id, k)| format!("{}:k{k}", to_b36(*id))).collect();
+            let tags: Vec<String> = cores
+                .iter()
+                .map(|(id, k)| format!("{}:k{k}", to_b36(*id)))
+                .collect();
             out.push_str(&tags.join(" "));
             out.push('\n');
         }
@@ -111,13 +114,21 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
             if seen.insert(v) {
                 nodes.push(v);
             }
-            edges.push(Edge { src: id, op, dst: v });
+            edges.push(Edge {
+                src: id,
+                op,
+                dst: v,
+            });
         }
         for &(op, u) in g.in_adj[id as usize].iter().take(20) {
             if seen.insert(u) {
                 nodes.push(u);
             }
-            edges.push(Edge { src: u, op, dst: id });
+            edges.push(Edge {
+                src: u,
+                op,
+                dst: id,
+            });
         }
         return Ok(fmt_subgraph(g, &nodes, &edges));
     }
@@ -154,7 +165,11 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
 
     // Shortest path / multi-terminal Steiner bridge: a~b or a~b~c...
     if q.contains('~') {
-        let parts: Vec<&str> = q.split('~').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let parts: Vec<&str> = q
+            .split('~')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
         if parts.len() < 2 {
             return Err("bad path query".to_string());
         }
@@ -165,7 +180,11 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         if terminals.len() == 2 {
             match g.shortest_path(terminals[0], terminals[1]) {
                 Some((nodes, edges, directed)) => {
-                    let mut out = if directed { String::new() } else { "~u\n".to_string() };
+                    let mut out = if directed {
+                        String::new()
+                    } else {
+                        "~u\n".to_string()
+                    };
                     out.push_str(&fmt_subgraph(g, &nodes, &edges));
                     return Ok(out);
                 }
@@ -184,9 +203,9 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
             let mut best: Option<(Vec<u32>, Vec<Edge>, bool)> = None;
             for &anchor in &tree_nodes {
                 if let Some(cand) = g.shortest_path(anchor, target) {
-                    let better = best
-                        .as_ref()
-                        .is_none_or(|b| cand.0.len() < b.0.len() || (cand.0.len() == b.0.len() && cand.2 && !b.2));
+                    let better = best.as_ref().is_none_or(|b| {
+                        cand.0.len() < b.0.len() || (cand.0.len() == b.0.len() && cand.2 && !b.2)
+                    });
                     if better {
                         best = Some(cand);
                     }
@@ -211,7 +230,11 @@ pub fn eval(g: &Graph, expr: &str) -> Result<String, String> {
         if tree_nodes.len() <= 1 {
             return Ok("0path\n".to_string());
         }
-        let mut out = if any_undir { "~u\n".to_string() } else { String::new() };
+        let mut out = if any_undir {
+            "~u\n".to_string()
+        } else {
+            String::new()
+        };
         out.push_str(&fmt_subgraph(g, &tree_nodes, &tree_edges));
         return Ok(out);
     }
@@ -249,18 +272,107 @@ pub fn split_ident_tokens(s: &str) -> Vec<String> {
 pub fn is_q_stop(t: &str) -> bool {
     matches!(
         t,
-        "the" | "and" | "for" | "with" | "that" | "this" | "from" | "are" | "was" | "were"
-        | "have" | "has" | "had" | "not" | "but" | "can" | "will" | "would" | "should" | "could"
-        | "when" | "where" | "what" | "which" | "who" | "how" | "why" | "into" | "also" | "more"
-        | "some" | "such" | "only" | "then" | "than" | "them" | "they" | "their" | "there"
-        | "been" | "being" | "does" | "did" | "done" | "use" | "using" | "used" | "like" | "just"
-        | "all" | "any" | "one" | "two" | "out" | "about" | "after" | "before" | "here" | "make"
-        | "makes" | "made" | "file" | "files" | "line" | "lines" | "code" | "error" | "issue"
-        | "bug" | "test" | "tests" | "run" | "running" | "following" | "example"
-        | "def" | "class" | "self" | "return" | "import" | "none" | "true" | "false"
-        | "const" | "let" | "var" | "function" | "pub" | "fn" | "struct" | "impl"
-        | "else" | "elif" | "try" | "except" | "raise" | "pass" | "while" | "yield"
-        | "async" | "await"
+        "the"
+            | "and"
+            | "for"
+            | "with"
+            | "that"
+            | "this"
+            | "from"
+            | "are"
+            | "was"
+            | "were"
+            | "have"
+            | "has"
+            | "had"
+            | "not"
+            | "but"
+            | "can"
+            | "will"
+            | "would"
+            | "should"
+            | "could"
+            | "when"
+            | "where"
+            | "what"
+            | "which"
+            | "who"
+            | "how"
+            | "why"
+            | "into"
+            | "also"
+            | "more"
+            | "some"
+            | "such"
+            | "only"
+            | "then"
+            | "than"
+            | "them"
+            | "they"
+            | "their"
+            | "there"
+            | "been"
+            | "being"
+            | "does"
+            | "did"
+            | "done"
+            | "use"
+            | "using"
+            | "used"
+            | "like"
+            | "just"
+            | "all"
+            | "any"
+            | "one"
+            | "two"
+            | "out"
+            | "about"
+            | "after"
+            | "before"
+            | "here"
+            | "make"
+            | "makes"
+            | "made"
+            | "file"
+            | "files"
+            | "line"
+            | "lines"
+            | "code"
+            | "error"
+            | "issue"
+            | "bug"
+            | "test"
+            | "tests"
+            | "run"
+            | "running"
+            | "following"
+            | "example"
+            | "def"
+            | "class"
+            | "self"
+            | "return"
+            | "import"
+            | "none"
+            | "true"
+            | "false"
+            | "const"
+            | "let"
+            | "var"
+            | "function"
+            | "pub"
+            | "fn"
+            | "struct"
+            | "impl"
+            | "else"
+            | "elif"
+            | "try"
+            | "except"
+            | "raise"
+            | "pass"
+            | "while"
+            | "yield"
+            | "async"
+            | "await"
     )
 }
 
@@ -318,7 +430,8 @@ pub fn bm25_scores(g: &Graph, query: &str) -> Vec<f32> {
         });
         if !maybe_hit {
             // Approximate avgdl contribution without allocating Vec<String>
-            total_len += (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };
+            total_len +=
+                (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };
             continue;
         }
         let mut toks = split_ident_tokens(&node.name);
@@ -510,14 +623,31 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("zincos_dsl_ops_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("src")).unwrap();
-        std::fs::write(tmp.join("src/auth.rs"), "pub fn validate_token() {}\npub fn refresh_session() { validate_token(); }\n").unwrap();
-        std::fs::write(tmp.join("src/math.rs"), "pub fn add(a: i32, b: i32) -> i32 { a + b }\n").unwrap();
+        std::fs::write(
+            tmp.join("src/auth.rs"),
+            "pub fn validate_token() {}\npub fn refresh_session() { validate_token(); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("src/math.rs"),
+            "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        )
+        .unwrap();
         let g = crate::scan::scan_dir_with_inv(&tmp, None);
 
         let scores = bm25_scores(&g, "validate_token");
-        let (best_idx, best_s) = scores.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        let (best_idx, best_s) = scores
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
         assert!(best_s > 0.0);
-        assert!(g.nodes[best_idx].name.contains("validate_token"), "got {}", g.nodes[best_idx].name);
+        assert!(
+            g.nodes[best_idx].name.contains("validate_token"),
+            "got {}",
+            g.nodes[best_idx].name
+        );
 
         let by_kind = eval(&g, "@f:5").unwrap();
         assert!(by_kind.contains("validate_token") && by_kind.contains("refresh_session"));

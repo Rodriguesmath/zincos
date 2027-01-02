@@ -1,9 +1,9 @@
+#[cfg(test)]
+use super::policy::canonical_root_for_standalone;
 use super::policy::{
     is_sensitive_secret_file, repo_rel_path, resolve_contained_target, should_include_file,
     should_traverse_dir, SkipStats,
 };
-#[cfg(test)]
-use super::policy::canonical_root_for_standalone;
 use super::{path_allowed_by_globs, GrepMatch, GrepOut, MAX_GREP_FILES};
 use crate::scan::{detect_lang_pub, is_gitignored, is_skipped_dir, load_simple_gitignore};
 use std::collections::HashSet;
@@ -70,7 +70,9 @@ pub(super) fn collect_search_files(
     if out.len() >= max {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     let has_ig = !ignored.is_empty();
     let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
     let mut files_here: Vec<(String, PathBuf)> = Vec::new();
@@ -80,13 +82,19 @@ pub(super) fn collect_search_files(
         }
         let Ok(ft) = e.file_type() else { continue };
         let p = e.path();
-        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
         if ft.is_symlink() {
-            let Ok(canon_p) = crate::security::canonicalize_clean(&p) else { continue };
+            let Ok(canon_p) = crate::security::canonicalize_clean(&p) else {
+                continue;
+            };
             if !canon_p.starts_with(canon_root) {
                 continue;
             }
-            let Some(rel) = repo_rel_path(canon_root, &canon_p) else { continue };
+            let Some(rel) = repo_rel_path(canon_root, &canon_p) else {
+                continue;
+            };
             if crate::security::path_touches_git_internal(&rel)
                 || crate::security::canon_touches_git_internal(&canon_p)
             {
@@ -117,13 +125,17 @@ pub(super) fn collect_search_files(
             if !should_traverse_dir(name, hidden) {
                 continue;
             }
-            let Some(rel) = repo_rel_path(canon_root, &p) else { continue };
+            let Some(rel) = repo_rel_path(canon_root, &p) else {
+                continue;
+            };
             if has_ig && is_gitignored(ignored, name, &rel) {
                 continue;
             }
             subdirs.push((rel, p));
         } else if ft.is_file() {
-            let Some(rel) = repo_rel_path(canon_root, &p) else { continue };
+            let Some(rel) = repo_rel_path(canon_root, &p) else {
+                continue;
+            };
             if !should_include_file(&p, name, hidden) {
                 stats.record(name);
                 continue;
@@ -149,7 +161,17 @@ pub(super) fn collect_search_files(
             return;
         }
         if visited_dirs.insert(sub.clone()) {
-            collect_search_files(canon_root, &sub, ignored, hidden, visited_dirs, seen_files, out, max, stats);
+            collect_search_files(
+                canon_root,
+                &sub,
+                ignored,
+                hidden,
+                visited_dirs,
+                seen_files,
+                out,
+                max,
+                stats,
+            );
         }
     }
 }
@@ -194,7 +216,10 @@ pub fn cmd_find_in_repo_opts(
         base_dir,
         pattern,
         targets,
-        &FindOpts { hidden, ..Default::default() },
+        &FindOpts {
+            hidden,
+            ..Default::default()
+        },
     )
 }
 
@@ -247,7 +272,8 @@ pub fn cmd_find_in_repo_with_opts(
         }
         if canon.is_file() {
             let fname = canon.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if !rel.is_empty() && !is_sensitive_secret_file(fname) && seen_files.insert(rel.clone()) {
+            if !rel.is_empty() && !is_sensitive_secret_file(fname) && seen_files.insert(rel.clone())
+            {
                 files.push((rel.clone(), canon.clone()));
             }
         } else if canon.is_dir() && visited_dirs.insert(canon.clone()) {
@@ -311,9 +337,17 @@ pub fn cmd_find_in_repo_with_opts(
     out.push('\n');
     let matches = hits
         .into_iter()
-        .map(|path| GrepMatch { path, line: 0, column: 0 })
+        .map(|path| GrepMatch {
+            path,
+            line: 0,
+            column: 0,
+        })
         .collect();
-    Ok(GrepOut { out, hits: total, matches })
+    Ok(GrepOut {
+        out,
+        hits: total,
+        matches,
+    })
 }
 
 pub(crate) fn collect_code_files(
@@ -323,14 +357,22 @@ pub(crate) fn collect_code_files(
     out: &mut Vec<(String, PathBuf)>,
     max: usize,
 ) {
-    let canon_root = crate::security::canonicalize_clean(root).unwrap_or_else(|_| root.to_path_buf());
+    let canon_root =
+        crate::security::canonicalize_clean(root).unwrap_or_else(|_| root.to_path_buf());
     let canon_dir = crate::security::canonicalize_clean(dir).unwrap_or_else(|_| dir.to_path_buf());
     if !canon_dir.starts_with(&canon_root) {
         return;
     }
     let mut visited_dirs = HashSet::new();
     visited_dirs.insert(canon_dir.clone());
-    collect_code_files_visited(&canon_root, &canon_dir, ignored, &mut visited_dirs, out, max);
+    collect_code_files_visited(
+        &canon_root,
+        &canon_dir,
+        ignored,
+        &mut visited_dirs,
+        out,
+        max,
+    );
 }
 
 fn collect_code_files_visited(
@@ -344,7 +386,9 @@ fn collect_code_files_visited(
     if out.len() >= max {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     let mut paths = Vec::new();
     for e in entries.flatten() {
         if let Ok(ft) = e.file_type() {
@@ -356,13 +400,19 @@ fn collect_code_files_visited(
         if out.len() >= max {
             return;
         }
-        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
         if ft.is_symlink() {
-            let Ok(canon_p) = crate::security::canonicalize_clean(&p) else { continue };
+            let Ok(canon_p) = crate::security::canonicalize_clean(&p) else {
+                continue;
+            };
             if !canon_p.starts_with(canon_root) {
                 continue;
             }
-            let Some(rel) = repo_rel_path(canon_root, &canon_p) else { continue };
+            let Some(rel) = repo_rel_path(canon_root, &canon_p) else {
+                continue;
+            };
             if crate::security::path_touches_git_internal(&rel)
                 || crate::security::canon_touches_git_internal(&canon_p)
             {
@@ -384,14 +434,23 @@ fn collect_code_files_visited(
                     continue;
                 }
                 if visited_dirs.insert(canon_p.clone()) {
-                    collect_code_files_visited(canon_root, &canon_p, ignored, visited_dirs, out, max);
+                    collect_code_files_visited(
+                        canon_root,
+                        &canon_p,
+                        ignored,
+                        visited_dirs,
+                        out,
+                        max,
+                    );
                 }
             } else if canon_p.is_file() && detect_lang_pub(&canon_p).is_some() {
                 out.push((rel, canon_p));
             }
             continue;
         }
-        let Some(rel) = repo_rel_path(canon_root, &p) else { continue };
+        let Some(rel) = repo_rel_path(canon_root, &p) else {
+            continue;
+        };
         if is_gitignored(ignored, name, &rel) {
             continue;
         }
@@ -407,5 +466,3 @@ fn collect_code_files_visited(
         }
     }
 }
-
-

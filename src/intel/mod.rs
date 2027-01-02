@@ -14,6 +14,8 @@ pub use ctx::{
 };
 #[allow(unused_imports)]
 pub use hist::{build_hist_index, query_hist_boost, query_hist_boost_str};
+#[cfg(test)]
+use inv::query_inv_bm25f_zinv3;
 #[allow(unused_imports)]
 pub use inv::{
     build_inv_from_mem, query_inv_bm25, query_inv_bm25_bytes, query_top_idf_terms_map,
@@ -24,8 +26,6 @@ pub use ops::{
     cmd_anchor, cmd_check, cmd_log, cmd_mem, cmd_sim, cmd_trace, compute_manifest,
     file_value_density,
 };
-#[cfg(test)]
-use inv::query_inv_bm25f_zinv3;
 #[cfg(test)]
 use std::fs;
 #[cfg(test)]

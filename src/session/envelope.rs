@@ -121,7 +121,11 @@ impl DeltaEnvelope {
         out.push_str("],\"unchanged_count\":");
         out.push_str(&self.unchanged_count.to_string());
         out.push_str(",\"requires_resync\":");
-        out.push_str(if self.requires_resync { "true" } else { "false" });
+        out.push_str(if self.requires_resync {
+            "true"
+        } else {
+            "false"
+        });
         out.push('}');
         out
     }
@@ -184,12 +188,7 @@ pub fn compute_context_delta_checked(
     let mut current_ids = FxHashSet::default();
 
     for item in items {
-        let id = format_evidence_id(
-            repo,
-            &item.path,
-            item.symbol.as_deref(),
-            item.line_range,
-        );
+        let id = format_evidence_id(repo, &item.path, item.symbol.as_deref(), item.line_range);
         current_ids.insert(id.clone());
 
         let (status, mut pending) = ledger.inspect_delta(
@@ -261,4 +260,3 @@ pub fn compute_context_delta_checked(
 
     (envelope, pending_items, removed_keys)
 }
-

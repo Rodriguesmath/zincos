@@ -3,9 +3,18 @@ use super::*;
 #[test]
 fn zinv3_flat_and_bm25f_field_weighting_works() {
     let files = [
-        ("src/noise.rs".to_string(), "fn a() { /* token token */ }\n".to_string()),
-        ("src/auth_token.rs".to_string(), "pub fn verify_session() -> bool { true }\n".to_string()),
-        ("src/other.rs".to_string(), "fn unrelated() { let x = 1; }\n".to_string()),
+        (
+            "src/noise.rs".to_string(),
+            "fn a() { /* token token */ }\n".to_string(),
+        ),
+        (
+            "src/auth_token.rs".to_string(),
+            "pub fn verify_session() -> bool { true }\n".to_string(),
+        ),
+        (
+            "src/other.rs".to_string(),
+            "fn unrelated() { let x = 1; }\n".to_string(),
+        ),
     ];
     let pairs: Vec<(String, String)> = files.iter().map(|(p, c)| (p.clone(), c.clone())).collect();
     let tmp = std::env::temp_dir().join(format!("zincos_intel_z3_{}", std::process::id()));
@@ -21,15 +30,23 @@ fn zinv3_flat_and_bm25f_field_weighting_works() {
 
     let flat = FlatInv3::from_zinv3_bytes(&bytes).expect("FlatInv3 parse");
     assert_eq!(flat.n_files, 3);
-    let q1: crate::graph::FxHashMap<String, f32> = weighted_query_tokens_pub("auth_token").into_iter().collect();
+    let q1: crate::graph::FxHashMap<String, f32> = weighted_query_tokens_pub("auth_token")
+        .into_iter()
+        .collect();
     let hits = query_inv_bm25f_zinv3(&bytes, &q1, 3);
     assert!(!hits.is_empty());
-    assert_eq!(hits[0].0, "src/auth_token.rs", "path/sym field should outrank body noise: {hits:?}");
+    assert_eq!(
+        hits[0].0, "src/auth_token.rs",
+        "path/sym field should outrank body noise: {hits:?}"
+    );
 
     let mut q2: crate::graph::FxHashMap<String, f32> = crate::graph::FxHashMap::default();
     q2.insert("sessio".to_string(), 1.0);
     let hits_prefix = query_inv_bm25f_zinv3(&bytes, &q2, 3);
-    assert!(hits_prefix.iter().any(|(p, _)| p == "src/auth_token.rs"), "prefix fallback failed: {hits_prefix:?}");
+    assert!(
+        hits_prefix.iter().any(|(p, _)| p == "src/auth_token.rs"),
+        "prefix fallback failed: {hits_prefix:?}"
+    );
 
     // Non-ASCII / CJK query must never panic on prefix slicing
     let mut sc = Vec::new();
@@ -43,8 +60,14 @@ fn hist_boost_handles_cochange_and_msg_tokens() {
     let hist = "CO\tsrc/a.rs\tsrc/b.rs\t1.5\nMSG\tsrc/c.rs\tsession timeout token\n";
     let boosts = query_hist_boost_str(hist, "fix session timeout", &["src/a.rs"]);
     let b_map: std::collections::HashMap<_, _> = boosts.into_iter().collect();
-    assert!(b_map.get("src/b.rs").copied().unwrap_or(0.0) > 0.0, "expected co-change boost for src/b.rs");
-    assert!(b_map.get("src/c.rs").copied().unwrap_or(0.0) > 0.0, "expected commit-msg boost for src/c.rs");
+    assert!(
+        b_map.get("src/b.rs").copied().unwrap_or(0.0) > 0.0,
+        "expected co-change boost for src/b.rs"
+    );
+    assert!(
+        b_map.get("src/c.rs").copied().unwrap_or(0.0) > 0.0,
+        "expected commit-msg boost for src/c.rs"
+    );
 }
 
 #[test]
@@ -52,8 +75,14 @@ fn weighted_query_tokens_downweights_boilerplate() {
     let issue = "Crash in ParseHeader\nExpected behavior:\nshould not panic please\n";
     let toks = weighted_query_tokens_pub(issue);
     let map: std::collections::HashMap<_, _> = toks.into_iter().collect();
-    assert!(map.get("parseheader").copied().unwrap_or(0.0) > 0.0 || map.get("parse").copied().unwrap_or(0.0) > 0.0);
-    assert!(!map.contains_key("please"), "issue template stopword should be filtered");
+    assert!(
+        map.get("parseheader").copied().unwrap_or(0.0) > 0.0
+            || map.get("parse").copied().unwrap_or(0.0) > 0.0
+    );
+    assert!(
+        !map.contains_key("please"),
+        "issue template stopword should be filtered"
+    );
 }
 
 #[test]
@@ -72,8 +101,14 @@ fn deps_for_snippet_includes_same_file_helper_callees_outside_snippet() {
     g.save(&idx).unwrap();
     let snip = "sensor.c#5-7 (read_data)\n5|int read_data(void) {\n6|    return read_raw();\n7|}\n";
     let deps = deps_for_snippet(Path::new("./sensor.c"), Some(snip), &idx, 8, false).unwrap();
-    assert!(deps.contains("read_raw@sensor.c#1"), "expected same-file helper in DEPS:\n{deps}");
-    assert!(!deps.contains("read_data@sensor.c#5"), "snippet should not list itself:\n{deps}");
+    assert!(
+        deps.contains("read_raw@sensor.c#1"),
+        "expected same-file helper in DEPS:\n{deps}"
+    );
+    assert!(
+        !deps.contains("read_data@sensor.c#5"),
+        "snippet should not list itself:\n{deps}"
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -83,10 +118,7 @@ fn m02_deps_for_snippet_filters_unrelated_stdlib_method_collisions() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let tmp = std::env::temp_dir().join(format!(
-        "zincos_m02_deps_{}_{nanos}",
-        std::process::id()
-    ));
+    let tmp = std::env::temp_dir().join(format!("zincos_m02_deps_{}_{nanos}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(tmp.join(".zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();

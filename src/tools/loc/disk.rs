@@ -21,7 +21,17 @@ pub fn cmd_loc_mem(
     coarse: bool,
     opts: &LocOpts,
 ) -> Result<String, String> {
-    cmd_loc_inner(goal, Path::new("<ram>"), raw_idx, inv_data, ninv_data, hist_data, limit, coarse, opts)
+    cmd_loc_inner(
+        goal,
+        Path::new("<ram>"),
+        raw_idx,
+        inv_data,
+        ninv_data,
+        hist_data,
+        limit,
+        coarse,
+        opts,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -50,18 +60,29 @@ pub(super) fn cmd_loc_inner(
     };
 
     if let Some(inv_buf) = inv_data {
-        if inv_buf.len() >= 6 && !inv_buf.starts_with(b"ZINV3\0") && !inv_buf.starts_with(b"ZINV2\0") {
-            eprintln!("W:stale inv schema at {}.inv (run `zincos b` to rebuild)", idx_path.display());
+        if inv_buf.len() >= 6
+            && !inv_buf.starts_with(b"ZINV3\0")
+            && !inv_buf.starts_with(b"ZINV2\0")
+        {
+            eprintln!(
+                "W:stale inv schema at {}.inv (run `zincos b` to rebuild)",
+                idx_path.display()
+            );
         }
     }
     if raw_idx.len() >= 4 && !raw_idx.starts_with(b"Z2C\0") && !raw_idx.starts_with(b"Z2B\0") {
-        eprintln!("W:stale idx schema at {} (run `zincos b` to rebuild)", idx_path.display());
+        eprintln!(
+            "W:stale idx schema at {} (run `zincos b` to rebuild)",
+            idx_path.display()
+        );
     }
     // Fast SoA + CSR path for Z2C/Z2B binary indexes (zero per-node String/Vec allocs)
     if let Some(fg) = Graph::load_fast_loc(raw_idx) {
         let is_eff_noise_pid = |pid: usize| {
             if allow_tests {
-                fg.paths.get(pid).is_some_and(|p| Graph::is_non_test_noise(p))
+                fg.paths
+                    .get(pid)
+                    .is_some_and(|p| Graph::is_non_test_noise(p))
             } else {
                 fg.path_noise[pid]
             }
@@ -79,7 +100,10 @@ pub(super) fn cmd_loc_inner(
         };
         if let Some(nb) = ninv_data {
             if nb.len() >= 6 && !nb.starts_with(b"NINV1\0") {
-                eprintln!("W:stale ninv schema at {}.ninv (run `zincos b` to rebuild)", idx_path.display());
+                eprintln!(
+                    "W:stale ninv schema at {}.ninv (run `zincos b` to rebuild)",
+                    idx_path.display()
+                );
             }
         }
         let seeds = ninv_data
@@ -161,8 +185,12 @@ pub(super) fn cmd_loc_inner(
             }
             let agg = p_b1[pid] + 0.25 * p_b2[pid] + 0.12 * p_b3[pid];
             p_bm25[pid] = agg;
-            if agg > max_b { max_b = agg; }
-            if p_ppr[pid] > max_p { max_p = p_ppr[pid]; }
+            if agg > max_b {
+                max_b = agg;
+            }
+            if p_ppr[pid] > max_p {
+                max_p = p_ppr[pid];
+            }
         }
         let mut graph_ranked: Vec<(&str, f32)> = Vec::with_capacity(np);
         for pid in 0..np {
@@ -178,7 +206,11 @@ pub(super) fn cmd_loc_inner(
             };
             graph_ranked.push((fg.paths[pid], score));
         }
-        graph_ranked.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
+        graph_ranked.sort_unstable_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(b.0))
+        });
 
         let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
             const RRF_K: f32 = 25.0;
@@ -202,7 +234,8 @@ pub(super) fn cmd_loc_inner(
             }
             for (i, (path, _)) in body_ranked.iter().enumerate() {
                 if !is_eff_noise_path(path) {
-                    *fused.entry(path.as_str()).or_insert(0.0) += w_body / (RRF_K + (i as f32) + 1.0);
+                    *fused.entry(path.as_str()).or_insert(0.0) +=
+                        w_body / (RRF_K + (i as f32) + 1.0);
                 }
             }
             // H163 (LARGER, 2026): test -> production link transfer.
@@ -234,7 +267,11 @@ pub(super) fn cmd_loc_inner(
                             continue;
                         }
                         let fname = p_str.rsplit('/').next().unwrap_or(p_str);
-                        let pstem = fname.split('.').next().unwrap_or(fname).to_ascii_lowercase();
+                        let pstem = fname
+                            .split('.')
+                            .next()
+                            .unwrap_or(fname)
+                            .to_ascii_lowercase();
                         if prod_votes.iter().any(|s| s == &pstem) {
                             *fused.entry(p_str).or_insert(0.0) += 0.04;
                         }
@@ -245,7 +282,8 @@ pub(super) fn cmd_loc_inner(
             // confidence peaks that pure rank-based RRF compresses, with zero extra I/O.
             {
                 const ALPHA: f32 = 0.30;
-                let mut inv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+                let mut inv_raw: crate::graph::FxHashMap<&str, f32> =
+                    crate::graph::FxHashMap::default();
                 let mut inv_top1 = 0.0f32;
                 let mut inv_top2 = 0.0f32;
                 for (path, s) in &body_ranked {
@@ -259,33 +297,52 @@ pub(super) fn cmd_loc_inner(
                         }
                     }
                 }
-                let mut ninv_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
-                let mut ppr_raw: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
+                let mut ninv_raw: crate::graph::FxHashMap<&str, f32> =
+                    crate::graph::FxHashMap::default();
+                let mut ppr_raw: crate::graph::FxHashMap<&str, f32> =
+                    crate::graph::FxHashMap::default();
                 for pid in 0..np {
-                    if is_eff_noise_pid(pid) { continue; }
+                    if is_eff_noise_pid(pid) {
+                        continue;
+                    }
                     let p = fg.paths[pid];
                     if fused.contains_key(p) {
-                        if p_bm25[pid] > 0.0 { ninv_raw.insert(p, p_bm25[pid]); }
-                        if p_ppr[pid] > 0.0 { ppr_raw.insert(p, p_ppr[pid]); }
+                        if p_bm25[pid] > 0.0 {
+                            ninv_raw.insert(p, p_bm25[pid]);
+                        }
+                        if p_ppr[pid] > 0.0 {
+                            ppr_raw.insert(p, p_ppr[pid]);
+                        }
                     }
                 }
 
-                fn norm_clamped_z<'a>(m: &crate::graph::FxHashMap<&'a str, f32>) -> crate::graph::FxHashMap<&'a str, f32> {
-                    let mut out: crate::graph::FxHashMap<&'a str, f32> = crate::graph::FxHashMap::default();
-                    if m.is_empty() { return out; }
+                fn norm_clamped_z<'a>(
+                    m: &crate::graph::FxHashMap<&'a str, f32>,
+                ) -> crate::graph::FxHashMap<&'a str, f32> {
+                    let mut out: crate::graph::FxHashMap<&'a str, f32> =
+                        crate::graph::FxHashMap::default();
+                    if m.is_empty() {
+                        return out;
+                    }
                     let cnt = m.len() as f32;
                     let mean = m.values().copied().sum::<f32>() / cnt;
                     let var = m.values().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / cnt;
                     let sigma = var.sqrt();
-                    if sigma < 1e-9 { return out; }
+                    if sigma < 1e-9 {
+                        return out;
+                    }
                     let mut max_z = 0.0f32;
                     for (&k, &v) in m {
                         let z = ((v - mean) / (sigma + 1e-9)).max(0.0);
-                        if z > max_z { max_z = z; }
+                        if z > max_z {
+                            max_z = z;
+                        }
                         out.insert(k, z);
                     }
                     if max_z > 0.0 {
-                        for v in out.values_mut() { *v /= max_z; }
+                        for v in out.values_mut() {
+                            *v /= max_z;
+                        }
                     }
                     out
                 }
@@ -317,7 +374,9 @@ pub(super) fn cmd_loc_inner(
             let tb_frames = extract_traceback_frames(goal);
             if !tb_frames.is_empty() {
                 for &p_str in &fg.paths {
-                    if is_eff_noise_path(p_str) { continue; }
+                    if is_eff_noise_path(p_str) {
+                        continue;
+                    }
                     let low = p_str.to_lowercase();
                     for (fp, w) in &tb_frames {
                         if fp.ends_with(low.as_str()) || low.ends_with(fp.as_str()) {
@@ -418,7 +477,10 @@ pub(super) fn cmd_loc_inner(
                             }
                             low_buf.clear();
                             low_buf.extend(path.bytes().map(|b| b.to_ascii_lowercase()));
-                            if pair_bytes.iter().any(|p| low_buf.windows(p.len()).any(|w| w == *p)) {
+                            if pair_bytes
+                                .iter()
+                                .any(|p| low_buf.windows(p.len()).any(|w| w == *p))
+                            {
                                 matched[pid] = true;
                             }
                         }
@@ -433,7 +495,10 @@ pub(super) fn cmd_loc_inner(
                             }
                             low_buf.clear();
                             low_buf.extend(nb.iter().map(|b| b.to_ascii_lowercase()));
-                            if pair_bytes.iter().any(|p| low_buf.windows(p.len()).any(|w| w == *p)) {
+                            if pair_bytes
+                                .iter()
+                                .any(|p| low_buf.windows(p.len()).any(|w| w == *p))
+                            {
                                 matched[pid] = true;
                             }
                         }
@@ -469,9 +534,14 @@ pub(super) fn cmd_loc_inner(
                         .and_then(|buf| Graph::query_node_inv_bytes(buf, &probe, fg.n_nodes()))
                         .unwrap_or_else(|| bm25_fast_loc(&fg, &probe));
                     if seeds_p.iter().any(|&x| x > 0.0) {
-                        let mut idxs: Vec<usize> = (0..fg.n_nodes()).filter(|&i| seeds_p[i] > 0.0 && !is_eff_noise_node(i)).collect();
+                        let mut idxs: Vec<usize> = (0..fg.n_nodes())
+                            .filter(|&i| seeds_p[i] > 0.0 && !is_eff_noise_node(i))
+                            .collect();
                         idxs.sort_unstable_by(|&a, &b| {
-                            seeds_p[b].partial_cmp(&seeds_p[a]).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.cmp(&b))
+                            seeds_p[b]
+                                .partial_cmp(&seeds_p[a])
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                .then_with(|| a.cmp(&b))
                         });
                         for &ni in idxs.iter() {
                             if seeds_p[ni] <= 0.0 || is_eff_noise_node(ni) {
@@ -512,15 +582,25 @@ pub(super) fn cmd_loc_inner(
                 // H168 (BoatSE): Entity-only probe — code identifiers/flags/backticks separated from prose (+0.05).
                 if let Some(buf) = inv_data {
                     let mut ent: Vec<&str> = Vec::new();
-                    for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
+                    for raw in
+                        goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c))
+                    {
                         let tok = raw.trim_matches(|c: char| c == '.' || c == '#');
-                        if tok.len() < 4 || tok.len() > 64 { continue; }
+                        if tok.len() < 4 || tok.len() > 64 {
+                            continue;
+                        }
                         let has_upper_mid = tok.bytes().skip(1).any(|b| b.is_ascii_uppercase());
-                        if (tok.contains('_') || tok.starts_with("--") || has_upper_mid || tok.contains('.'))
-                            && !ent.contains(&tok) {
-                                ent.push(tok);
-                                if ent.len() >= 24 { break; }
+                        if (tok.contains('_')
+                            || tok.starts_with("--")
+                            || has_upper_mid
+                            || tok.contains('.'))
+                            && !ent.contains(&tok)
+                        {
+                            ent.push(tok);
+                            if ent.len() >= 24 {
+                                break;
                             }
+                        }
                     }
                     if ent.len() >= 2 {
                         let ent_q = ent.join(" ");
@@ -553,7 +633,11 @@ pub(super) fn cmd_loc_inner(
                 *fused.entry(fg.paths[pid]).or_insert(0.0) += 2.0;
             }
             let mut v: Vec<(&str, f32)> = fused.into_iter().collect();
-            v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
+            v.sort_unstable_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.0.cmp(b.0))
+            });
             // H073+H076+H084: subtle co-change & commit-message boost from cached `idx.hist`.
             if let Some(hraw) = hist_data {
                 let top_seeds: Vec<&str> = v.iter().take(3).map(|(p, _)| *p).collect();
@@ -566,14 +650,19 @@ pub(super) fn cmd_loc_inner(
                             *score += add;
                         }
                     }
-                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
+                    v.sort_unstable_by(|a, b| {
+                        b.1.partial_cmp(&a.1)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.0.cmp(b.0))
+                    });
                 }
             }
             // Stage-3 soft 1-hop CSR boost with H162 LARGER active-set confidence gating:
             // only expand neighborhood when top anchor confidence is strong (>= 0.70).
             const HOP_W: f32 = 0.05;
             if v.len() > 5 && v[0].1 >= 0.70 {
-                let mut pid_of: crate::graph::FxHashMap<&str, usize> = crate::graph::FxHashMap::default();
+                let mut pid_of: crate::graph::FxHashMap<&str, usize> =
+                    crate::graph::FxHashMap::default();
                 for (pid, &p) in fg.paths.iter().enumerate() {
                     pid_of.insert(p, pid);
                 }
@@ -588,7 +677,9 @@ pub(super) fn cmd_loc_inner(
                     if let Some(&tpid) = pid_of.get(p) {
                         let mut seen_dst = vec![false; np];
                         for u in 0..fg.n_nodes() {
-                            if fg.path_ids[u] as usize != tpid { continue; }
+                            if fg.path_ids[u] as usize != tpid {
+                                continue;
+                            }
                             let os = fg.out_off[u] as usize;
                             let oe = fg.out_off[u + 1] as usize;
                             for &dst in &fg.out_dst[os..oe] {
@@ -611,9 +702,12 @@ pub(super) fn cmd_loc_inner(
                     }
                 }
                 let top3_ref = v[0].1;
-                let mut inv_has: crate::graph::FxHashMap<&str, bool> = crate::graph::FxHashMap::default();
+                let mut inv_has: crate::graph::FxHashMap<&str, bool> =
+                    crate::graph::FxHashMap::default();
                 for (p, s) in &body_ranked {
-                    if *s > 0.0 { inv_has.insert(p.as_str(), true); }
+                    if *s > 0.0 {
+                        inv_has.insert(p.as_str(), true);
+                    }
                 }
                 let mut changed = false;
                 for (p, sc) in v.iter_mut().skip(5).take(25) {
@@ -631,7 +725,11 @@ pub(super) fn cmd_loc_inner(
                     }
                 }
                 if changed {
-                    v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
+                    v.sort_unstable_by(|a, b| {
+                        b.1.partial_cmp(&a.1)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.0.cmp(b.0))
+                    });
                 }
             }
             v
@@ -641,7 +739,11 @@ pub(super) fn cmd_loc_inner(
                 *gmap.entry(fg.paths[pid]).or_insert(0.0) += 2.0;
             }
             let mut v: Vec<(&str, f32)> = gmap.into_iter().collect();
-            v.sort_unstable_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(b.0)));
+            v.sort_unstable_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.0.cmp(b.0))
+            });
             v
         } else {
             graph_ranked
@@ -660,10 +762,18 @@ pub(super) fn cmd_loc_inner(
         };
         let top5_mass: f32 = ranked.iter().take(5).map(|&(_, s)| s).sum();
         let share = top_score / (top5_mass + 1e-9);
-        let near = ranked.iter().take(20).filter(|&&(_, s)| s >= top_score * 0.8).count();
+        let near = ranked
+            .iter()
+            .take(20)
+            .filter(|&&(_, s)| s >= top_score * 0.8)
+            .count();
         let cascade_thresh = opts.casc_thresh.unwrap_or(0.96);
         let cascaded = opts.cascade.is_some() && top_score < cascade_thresh;
-        let eff_limit = if cascaded { opts.cascade.unwrap() } else { limit };
+        let eff_limit = if cascaded {
+            opts.cascade.unwrap()
+        } else {
+            limit
+        };
         let cap = opts.cascade.map_or(20, |k2| k2.max(20)).min(200);
         let conf_line = if opts.conf {
             format!("zconf={top_score:.4}:{peak_ratio:.4}:{share:.4}:{near}\n")
@@ -734,7 +844,8 @@ pub(super) fn cmd_loc_inner(
     } else {
         vec![0.0f32; g.nodes.len()]
     };
-    let mut file_b_scores: crate::graph::FxHashMap<&str, Vec<f32>> = crate::graph::FxHashMap::default();
+    let mut file_b_scores: crate::graph::FxHashMap<&str, Vec<f32>> =
+        crate::graph::FxHashMap::default();
     let mut file_ppr: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
     let mut file_syms: BTreeMap<&str, Vec<(u32, char, &str)>> = BTreeMap::new();
     for node in &g.nodes {
@@ -760,10 +871,11 @@ pub(super) fn cmd_loc_inner(
             file_ppr.insert(p_str, p);
         }
         if !coarse && node.kind != Kind::File {
-            file_syms
-                .entry(p_str)
-                .or_default()
-                .push((node.line, node.kind.as_char(), node.name.as_str()));
+            file_syms.entry(p_str).or_default().push((
+                node.line,
+                node.kind.as_char(),
+                node.name.as_str(),
+            ));
         }
     }
     // Bounded per-file BM25 aggregation: max hit + damped top-2 extras.
@@ -820,7 +932,10 @@ pub(super) fn cmd_loc_inner(
                 let exact = hints.iter().any(|h| {
                     (h.contains('/') && low.ends_with(h.as_str()))
                         || (h.contains('.') && fname == h.as_str())
-                        || (stem.len() >= 5 && stem != "__init__" && stem != "index" && stem == h.as_str())
+                        || (stem.len() >= 5
+                            && stem != "__init__"
+                            && stem != "index"
+                            && stem == h.as_str())
                 });
                 if exact {
                     *score += 0.012;
@@ -858,4 +973,3 @@ pub(super) fn cmd_loc_inner(
     }
     Ok(out)
 }
-

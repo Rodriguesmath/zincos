@@ -45,9 +45,10 @@ pub(super) unsafe fn find_ci_ascii_avx2(hay: &[u8], needle_low: &[u8]) -> Option
     while i < end {
         let b = *hay.get_unchecked(i);
         if (b == first_lo || (!same && b == first_hi))
-            && (nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..])) {
-                return Some(i);
-            }
+            && (nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]))
+        {
+            return Some(i);
+        }
         i += 1;
     }
     None
@@ -75,8 +76,14 @@ pub(super) fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
     let mut i = 0;
     while i + 8 <= end {
         let w = u64::from_ne_bytes([
-            hay[i], hay[i + 1], hay[i + 2], hay[i + 3],
-            hay[i + 4], hay[i + 5], hay[i + 6], hay[i + 7],
+            hay[i],
+            hay[i + 1],
+            hay[i + 2],
+            hay[i + 3],
+            hay[i + 4],
+            hay[i + 5],
+            hay[i + 6],
+            hay[i + 7],
         ]);
         if !has_byte_u64(w, splat_lo) && (same || !has_byte_u64(w, splat_hi)) {
             i += 8;
@@ -86,18 +93,20 @@ pub(super) fn find_ci_ascii(hay: &[u8], needle_low: &[u8]) -> Option<usize> {
         while i < lim {
             let b = hay[i];
             if (b == first_lo || (!same && b == first_hi))
-                && (nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..])) {
-                    return Some(i);
-                }
+                && (nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]))
+            {
+                return Some(i);
+            }
             i += 1;
         }
     }
     while i < end {
         let b = hay[i];
         if (b == first_lo || (!same && b == first_hi))
-            && (nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..])) {
-                return Some(i);
-            }
+            && (nlen == 1 || hay[i + 1..i + nlen].eq_ignore_ascii_case(&needle_low[1..]))
+        {
+            return Some(i);
+        }
         i += 1;
     }
     None
@@ -137,8 +146,14 @@ pub(super) fn count_newlines(bytes: &[u8]) -> usize {
     let mut i = 0;
     while i + 8 <= bytes.len() {
         let w = u64::from_ne_bytes([
-            bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3],
-            bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7],
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
         ]);
         if has_byte_u64(w, splat) {
             for &b in &bytes[i..i + 8] {
@@ -177,7 +192,13 @@ pub(super) fn bytes_match_needles(hay: &[u8], needles: &[&[u8]], word: bool) -> 
     false
 }
 
-pub(super) fn line_matches_needles(line: &str, needles: &[String], needle_bytes: &[&[u8]], all_ascii: bool, word: bool) -> bool {
+pub(super) fn line_matches_needles(
+    line: &str,
+    needles: &[String],
+    needle_bytes: &[&[u8]],
+    all_ascii: bool,
+    word: bool,
+) -> bool {
     if all_ascii {
         return bytes_match_needles(line.as_bytes(), needle_bytes, word);
     }
@@ -211,7 +232,9 @@ pub(super) fn bytes_match_needles_cs(hay: &[u8], needles: &[&[u8]], word: bool) 
         let mut from = 0;
         let end = hay.len() - nlen + 1;
         while from < end {
-            let Some(rel) = hay[from..end].iter().position(|&b| b == n[0]) else { break };
+            let Some(rel) = hay[from..end].iter().position(|&b| b == n[0]) else {
+                break;
+            };
             let abs = from + rel;
             if nlen == 1 || hay[abs + 1..abs + nlen] == n[1..] {
                 if !word {
@@ -229,8 +252,17 @@ pub(super) fn bytes_match_needles_cs(hay: &[u8], needles: &[&[u8]], word: bool) 
     false
 }
 
-pub(super) fn find_first_needle_col(line: &str, needles: &[String], case_sensitive: bool, word: bool) -> usize {
-    let hay = if case_sensitive { line.to_string() } else { line.to_lowercase() };
+pub(super) fn find_first_needle_col(
+    line: &str,
+    needles: &[String],
+    case_sensitive: bool,
+    word: bool,
+) -> usize {
+    let hay = if case_sensitive {
+        line.to_string()
+    } else {
+        line.to_lowercase()
+    };
     let hay_bytes = hay.as_bytes();
     let mut best: Option<usize> = None;
     for needle in needles {
@@ -298,13 +330,19 @@ pub(super) fn grep_one_file(
             };
         }
         Err(_) => {
-            return FileGrepRes { unreadable: true, ..Default::default() };
+            return FileGrepRes {
+                unreadable: true,
+                ..Default::default()
+            };
         }
     };
     let meta_len = if !single {
         match f.metadata() {
             Ok(m) if m.len() > MAX_GREP_FILE_BYTES => {
-                return FileGrepRes { skipped_large: true, ..Default::default() };
+                return FileGrepRes {
+                    skipped_large: true,
+                    ..Default::default()
+                };
             }
             Ok(m) => m.len() as usize,
             Err(_) => 0,
@@ -338,7 +376,12 @@ pub(super) fn grep_one_file(
         MAX_GREP_HITS_PER_FILE
     };
     // Ultra-fast whole-buffer AVX2/SWAR path for single ASCII needle, case-insensitive, no context, no word-boundary.
-    if all_ascii && !opts.case_sensitive && opts.context == 0 && !opts.word && needle_bytes.len() == 1 {
+    if all_ascii
+        && !opts.case_sensitive
+        && opts.context == 0
+        && !opts.word
+        && needle_bytes.len() == 1
+    {
         let needle = needle_bytes[0];
         let mut file_hits = 0usize;
         let mut raw_est = 0usize;
@@ -349,7 +392,9 @@ pub(super) fn grep_one_file(
         let mut prev_line_end = 0usize;
         let mut cur_line_no = 1usize;
         while pos < raw.len() {
-            let Some(rel_pos) = find_ci_ascii(&raw[pos..], needle) else { break };
+            let Some(rel_pos) = find_ci_ascii(&raw[pos..], needle) else {
+                break;
+            };
             let abs = pos + rel_pos;
             let line_start = raw[prev_line_end..abs]
                 .iter()
@@ -427,7 +472,11 @@ pub(super) fn grep_one_file(
         let mut buf = String::new();
         let mut matches = Vec::new();
         for (idx, line_b) in raw.split(|&b| b == b'\n').enumerate() {
-            let lb = if line_b.last() == Some(&b'\r') { &line_b[..line_b.len() - 1] } else { line_b };
+            let lb = if line_b.last() == Some(&b'\r') {
+                &line_b[..line_b.len() - 1]
+            } else {
+                line_b
+            };
             let hit = if opts.case_sensitive {
                 bytes_match_needles_cs(lb, needle_bytes, opts.word)
             } else {
@@ -490,13 +539,16 @@ pub(super) fn grep_one_file(
         Ok(c) => c,
         Err(e) if single => {
             return FileGrepRes {
-                    skipped_large: false,
+                skipped_large: false,
                 single_err: Some(format!("cannot read {}: {e}", full.display())),
                 ..Default::default()
             };
         }
         Err(_) => {
-            return FileGrepRes { unreadable: true, ..Default::default() };
+            return FileGrepRes {
+                unreadable: true,
+                ..Default::default()
+            };
         }
     };
     // Whole-file fast-reject: skip splitting lines when no needle occurs anywhere.
@@ -556,4 +608,3 @@ pub(super) fn grep_one_file(
         skipped_large: false,
     }
 }
-

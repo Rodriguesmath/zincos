@@ -89,23 +89,67 @@ fn r02_r03_rust_qualified_lifetimes_and_ambiguous_homonyms() {
     let idx = tmp.join("nope");
 
     // 1. Qualified Rust symbols resolve cleanly (including after lifetime `'_`)
-    let mpv_new = cmd_extract(&format!("{}:MpvPlayer::new", rs.display()), &idx, false, None, None).unwrap();
-    assert!(mpv_new.contains("#13-13 (MpvPlayer::new)"), "got:\n{mpv_new}");
-    let sg_drop = cmd_extract(&format!("{}:StartGuard::drop", rs.display()), &idx, false, None, None).unwrap();
-    assert!(sg_drop.contains("#3-5 (StartGuard::drop)"), "got:\n{sg_drop}");
-    let mpv_drop = cmd_extract(&format!("{}:MpvPlayer::drop", rs.display()), &idx, false, None, None).unwrap();
-    assert!(mpv_drop.contains("#16-18 (MpvPlayer::drop)"), "got:\n{mpv_drop}");
+    let mpv_new = cmd_extract(
+        &format!("{}:MpvPlayer::new", rs.display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        mpv_new.contains("#13-13 (MpvPlayer::new)"),
+        "got:\n{mpv_new}"
+    );
+    let sg_drop = cmd_extract(
+        &format!("{}:StartGuard::drop", rs.display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        sg_drop.contains("#3-5 (StartGuard::drop)"),
+        "got:\n{sg_drop}"
+    );
+    let mpv_drop = cmd_extract(
+        &format!("{}:MpvPlayer::drop", rs.display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        mpv_drop.contains("#16-18 (MpvPlayer::drop)"),
+        "got:\n{mpv_drop}"
+    );
 
     // 2. Unqualified ambiguous `new` NEVER picks first silently; lists deterministic candidates
-    let err_new = cmd_extract(&format!("{}:new", rs.display()), &idx, false, None, None).unwrap_err();
-    assert!(err_new.contains("ambiguous symbol 'new'"), "got:\n{err_new}");
-    assert!(err_new.contains("#1") && err_new.contains("Alpha::new"), "got:\n{err_new}");
-    assert!(err_new.contains("#2") && err_new.contains("MpvPlayer::new"), "got:\n{err_new}");
+    let err_new =
+        cmd_extract(&format!("{}:new", rs.display()), &idx, false, None, None).unwrap_err();
+    assert!(
+        err_new.contains("ambiguous symbol 'new'"),
+        "got:\n{err_new}"
+    );
+    assert!(
+        err_new.contains("#1") && err_new.contains("Alpha::new"),
+        "got:\n{err_new}"
+    );
+    assert!(
+        err_new.contains("#2") && err_new.contains("MpvPlayer::new"),
+        "got:\n{err_new}"
+    );
     assert!(err_new.find("Alpha::new").unwrap() < err_new.find("MpvPlayer::new").unwrap());
 
     // 3. Ambiguous `drop` lists both StartGuard::drop and MpvPlayer::drop
-    let err_drop = cmd_extract(&format!("{}:drop", rs.display()), &idx, false, None, None).unwrap_err();
-    assert!(err_drop.contains("StartGuard::drop") && err_drop.contains("MpvPlayer::drop"), "got:\n{err_drop}");
+    let err_drop =
+        cmd_extract(&format!("{}:drop", rs.display()), &idx, false, None, None).unwrap_err();
+    assert!(
+        err_drop.contains("StartGuard::drop") && err_drop.contains("MpvPlayer::drop"),
+        "got:\n{err_drop}"
+    );
 
     // 4. Disambiguation via #occurrence, @line, and :line
     let occ2 = cmd_extract(&format!("{}:new#2", rs.display()), &idx, false, None, None).unwrap();
@@ -116,8 +160,12 @@ fn r02_r03_rust_qualified_lifetimes_and_ambiguous_homonyms() {
     assert!(line13.contains("pub fn new() -> Self"), "got:\n{line13}");
 
     // 5. Out-of-range occurrence reports candidates explicitly
-    let err_oob = cmd_extract(&format!("{}:new#3", rs.display()), &idx, false, None, None).unwrap_err();
-    assert!(err_oob.contains("occurrence #3 out of range"), "got:\n{err_oob}");
+    let err_oob =
+        cmd_extract(&format!("{}:new#3", rs.display()), &idx, false, None, None).unwrap_err();
+    assert!(
+        err_oob.contains("occurrence #3 out of range"),
+        "got:\n{err_oob}"
+    );
 
     // 6. cmd_anchor shares the same qualified & ambiguity semantics
     let anch_ok = crate::intel::cmd_anchor(&format!("{}:MpvPlayer::drop", rs.display())).unwrap();
@@ -126,7 +174,10 @@ fn r02_r03_rust_qualified_lifetimes_and_ambiguous_homonyms() {
         "got:\n{anch_ok}"
     );
     let anch_amb = crate::intel::cmd_anchor(&format!("{}:drop", rs.display())).unwrap_err();
-    assert!(anch_amb.contains("ambiguous symbol 'drop'"), "got:\n{anch_amb}");
+    assert!(
+        anch_amb.contains("ambiguous symbol 'drop'"),
+        "got:\n{anch_amb}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -173,11 +224,17 @@ fn r02_r03_python_qualified_property_setter_and_kind_disambiguation() {
         None,
     )
     .unwrap();
-    assert!(audit_ok.contains("#10-11 (ClinicalSafetyGateService.audit)"), "got:\n{audit_ok}");
+    assert!(
+        audit_ok.contains("#10-11 (ClinicalSafetyGateService.audit)"),
+        "got:\n{audit_ok}"
+    );
 
     // 2. Property + setter with same qualified name returns explicit ambiguity with decorator hints
     let err_prop = cmd_extract(
-        &format!("{}:ClinicalSafetyGateService.allergen_synonyms", py.display()),
+        &format!(
+            "{}:ClinicalSafetyGateService.allergen_synonyms",
+            py.display()
+        ),
         &idx,
         false,
         None,
@@ -185,11 +242,17 @@ fn r02_r03_python_qualified_property_setter_and_kind_disambiguation() {
     )
     .unwrap_err();
     assert!(err_prop.contains("ambiguous symbol"), "got:\n{err_prop}");
-    assert!(err_prop.contains("[@property]") && err_prop.contains("[@allergen_synonyms.setter]"), "got:\n{err_prop}");
+    assert!(
+        err_prop.contains("[@property]") && err_prop.contains("[@allergen_synonyms.setter]"),
+        "got:\n{err_prop}"
+    );
 
     // 3. Disambiguate property vs setter via #1/#2 and @line
     let getter = cmd_extract(
-        &format!("{}:ClinicalSafetyGateService.allergen_synonyms#1", py.display()),
+        &format!(
+            "{}:ClinicalSafetyGateService.allergen_synonyms#1",
+            py.display()
+        ),
         &idx,
         false,
         None,
@@ -198,7 +261,10 @@ fn r02_r03_python_qualified_property_setter_and_kind_disambiguation() {
     .unwrap();
     assert!(getter.contains("return self._synonyms"), "got:\n{getter}");
     let setter = cmd_extract(
-        &format!("{}:ClinicalSafetyGateService.allergen_synonyms@7", py.display()),
+        &format!(
+            "{}:ClinicalSafetyGateService.allergen_synonyms@7",
+            py.display()
+        ),
         &idx,
         false,
         None,
@@ -215,11 +281,35 @@ fn r02_r03_python_qualified_property_setter_and_kind_disambiguation() {
          pub fn Token() -> u32 { 1 }\n",
     )
     .unwrap();
-    let err_kind = cmd_extract(&format!("{}:Token", rs_kind.display()), &idx, false, None, None).unwrap_err();
-    assert!(err_kind.contains("ambiguous symbol 'Token'"), "got:\n{err_kind}");
-    let only_fn = cmd_extract(&format!("{}:f:Token", rs_kind.display()), &idx, false, None, None).unwrap();
+    let err_kind = cmd_extract(
+        &format!("{}:Token", rs_kind.display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        err_kind.contains("ambiguous symbol 'Token'"),
+        "got:\n{err_kind}"
+    );
+    let only_fn = cmd_extract(
+        &format!("{}:f:Token", rs_kind.display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(only_fn.contains("pub fn Token()"), "got:\n{only_fn}");
-    let only_cls = cmd_extract(&format!("{}:c:Token", rs_kind.display()), &idx, false, None, None).unwrap();
+    let only_cls = cmd_extract(
+        &format!("{}:c:Token", rs_kind.display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(only_cls.contains("pub struct Token"), "got:\n{only_cls}");
 
     let _ = fs::remove_dir_all(&tmp);
@@ -231,20 +321,50 @@ fn r02_r03_homonymous_files_and_colon_literal_paths() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let tmp = std::env::temp_dir().join(format!("zincos_r02_files_{}_{}", std::process::id(), nanos));
+    let tmp =
+        std::env::temp_dir().join(format!("zincos_r02_files_{}_{}", std::process::id(), nanos));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(tmp.join("a")).unwrap();
     fs::create_dir_all(tmp.join("b")).unwrap();
-    fs::write(tmp.join("a/utils.py"), "def helper():\n    return 'from_a'\n").unwrap();
-    fs::write(tmp.join("b/utils.py"), "def helper():\n    return 'from_b'\n").unwrap();
+    fs::write(
+        tmp.join("a/utils.py"),
+        "def helper():\n    return 'from_a'\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("b/utils.py"),
+        "def helper():\n    return 'from_b'\n",
+    )
+    .unwrap();
     let idx = tmp.join("nope");
 
     // Homonymous files resolve strictly by explicit path; bare filename does not silently pick one
-    let from_a = cmd_extract(&format!("{}:helper", tmp.join("a/utils.py").display()), &idx, false, None, None).unwrap();
-    let from_b = cmd_extract(&format!("{}:helper", tmp.join("b/utils.py").display()), &idx, false, None, None).unwrap();
+    let from_a = cmd_extract(
+        &format!("{}:helper", tmp.join("a/utils.py").display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    let from_b = cmd_extract(
+        &format!("{}:helper", tmp.join("b/utils.py").display()),
+        &idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
     assert!(from_a.contains("from_a") && !from_a.contains("from_b"));
     assert!(from_b.contains("from_b") && !from_b.contains("from_a"));
-    assert!(cmd_extract(&format!("{}:helper", tmp.join("utils.py").display()), &idx, false, None, None).is_err());
+    assert!(cmd_extract(
+        &format!("{}:helper", tmp.join("utils.py").display()),
+        &idx,
+        false,
+        None,
+        None
+    )
+    .is_err());
 
     #[cfg(unix)]
     {
@@ -300,47 +420,154 @@ fn r04_c_typedef_struct_prototypes_macros_and_index_ranges() {
 
     // 3. SymbolSpan exact ranges (declaration_start, name_line, body_start/end, declaration_end)
     let s_anon = compute_symbol_span(&lines, Some(Lang::C), 7);
-    assert_eq!((s_anon.declaration_start, s_anon.name_line, s_anon.body_start, s_anon.body_end, s_anon.declaration_end), (7, 10, Some(7), Some(10), 10));
+    assert_eq!(
+        (
+            s_anon.declaration_start,
+            s_anon.name_line,
+            s_anon.body_start,
+            s_anon.body_end,
+            s_anon.declaration_end
+        ),
+        (7, 10, Some(7), Some(10), 10)
+    );
 
     // Legacy closing-line pointer (L10) rewinds cleanly to L7..=L10
     let s_legacy = compute_symbol_span(&lines, Some(Lang::C), 10);
-    assert_eq!((s_legacy.declaration_start, s_legacy.name_line, s_legacy.declaration_end), (7, 10, 10));
+    assert_eq!(
+        (
+            s_legacy.declaration_start,
+            s_legacy.name_line,
+            s_legacy.declaration_end
+        ),
+        (7, 10, 10)
+    );
 
     // Nested braces + comment `}` inside named typedef struct
     let s_named = compute_symbol_span(&lines, Some(Lang::C), 13);
-    assert_eq!((s_named.declaration_start, s_named.name_line, s_named.declaration_end), (13, 22, 22));
+    assert_eq!(
+        (
+            s_named.declaration_start,
+            s_named.name_line,
+            s_named.declaration_end
+        ),
+        (13, 22, 22)
+    );
 
     // Allman brace + alias on line after `}`
     let s_allman = compute_symbol_span(&lines, Some(Lang::C), 31);
-    assert_eq!((s_allman.declaration_start, s_allman.name_line, s_allman.body_start, s_allman.body_end, s_allman.declaration_end), (31, 36, Some(32), Some(35), 36));
+    assert_eq!(
+        (
+            s_allman.declaration_start,
+            s_allman.name_line,
+            s_allman.body_start,
+            s_allman.body_end,
+            s_allman.declaration_end
+        ),
+        (31, 36, Some(32), Some(35), 36)
+    );
 
     // Prototypes have NO body and NEVER pull neighbor comments/declarations
     let s_p1 = compute_symbol_span(&lines, Some(Lang::C), 43);
-    assert_eq!((s_p1.declaration_start, s_p1.body_start, s_p1.body_end, s_p1.declaration_end), (43, None, None, 43));
+    assert_eq!(
+        (
+            s_p1.declaration_start,
+            s_p1.body_start,
+            s_p1.body_end,
+            s_p1.declaration_end
+        ),
+        (43, None, None, 43)
+    );
 
     let s_pm = compute_symbol_span(&lines, Some(Lang::C), 48);
-    assert_eq!((s_pm.declaration_start, s_pm.body_start, s_pm.body_end, s_pm.declaration_end), (48, None, None, 51));
+    assert_eq!(
+        (
+            s_pm.declaration_start,
+            s_pm.body_start,
+            s_pm.body_end,
+            s_pm.declaration_end
+        ),
+        (48, None, None, 51)
+    );
 
     // Multiline macro stops right after last continuation
     let s_mac = compute_symbol_span(&lines, Some(Lang::C), 54);
-    assert_eq!((s_mac.declaration_start, s_mac.body_start, s_mac.declaration_end), (54, None, 55));
+    assert_eq!(
+        (
+            s_mac.declaration_start,
+            s_mac.body_start,
+            s_mac.declaration_end
+        ),
+        (54, None, 55)
+    );
 
     // Function with `}` inside string literal & comment closes at true `}`
     let s_fn = compute_symbol_span(&lines, Some(Lang::C), 58);
-    assert_eq!((s_fn.declaration_start, s_fn.body_start, s_fn.body_end, s_fn.declaration_end), (58, Some(58), Some(62), 62));
+    assert_eq!(
+        (
+            s_fn.declaration_start,
+            s_fn.body_start,
+            s_fn.body_end,
+            s_fn.declaration_end
+        ),
+        (58, Some(58), Some(62), 62)
+    );
 
     // 4. End-to-end cmd_extract checks
-    let ex_anon = cmd_extract(&format!("{}:anon_struct_t", p.display()), idx, false, None, None).unwrap();
-    assert!(ex_anon.contains("#7-10 (anon_struct_t)") && ex_anon.contains("dig_T1") && ex_anon.contains("} anon_struct_t;"), "got:\n{ex_anon}");
+    let ex_anon = cmd_extract(
+        &format!("{}:anon_struct_t", p.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_anon.contains("#7-10 (anon_struct_t)")
+            && ex_anon.contains("dig_T1")
+            && ex_anon.contains("} anon_struct_t;"),
+        "got:\n{ex_anon}"
+    );
 
-    let ex_p1 = cmd_extract(&format!("{}:proto_one", p.display()), idx, false, None, None).unwrap();
-    assert!(ex_p1.contains("#43-43 (proto_one)") && !ex_p1.contains("Neighbor doc comment") && !ex_p1.contains("proto_multi"), "got:\n{ex_p1}");
+    let ex_p1 = cmd_extract(
+        &format!("{}:proto_one", p.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_p1.contains("#43-43 (proto_one)")
+            && !ex_p1.contains("Neighbor doc comment")
+            && !ex_p1.contains("proto_multi"),
+        "got:\n{ex_p1}"
+    );
 
-    let ex_pm = cmd_extract(&format!("{}:proto_multi", p.display()), idx, false, None, None).unwrap();
-    assert!(ex_pm.contains("#48-51 (proto_multi)") && !ex_pm.contains("MULTI_MACRO"), "got:\n{ex_pm}");
+    let ex_pm = cmd_extract(
+        &format!("{}:proto_multi", p.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_pm.contains("#48-51 (proto_multi)") && !ex_pm.contains("MULTI_MACRO"),
+        "got:\n{ex_pm}"
+    );
 
-    let ex_fn = cmd_extract(&format!("{}:helper_fn", p.display()), idx, false, None, None).unwrap();
-    assert!(ex_fn.contains("#58-62 (helper_fn)") && ex_fn.contains("return x + 1;"), "got:\n{ex_fn}");
+    let ex_fn = cmd_extract(
+        &format!("{}:helper_fn", p.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_fn.contains("#58-62 (helper_fn)") && ex_fn.contains("return x + 1;"),
+        "got:\n{ex_fn}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -354,35 +581,120 @@ fn r05_python_multiline_decorators_async_nested_oneline_and_truncation() {
 
     // 1. Multiline def includes full signature + full body, excludes neighbor comment
     let s_ml = compute_symbol_span(&lines, Some(Lang::Py), 13);
-    assert_eq!((s_ml.declaration_start, s_ml.name_line, s_ml.body_start, s_ml.body_end, s_ml.declaration_end), (13, 13, Some(19), Some(23), 23));
-    let ex_ml = cmd_extract(&format!("{}:RangeService.set_db_allergen_synonyms", p.display()), idx, false, None, None).unwrap();
-    assert!(ex_ml.contains("#13-23") && ex_ml.contains("self._synonyms.update(normalized)") && !ex_ml.contains("Neighbor comment"), "got:\n{ex_ml}");
+    assert_eq!(
+        (
+            s_ml.declaration_start,
+            s_ml.name_line,
+            s_ml.body_start,
+            s_ml.body_end,
+            s_ml.declaration_end
+        ),
+        (13, 13, Some(19), Some(23), 23)
+    );
+    let ex_ml = cmd_extract(
+        &format!("{}:RangeService.set_db_allergen_synonyms", p.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_ml.contains("#13-23")
+            && ex_ml.contains("self._synonyms.update(normalized)")
+            && !ex_ml.contains("Neighbor comment"),
+        "got:\n{ex_ml}"
+    );
 
     // 2. --slice on multiline def captures body assignments too
-    let ex_sl = cmd_extract(&format!("{}:RangeService.set_db_allergen_synonyms", p.display()), idx, false, Some("synonyms"), None).unwrap();
-    assert!(ex_sl.contains("normalized =") && ex_sl.contains("self._synonyms = normalized"), "got:\n{ex_sl}");
+    let ex_sl = cmd_extract(
+        &format!("{}:RangeService.set_db_allergen_synonyms", p.display()),
+        idx,
+        false,
+        Some("synonyms"),
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_sl.contains("normalized =") && ex_sl.contains("self._synonyms = normalized"),
+        "got:\n{ex_sl}"
+    );
 
     // 3. Multiline decorator + async def + triple-quoted docstring with col-0 line
     let s_async = compute_symbol_span(&lines, Some(Lang::Py), 30);
-    assert_eq!((s_async.declaration_start, s_async.name_line, s_async.body_start, s_async.body_end, s_async.declaration_end), (26, 30, Some(34), Some(38), 38));
-    let ex_async = cmd_extract(&format!("{}:RangeService.fetch_remote", p.display()), idx, false, None, None).unwrap();
-    assert!(ex_async.contains("#26-38") && ex_async.contains("@decorator_with_args(") && ex_async.contains("return data"), "got:\n{ex_async}");
+    assert_eq!(
+        (
+            s_async.declaration_start,
+            s_async.name_line,
+            s_async.body_start,
+            s_async.body_end,
+            s_async.declaration_end
+        ),
+        (26, 30, Some(34), Some(38), 38)
+    );
+    let ex_async = cmd_extract(
+        &format!("{}:RangeService.fetch_remote", p.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_async.contains("#26-38")
+            && ex_async.contains("@decorator_with_args(")
+            && ex_async.contains("return data"),
+        "got:\n{ex_async}"
+    );
 
     // 4. Property decorator included in declaration_start
     let s_prop = compute_symbol_span(&lines, Some(Lang::Py), 6);
-    assert_eq!((s_prop.declaration_start, s_prop.name_line, s_prop.declaration_end), (5, 6, 7));
+    assert_eq!(
+        (
+            s_prop.declaration_start,
+            s_prop.name_line,
+            s_prop.declaration_end
+        ),
+        (5, 6, 7)
+    );
 
     // 5. Nested def included inside outer_fn; inner_fn extractable directly
     let s_outer = compute_symbol_span(&lines, Some(Lang::Py), 40);
-    assert_eq!((s_outer.declaration_start, s_outer.declaration_end), (40, 44));
+    assert_eq!(
+        (s_outer.declaration_start, s_outer.declaration_end),
+        (40, 44)
+    );
     let s_inner = compute_symbol_span(&lines, Some(Lang::Py), 41);
-    assert_eq!((s_inner.declaration_start, s_inner.declaration_end), (41, 42));
+    assert_eq!(
+        (s_inner.declaration_start, s_inner.declaration_end),
+        (41, 42)
+    );
 
     // 6. One-line def stops on same line without leaking neighbor comment or next def
     let s_one = compute_symbol_span(&lines, Some(Lang::Py), 47);
-    assert_eq!((s_one.declaration_start, s_one.body_start, s_one.body_end, s_one.declaration_end), (47, Some(47), Some(47), 47));
-    let ex_one = cmd_extract(&format!("{}:one_liner", p.display()), idx, false, None, None).unwrap();
-    assert!(ex_one.contains("#47-47 (one_liner)") && !ex_one.contains("Neighbor comment") && !ex_one.contains("after_one_liner"), "got:\n{ex_one}");
+    assert_eq!(
+        (
+            s_one.declaration_start,
+            s_one.body_start,
+            s_one.body_end,
+            s_one.declaration_end
+        ),
+        (47, Some(47), Some(47), 47)
+    );
+    let ex_one = cmd_extract(
+        &format!("{}:one_liner", p.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_one.contains("#47-47 (one_liner)")
+            && !ex_one.contains("Neighbor comment")
+            && !ex_one.contains("after_one_liner"),
+        "got:\n{ex_one}"
+    );
 
     // 7. Explicit truncation marker when symbol exceeds MAX_EXTRACT_LINES (120L)
     let tmp = std::env::temp_dir().join(format!("zincos_r05_trunc_{}", std::process::id()));
@@ -395,9 +707,22 @@ fn r05_python_multiline_decorators_async_nested_oneline_and_truncation() {
     }
     src.push_str("    return x\n");
     fs::write(&big_py, &src).unwrap();
-    let ex_big = cmd_extract(&format!("{}:very_long", big_py.display()), idx, false, None, None).unwrap();
-    assert!(ex_big.contains("[truncated]"), "missing [truncated] tag:\n{ex_big}");
-    assert!(ex_big.contains("...[truncated at 120L; full L1-L144]"), "missing explicit truncation footer:\n{ex_big}");
+    let ex_big = cmd_extract(
+        &format!("{}:very_long", big_py.display()),
+        idx,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        ex_big.contains("[truncated]"),
+        "missing [truncated] tag:\n{ex_big}"
+    );
+    assert!(
+        ex_big.contains("...[truncated at 120L; full L1-L144]"),
+        "missing explicit truncation footer:\n{ex_big}"
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -433,8 +758,11 @@ fn ts_sig_preserves_string_unions_and_separates_adjacent_consts() {
         "second const should be separate:\n{out}"
     );
     assert!(
-        out.contains("L4:v: export const fetchItems = async ( limit: number, ): Promise<string[]> =>")
-            || out.contains("L4:f: export const fetchItems = async ( limit: number, ): Promise<string[]> =>"),
+        out.contains(
+            "L4:v: export const fetchItems = async ( limit: number, ): Promise<string[]> =>"
+        ) || out.contains(
+            "L4:f: export const fetchItems = async ( limit: number, ): Promise<string[]> =>"
+        ),
         "multiline arrow fn should still join:\n{out}"
     );
     let _ = fs::remove_dir_all(&tmp);
@@ -443,7 +771,10 @@ fn ts_sig_preserves_string_unions_and_separates_adjacent_consts() {
 #[test]
 fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
     let block = vec![
-        (1, "fn resolve(a: Option<i32>, b: Option<i32>) -> i32 {".to_string()),
+        (
+            1,
+            "fn resolve(a: Option<i32>, b: Option<i32>) -> i32 {".to_string(),
+        ),
         (2, "    let noise = 1;".to_string()),
         (3, "    if let Some(x) = a {".to_string()),
         (4, "        return x;".to_string()),
@@ -456,11 +787,20 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
     ];
     let filtered = hint_filter_lines(block, "unrelated_token");
     let lines: Vec<usize> = filtered.iter().map(|(ln, _)| *ln).collect();
-    assert!(lines.contains(&3) && lines.contains(&4), "missing if guard for L4: {filtered:?}");
-    assert!(lines.contains(&6) && lines.contains(&7), "missing if guard for L7: {filtered:?}");
+    assert!(
+        lines.contains(&3) && lines.contains(&4),
+        "missing if guard for L4: {filtered:?}"
+    );
+    assert!(
+        lines.contains(&6) && lines.contains(&7),
+        "missing if guard for L7: {filtered:?}"
+    );
 
     let slice_blk = vec![
-        (10, "pub fn check(&mut self, progress: (u64, u64, bool)) -> bool {"),
+        (
+            10,
+            "pub fn check(&mut self, progress: (u64, u64, bool)) -> bool {",
+        ),
         (11, "    let (revision, frames, expected) = progress;"),
         (12, "    if self.revision != revision {"),
         (13, "        self.frames = frames;"),
@@ -471,8 +811,17 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
     ];
     let sliced = slice_lines(&slice_blk, "progress");
     let sl_nums: Vec<usize> = sliced.iter().map(|(ln, _)| *ln).collect();
-    assert!(sl_nums.contains(&11) && sl_nums.contains(&12) && sl_nums.contains(&13) && sl_nums.contains(&16), "got: {sliced:?}");
-    assert!(!sl_nums.contains(&15), "unrelated line should be excluded: {sliced:?}");
+    assert!(
+        sl_nums.contains(&11)
+            && sl_nums.contains(&12)
+            && sl_nums.contains(&13)
+            && sl_nums.contains(&16),
+        "got: {sliced:?}"
+    );
+    assert!(
+        !sl_nums.contains(&15),
+        "unrelated line should be excluded: {sliced:?}"
+    );
 
     // Monotonic sig order when fitting budget
     let sig = "a.rs 50L [sig]\nL10:f: fn a()\nL30:f: fn b()\n";
@@ -494,8 +843,14 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
     ];
     let c_sliced = slice_lines(&c_blk, "var1");
     let c_nums: Vec<usize> = c_sliced.iter().map(|(ln, _)| *ln).collect();
-    assert!(c_nums.contains(&2) && c_nums.contains(&3), "missing if guard for return 0: {c_sliced:?}");
-    assert!(c_nums.contains(&6), "missing backward dep var2: {c_sliced:?}");
+    assert!(
+        c_nums.contains(&2) && c_nums.contains(&3),
+        "missing if guard for return 0: {c_sliced:?}"
+    );
+    assert!(
+        c_nums.contains(&6),
+        "missing backward dep var2: {c_sliced:?}"
+    );
 
     // `--lean --hint` on long class scans past 120 raw lines and preserves enclosing `def`
     let tmp = std::env::temp_dir().join(format!("zincos_hint_long_cls_{}", std::process::id()));
@@ -516,8 +871,14 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
         Some("pipeline"),
     )
     .unwrap();
-    assert!(ex.contains("self.pipeline.execute()"), "missed hint match past L120:\n{ex}");
-    assert!(ex.contains("def run_all(self):"), "missed enclosing method def:\n{ex}");
+    assert!(
+        ex.contains("self.pipeline.execute()"),
+        "missed hint match past L120:\n{ex}"
+    );
+    assert!(
+        ex.contains("def run_all(self):"),
+        "missed enclosing method def:\n{ex}"
+    );
 
     // TSX inline object props & multi-line discriminated union sig
     let tsx = tmp.join("Comp.tsx");
@@ -543,7 +904,9 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
         "multiline union mangled:\n{tsx_sig}"
     );
     assert!(
-        tsx_sig.contains("export function Busca(props: { titulo: string aoMudar: (x: string) => void })"),
+        tsx_sig.contains(
+            "export function Busca(props: { titulo: string aoMudar: (x: string) => void })"
+        ),
         "inline props truncated:\n{tsx_sig}"
     );
 
@@ -567,7 +930,10 @@ fn hint_filter_preserves_enclosing_guards_and_slice_tracks_destructuring() {
         verbatim.contains("3|        &repo,\n4|        &repo,\n"),
         "non-lean extract collapsed duplicate lines:\n{verbatim}"
     );
-    assert!(!verbatim.contains("[x2]"), "unexpected [x2] in verbatim extract:\n{verbatim}");
+    assert!(
+        !verbatim.contains("[x2]"),
+        "unexpected [x2] in verbatim extract:\n{verbatim}"
+    );
 
     let lean_dup = cmd_extract(
         &format!("{}:repeated", dup.display()),

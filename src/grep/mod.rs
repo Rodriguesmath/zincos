@@ -48,7 +48,6 @@ pub struct GrepOpts {
     pub hidden: bool,
 }
 
-
 mod diff;
 mod find;
 mod literal;
@@ -59,21 +58,21 @@ mod render;
 mod tests;
 
 pub use diff::cmd_diff;
-use literal::{grep_one_file, FileGrepRes};
-#[cfg(all(test, target_arch = "x86_64"))]
-use literal::find_ci_ascii_avx2;
-pub use find::{cmd_find_in_repo_with_opts, FindOpts};
-#[cfg(test)]
-pub use find::{cmd_find, cmd_find_in_repo, cmd_find_in_repo_opts};
 pub(crate) use find::collect_code_files;
 use find::collect_search_files;
+#[cfg(test)]
+pub use find::{cmd_find, cmd_find_in_repo, cmd_find_in_repo_opts};
+pub use find::{cmd_find_in_repo_with_opts, FindOpts};
+#[cfg(all(test, target_arch = "x86_64"))]
+use literal::find_ci_ascii_avx2;
+use literal::{grep_one_file, FileGrepRes};
+#[cfg(test)]
+use policy::canonical_root_for_standalone;
 pub use policy::resolve_search_repo_root;
 pub(crate) use policy::{
     find_repo_root_ancestry, is_sensitive_secret_file, path_touches_git_internal, repo_rel_path,
     resolve_contained_target, should_include_file, should_traverse_dir, SkipStats,
 };
-#[cfg(test)]
-use policy::canonical_root_for_standalone;
 pub(crate) use regex::SimpleRegex;
 #[cfg(test)]
 use regex::{MAX_REGEX_GROUP_DEPTH, MAX_REGEX_PATTERN_LEN};
@@ -194,7 +193,9 @@ fn cmd_grep_regex_in_repo(
     }
     let mut notes = Vec::new();
     if snip_trunc > 0 {
-        notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
+        notes.push(format!(
+            "{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"
+        ));
     }
     if hit_trunc {
         notes.push(format!("capped at {hit_cap} hits/file (+Nh; -a for all)"));
@@ -218,7 +219,11 @@ fn cmd_grep_regex_in_repo(
     };
     out.push_str(&foot);
     out.push('\n');
-    Ok(GrepOut { out, hits: total_hits, matches })
+    Ok(GrepOut {
+        out,
+        hits: total_hits,
+        matches,
+    })
 }
 
 /// Metacharacters that are plain literals in default mode but regex syntax under `-E`.
@@ -291,7 +296,6 @@ fn path_allowed_by_globs(rel: &str, globs: &[String]) -> bool {
     !has_inc || inc_hit
 }
 
-
 /// `zincos g <pat> [dir|file]` — compact grouped literal search (case-insensitive substring).
 #[cfg(test)]
 pub fn cmd_grep(pattern: &str, root: &Path) -> Result<GrepOut, String> {
@@ -337,7 +341,13 @@ pub fn cmd_grep_in_repo(
     }
     let needles: Vec<String> = pattern
         .split('|')
-        .map(|s| if opts.case_sensitive { s.to_string() } else { s.to_lowercase() })
+        .map(|s| {
+            if opts.case_sensitive {
+                s.to_string()
+            } else {
+                s.to_lowercase()
+            }
+        })
         .filter(|s| !s.is_empty())
         .collect();
     if needles.is_empty() {
@@ -350,7 +360,16 @@ pub fn cmd_grep_in_repo(
     let (scanned, results, skips): (usize, Vec<FileGrepRes>, SkipStats) = if single_file_mode {
         let (ref full, ref rel) = resolved_targets[0];
         let mut raw_buf = Vec::new();
-        let r = grep_one_file(rel, full, true, &needles, &needle_bytes, all_ascii, opts, &mut raw_buf);
+        let r = grep_one_file(
+            rel,
+            full,
+            true,
+            &needles,
+            &needle_bytes,
+            all_ascii,
+            opts,
+            &mut raw_buf,
+        );
         (1, vec![r], SkipStats::default())
     } else {
         use std::sync::{Condvar, Mutex};
@@ -402,7 +421,16 @@ pub fn cmd_grep_in_repo(
         {
             let mut raw_buf = Vec::with_capacity(64 * 1024);
             for (rel, full) in init_files {
-                let res = grep_one_file(&rel, &full, true, &needles, &needle_bytes, all_ascii, opts, &mut raw_buf);
+                let res = grep_one_file(
+                    &rel,
+                    &full,
+                    true,
+                    &needles,
+                    &needle_bytes,
+                    all_ascii,
+                    opts,
+                    &mut raw_buf,
+                );
                 if res.single_err.is_some() || res.skipped_large || res.file_hits > 0 {
                     all_hits.push((rel, res));
                 } else if res.unreadable {
@@ -429,7 +457,11 @@ pub fn cmd_grep_in_repo(
                         let mut raw_buf: Vec<u8> = Vec::with_capacity(64 * 1024);
                         // Count a policy exclusion so the footer can explain an empty result.
                         let record_skip = |name: &str| {
-                            let counter = if is_sensitive_secret_file(name) { ss } else { su };
+                            let counter = if is_sensitive_secret_file(name) {
+                                ss
+                            } else {
+                                su
+                            };
                             counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         };
                         loop {
@@ -460,19 +492,29 @@ pub fn cmd_grep_in_repo(
                                 for e in entries.flatten() {
                                     let Ok(ft) = e.file_type() else { continue };
                                     let p = e.path();
-                                    let Some(name) = p.file_name().and_then(|x| x.to_str()) else { continue };
+                                    let Some(name) = p.file_name().and_then(|x| x.to_str()) else {
+                                        continue;
+                                    };
                                     if ft.is_symlink() {
-                                        let Ok(canon_p) = crate::security::canonicalize_clean(&p) else { continue };
+                                        let Ok(canon_p) = crate::security::canonicalize_clean(&p)
+                                        else {
+                                            continue;
+                                        };
                                         if !canon_p.starts_with(root_ref) {
                                             continue;
                                         }
-                                        let Some(rel) = repo_rel_path(root_ref, &canon_p) else { continue };
+                                        let Some(rel) = repo_rel_path(root_ref, &canon_p) else {
+                                            continue;
+                                        };
                                         if crate::security::path_touches_git_internal(&rel)
                                             || crate::security::canon_touches_git_internal(&canon_p)
                                         {
                                             continue;
                                         }
-                                        let canon_name = canon_p.file_name().and_then(|x| x.to_str()).unwrap_or(name);
+                                        let canon_name = canon_p
+                                            .file_name()
+                                            .and_then(|x| x.to_str())
+                                            .unwrap_or(name);
                                         if canon_p.is_dir() {
                                             if !should_traverse_dir(name, opts.hidden)
                                                 || !should_traverse_dir(canon_name, opts.hidden)
@@ -484,8 +526,11 @@ pub fn cmd_grep_in_repo(
                                             }
                                             local_dirs.push(canon_p);
                                         } else if canon_p.is_file() {
-                                            if !should_include_file(&canon_p, canon_name, opts.hidden)
-                                            {
+                                            if !should_include_file(
+                                                &canon_p,
+                                                canon_name,
+                                                opts.hidden,
+                                            ) {
                                                 record_skip(canon_name);
                                                 continue;
                                             }
@@ -495,7 +540,9 @@ pub fn cmd_grep_in_repo(
                                             if opts.code_only && Graph::is_noise_path(&rel) {
                                                 continue;
                                             }
-                                            if !opts.globs.is_empty() && !path_allowed_by_globs(&rel, &opts.globs) {
+                                            if !opts.globs.is_empty()
+                                                && !path_allowed_by_globs(&rel, &opts.globs)
+                                            {
                                                 continue;
                                             }
                                             local_files.push((rel, canon_p));
@@ -506,13 +553,17 @@ pub fn cmd_grep_in_repo(
                                         if !should_traverse_dir(name, opts.hidden) {
                                             continue;
                                         }
-                                        let Some(rel) = repo_rel_path(root_ref, &p) else { continue };
+                                        let Some(rel) = repo_rel_path(root_ref, &p) else {
+                                            continue;
+                                        };
                                         if has_ig && is_gitignored(ig, name, &rel) {
                                             continue;
                                         }
                                         local_dirs.push(p);
                                     } else if ft.is_file() {
-                                        let Some(rel) = repo_rel_path(root_ref, &p) else { continue };
+                                        let Some(rel) = repo_rel_path(root_ref, &p) else {
+                                            continue;
+                                        };
                                         if !should_include_file(&p, name, opts.hidden) {
                                             record_skip(name);
                                             continue;
@@ -523,7 +574,9 @@ pub fn cmd_grep_in_repo(
                                         if opts.code_only && Graph::is_noise_path(&rel) {
                                             continue;
                                         }
-                                        if !opts.globs.is_empty() && !path_allowed_by_globs(&rel, &opts.globs) {
+                                        if !opts.globs.is_empty()
+                                            && !path_allowed_by_globs(&rel, &opts.globs)
+                                        {
                                             continue;
                                         }
                                         local_files.push((rel, p));
@@ -564,7 +617,16 @@ pub fn cmd_grep_in_repo(
                                 uniq
                             };
                             for (rel, full) in accepted {
-                                let res = grep_one_file(&rel, &full, false, n_ref, nb_ref, all_ascii, opts, &mut raw_buf);
+                                let res = grep_one_file(
+                                    &rel,
+                                    &full,
+                                    false,
+                                    n_ref,
+                                    nb_ref,
+                                    all_ascii,
+                                    opts,
+                                    &mut raw_buf,
+                                );
                                 if res.unreadable || res.skipped_large {
                                     if res.unreadable {
                                         local_unreadable += 1;
@@ -679,17 +741,27 @@ pub fn cmd_grep_in_repo(
         notes.push("pattern looks like regex; try -E".to_string());
     }
     if snip_trunc > 0 {
-        notes.push(format!("{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"));
+        notes.push(format!(
+            "{snip_trunc} lines cut at {GREP_SNIPPET_CHARS} chars (…)"
+        ));
     }
     if hit_trunc_files > 0 {
-        let cap_used = if opts.per_file > 0 { opts.per_file } else { MAX_GREP_HITS_PER_FILE };
-        notes.push(format!("{hit_trunc_files} files capped at {cap_used} hits (+Nh; -a for all)"));
+        let cap_used = if opts.per_file > 0 {
+            opts.per_file
+        } else {
+            MAX_GREP_HITS_PER_FILE
+        };
+        notes.push(format!(
+            "{hit_trunc_files} files capped at {cap_used} hits (+Nh; -a for all)"
+        ));
     }
     if more_files > 0 {
         notes.push(format!("{more_files} matching files not shown (+Nf)"));
     }
     if scan_capped {
-        notes.push(format!("scan stopped at {MAX_GREP_FILES} files, results incomplete"));
+        notes.push(format!(
+            "scan stopped at {MAX_GREP_FILES} files, results incomplete"
+        ));
     }
     if unreadable > 0 {
         notes.push(format!("{unreadable} files unreadable as text"));
@@ -707,6 +779,9 @@ pub fn cmd_grep_in_repo(
     out.push('\n');
     // Baseline is an *estimate* of `rg -n` output (all matching lines, uncapped); see show_gain.
     log_gain("g", raw_est, out.len());
-    Ok(GrepOut { out, hits: total_hits, matches })
+    Ok(GrepOut {
+        out,
+        hits: total_hits,
+        matches,
+    })
 }
-

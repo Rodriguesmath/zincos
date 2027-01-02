@@ -203,7 +203,10 @@ fn adapt_plan_handles_streaks_and_prefetch_hints() {
     assert_eq!(fallback.strategy, QueryStrategy::FallbackGrep);
     assert_eq!(fallback.recommended_tool, "zincos_grep");
     assert!(!fallback.use_delta);
-    assert_eq!(fallback.reason, "adaptive: repeated low_conf -> fallback grep");
+    assert_eq!(
+        fallback.reason,
+        "adaptive: repeated low_conf -> fallback grep"
+    );
 
     let single_low = adapt_plan("authentication flow", 3, 1, None);
     assert_eq!(single_low.strategy, QueryStrategy::FallbackGrep);
@@ -230,12 +233,7 @@ fn counterfactual_edge_cases_low_depth_clamp_and_transitive_critical() {
         // Chain of depth 5 beyond d: d <- n2 <- n3 <- n4 <- n5
         let mut prev = d;
         for depth in 2..=5 {
-            let n = g.add_node(
-                Kind::Fn,
-                format!("n{depth}"),
-                format!("src/n{depth}.rs"),
-                1,
-            );
+            let n = g.add_node(Kind::Fn, format!("n{depth}"), format!("src/n{depth}.rs"), 1);
             g.add_edge(n, Op::Call, prev);
             prev = n;
         }
@@ -283,8 +281,18 @@ fn counterfactual_zero_cost_define_hop_and_indirect_module_blind_spot() {
     // Static callback symbol with no direct callers in a file whose public sibling IS called externally
     let fg_cb = build_fast_loc(|g| {
         let f_drv = g.add_node(Kind::File, "bmp280".into(), "Core/Src/bmp280.c".into(), 1);
-        let fn_cb = g.add_node(Kind::Fn, "stm32_i2c_read".into(), "Core/Src/bmp280.c".into(), 50);
-        let fn_pub = g.add_node(Kind::Fn, "bmp280_init_default".into(), "Core/Src/bmp280.c".into(), 80);
+        let fn_cb = g.add_node(
+            Kind::Fn,
+            "stm32_i2c_read".into(),
+            "Core/Src/bmp280.c".into(),
+            50,
+        );
+        let fn_pub = g.add_node(
+            Kind::Fn,
+            "bmp280_init_default".into(),
+            "Core/Src/bmp280.c".into(),
+            80,
+        );
         let f_main = g.add_node(Kind::File, "main".into(), "Core/Src/main.c".into(), 1);
         g.add_edge(f_drv, Op::Define, fn_cb);
         g.add_edge(f_drv, Op::Define, fn_pub);
@@ -293,13 +301,25 @@ fn counterfactual_zero_cost_define_hop_and_indirect_module_blind_spot() {
     let cb_rep = simulate_counterfactual(&fg_cb, None, "stm32_i2c_read", 2);
     assert!(cb_rep.direct_callers.is_empty());
     assert_eq!(cb_rep.indirect_module_callers, vec!["Core/Src/main.c"]);
-    assert!(cb_rep.format_report().contains("indirect_via_module:Core/Src/main.c"));
-    assert!(cb_rep.format_report_with_hint(false).contains("SEMANTIC_HINT: run `zincos sem-impact stm32_i2c_read`"));
-    assert!(!rep.format_report_with_hint(false).contains("SEMANTIC_HINT:"));
-    assert!(rep.format_report_with_hint(true).contains("SEMANTIC_HINT: run `zincos sem-impact validate_gtin`"));
+    assert!(cb_rep
+        .format_report()
+        .contains("indirect_via_module:Core/Src/main.c"));
+    assert!(cb_rep
+        .format_report_with_hint(false)
+        .contains("SEMANTIC_HINT: run `zincos sem-impact stm32_i2c_read`"));
+    assert!(!rep
+        .format_report_with_hint(false)
+        .contains("SEMANTIC_HINT:"));
+    assert!(rep
+        .format_report_with_hint(true)
+        .contains("SEMANTIC_HINT: run `zincos sem-impact validate_gtin`"));
     let pub_c_rep = simulate_counterfactual(&fg_cb, None, "bmp280_init_default", 2);
-    assert!(!pub_c_rep.format_report_with_hint(false).contains("SEMANTIC_HINT:"));
-    assert!(pub_c_rep.format_report_with_hint(true).contains("SEMANTIC_HINT: run `zincos sem-impact bmp280_init_default`"));
+    assert!(!pub_c_rep
+        .format_report_with_hint(false)
+        .contains("SEMANTIC_HINT:"));
+    assert!(pub_c_rep
+        .format_report_with_hint(true)
+        .contains("SEMANTIC_HINT: run `zincos sem-impact bmp280_init_default`"));
 
     // Support Python `Class.method` and `file:symbol` notations in counterfactual target resolution
     let fg_notations = build_fast_loc(|g| {
@@ -328,10 +348,7 @@ fn m03_counterfactual_detects_inline_rust_cfg_test_module() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!(
-        "zincos_m03_cf_{}_{nanos}",
-        std::process::id()
-    ));
+    let repo = std::env::temp_dir().join(format!("zincos_m03_cf_{}_{nanos}", std::process::id()));
     let _ = std::fs::remove_dir_all(&repo);
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(
@@ -376,8 +393,14 @@ fn history_membership_covers_cochange_message_and_absent_paths() {
     assert!(path_seen_in_history(Some(hist), "src/main.rs"));
     assert!(path_seen_in_history(Some(hist), "src/tools.rs"));
     assert!(path_seen_in_history(Some(hist), "src/grep/mod.rs"));
-    assert!(path_seen_in_history(Some(hist), "grep/mod.rs"), "suffix match");
+    assert!(
+        path_seen_in_history(Some(hist), "grep/mod.rs"),
+        "suffix match"
+    );
     assert!(!path_seen_in_history(Some(hist), "src/removed.rs"));
-    assert!(!path_seen_in_history(Some(hist), "src/grep"), "directory prefixes do not match");
+    assert!(
+        !path_seen_in_history(Some(hist), "src/grep"),
+        "directory prefixes do not match"
+    );
     assert!(!path_seen_in_history(None, "src/main.rs"));
 }

@@ -99,13 +99,19 @@ pub(crate) fn parse_selector_str(sel: &str) -> Result<TargetSelector, String> {
             && a_s.bytes().all(|b| b.is_ascii_digit())
             && b_s.bytes().all(|b| b.is_ascii_digit())
         {
-            let a = a_s.parse::<usize>().map_err(|_| "bad start line".to_string())?;
-            let b = b_s.parse::<usize>().map_err(|_| "bad end line".to_string())?;
+            let a = a_s
+                .parse::<usize>()
+                .map_err(|_| "bad start line".to_string())?;
+            let b = b_s
+                .parse::<usize>()
+                .map_err(|_| "bad end line".to_string())?;
             return Ok(TargetSelector::LineRange(a, b));
         }
     }
     if sel.bytes().all(|b| b.is_ascii_digit()) {
-        let ln = sel.parse::<usize>().map_err(|_| "bad line number".to_string())?;
+        let ln = sel
+            .parse::<usize>()
+            .map_err(|_| "bad line number".to_string())?;
         return Ok(TargetSelector::Line(ln));
     }
 
@@ -220,8 +226,7 @@ pub(crate) fn parse_target_spec(
         for &idx in single_colons.iter().rev() {
             let cand_path = unescape_target_path(&spec[..idx]);
             let p = Path::new(&cand_path);
-            let exists = p.is_file()
-                || base_dir.is_some_and(|b| b.join(p).is_file());
+            let exists = p.is_file() || base_dir.is_some_and(|b| b.join(p).is_file());
             if exists {
                 chosen = Some(idx);
                 break;
@@ -243,4 +248,3 @@ pub(crate) fn parse_target_spec(
         raw_selector: raw_sel.to_string(),
     })
 }
-

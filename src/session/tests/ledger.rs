@@ -194,10 +194,7 @@ fn ledger_tsv_save_and_load_roundtrip_preserves_cached() {
     assert!(!leftover_tmp);
 
     let mut fresh = ContextLedger::default();
-    assert_eq!(
-        fresh.load_from_tsv(&dir.join("missing.tsv")).unwrap(),
-        0
-    );
+    assert_eq!(fresh.load_from_tsv(&dir.join("missing.tsv")).unwrap(), 0);
     let loaded = fresh.load_from_tsv(&tsv).unwrap();
     assert_eq!(loaded, 2);
     assert_eq!(fresh.summary().entries, 2);
@@ -267,10 +264,7 @@ fn fnv1a64_bytes_is_deterministic_and_delimited() {
     assert_eq!(h1, h2);
 
     // 0xff delimiter prevents boundary collisions between adjacent slices.
-    assert_ne!(
-        fnv1a64_bytes(&[b"ab", b"c"]),
-        fnv1a64_bytes(&[b"a", b"bc"])
-    );
+    assert_ne!(fnv1a64_bytes(&[b"ab", b"c"]), fnv1a64_bytes(&[b"a", b"bc"]));
     assert_ne!(fnv1a64_bytes(&[b"a", b""]), fnv1a64_bytes(&[b"a"]));
     assert_ne!(
         fnv1a64_bytes(&[b"repo_a", b"repo_b"]),
@@ -325,28 +319,24 @@ fn ledger_with_limits_byte_budget_eviction_and_oversized_item() {
     let mut ledger = ContextLedger::with_limits(100, 200);
 
     // Hot entry (80 bytes, 2 hits) should survive byte-budget evictions.
-    let (s_hot, p_hot) =
-        ledger.inspect_delta("r", "hot.rs", None, None, Some(1), 1, 1, 80);
+    let (s_hot, p_hot) = ledger.inspect_delta("r", "hot.rs", None, None, Some(1), 1, 1, 80);
     assert_eq!(s_hot, DeltaStatus::New);
     ledger.commit_delivered(vec![p_hot]);
 
     for _ in 0..2 {
-        let (s_hit, p_hit) =
-            ledger.inspect_delta("r", "hot.rs", None, None, Some(1), 1, 1, 80);
+        let (s_hit, p_hit) = ledger.inspect_delta("r", "hot.rs", None, None, Some(1), 1, 1, 80);
         assert_eq!(s_hit, DeltaStatus::Cached);
         ledger.commit_delivered(vec![p_hit]);
     }
 
     // Cold entry (80 bytes, 0 hits): total 160 <= 200.
-    let (_, p_cold1) =
-        ledger.inspect_delta("r", "cold1.rs", None, None, Some(1), 1, 1, 80);
+    let (_, p_cold1) = ledger.inspect_delta("r", "cold1.rs", None, None, Some(1), 1, 1, 80);
     ledger.commit_delivered(vec![p_cold1]);
     assert_eq!(ledger.summary().accounted_bytes, 160);
     assert_eq!(ledger.summary().evictions, 0);
 
     // Adding another 80-byte entry (160 + 80 = 240 > 200) must evict cold1.rs.
-    let (_, p_cold2) =
-        ledger.inspect_delta("r", "cold2.rs", None, None, Some(1), 1, 1, 80);
+    let (_, p_cold2) = ledger.inspect_delta("r", "cold2.rs", None, None, Some(1), 1, 1, 80);
     ledger.commit_delivered(vec![p_cold2]);
 
     let summary = ledger.summary();
@@ -360,8 +350,7 @@ fn ledger_with_limits_byte_budget_eviction_and_oversized_item() {
     assert!(ledger.has_path("r", "cold2.rs"));
 
     // Single item exceeding max_bytes (250 > 200) is skipped from storage.
-    let (s_huge, p_huge) =
-        ledger.inspect_delta("r", "huge.rs", None, None, Some(1), 1, 1, 250);
+    let (s_huge, p_huge) = ledger.inspect_delta("r", "huge.rs", None, None, Some(1), 1, 1, 250);
     assert_eq!(s_huge, DeltaStatus::New);
     ledger.commit_delivered(vec![p_huge]);
     assert!(ledger.summary().accounted_bytes <= 200);
@@ -495,20 +484,17 @@ fn file_content_revision_returns_hash_and_none_on_removed_file() {
 fn ledger_missing_file_mtime_none_never_cached() {
     let mut ledger = ContextLedger::default();
 
-    let (s1, p1) =
-        ledger.inspect_delta("repo-a", "gone.rs", None, None, Some(100), 11, 1, 64);
+    let (s1, p1) = ledger.inspect_delta("repo-a", "gone.rs", None, None, Some(100), 11, 1, 64);
     assert_eq!(s1, DeltaStatus::New);
     ledger.commit_delivered(vec![p1]);
 
-    let (s2, p2) =
-        ledger.inspect_delta("repo-a", "gone.rs", None, None, None, 11, 1, 64);
+    let (s2, p2) = ledger.inspect_delta("repo-a", "gone.rs", None, None, None, 11, 1, 64);
     assert_eq!(s2, DeltaStatus::StaleFileMtime);
     ledger.commit_delivered(vec![p2]);
 
     // Even when the previously stored record also had `file_mtime_ns: None`,
     // a subsequent lookup with `None` must never return `Cached`.
-    let (s3, _) =
-        ledger.inspect_delta("repo-a", "gone.rs", None, None, None, 11, 1, 64);
+    let (s3, _) = ledger.inspect_delta("repo-a", "gone.rs", None, None, None, 11, 1, 64);
     assert_eq!(s3, DeltaStatus::StaleFileMtime);
 }
 
@@ -522,13 +508,11 @@ fn ledger_same_mtime_edit_with_changed_content_revision_invalidates_cached() {
     let rev1 = file_content_revision(&file_path).unwrap();
 
     let mut ledger = ContextLedger::default();
-    let (s1, p1) =
-        ledger.inspect_delta("repo-a", "mod.rs", None, None, fixed_mtime, rev1, 1, 10);
+    let (s1, p1) = ledger.inspect_delta("repo-a", "mod.rs", None, None, fixed_mtime, rev1, 1, 10);
     assert_eq!(s1, DeltaStatus::New);
     ledger.commit_delivered(vec![p1]);
 
-    let (s2, p2) =
-        ledger.inspect_delta("repo-a", "mod.rs", None, None, fixed_mtime, rev1, 1, 10);
+    let (s2, p2) = ledger.inspect_delta("repo-a", "mod.rs", None, None, fixed_mtime, rev1, 1, 10);
     assert_eq!(s2, DeltaStatus::Cached);
     ledger.commit_delivered(vec![p2]);
 
@@ -536,10 +520,8 @@ fn ledger_same_mtime_edit_with_changed_content_revision_invalidates_cached() {
     let rev2 = file_content_revision(&file_path).unwrap();
     assert_ne!(rev1, rev2);
 
-    let (s3, _) =
-        ledger.inspect_delta("repo-a", "mod.rs", None, None, fixed_mtime, rev2, 1, 10);
+    let (s3, _) = ledger.inspect_delta("repo-a", "mod.rs", None, None, fixed_mtime, rev2, 1, 10);
     assert_eq!(s3, DeltaStatus::StaleFileMtime);
 
     let _ = fs::remove_dir_all(&dir);
 }
-

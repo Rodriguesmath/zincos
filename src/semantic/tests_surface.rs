@@ -1,7 +1,8 @@
 use super::codec::{save_atomic, SEM_SCHEMA_VER};
 use super::query::{
-    format_json, format_text, load_or_build_sem_graph, query_explain, query_relations, query_sem_impact,
-    resolve_query_symbol, sem_path_for, ExplainOpts, QueryError, RelationsOpts, SemImpactOpts,
+    format_json, format_text, load_or_build_sem_graph, query_explain, query_relations,
+    query_sem_impact, resolve_query_symbol, sem_path_for, ExplainOpts, QueryError, RelationsOpts,
+    SemImpactOpts,
 };
 use super::{build_full, build_graph_full};
 use crate::json::{parse as parse_json, Value};
@@ -575,9 +576,18 @@ fn format_text_compacts_keys_and_dedups_adjacent_edges() {
         unresolved: vec![],
     };
     let txt = format_text(&res);
-    assert!(txt.contains("sem-impact drv::fn::read_cb (src/drv.c:366 [fn])"), "got:\n{txt}");
-    assert!(txt.contains("(drv::fn::init -> drv::fn::read_cb) [x2]"), "got:\n{txt}");
-    assert!(!txt.contains("myrepo::src/drv.c"), "redundant repo/path leaked:\n{txt}");
+    assert!(
+        txt.contains("sem-impact drv::fn::read_cb (src/drv.c:366 [fn])"),
+        "got:\n{txt}"
+    );
+    assert!(
+        txt.contains("(drv::fn::init -> drv::fn::read_cb) [x2]"),
+        "got:\n{txt}"
+    );
+    assert!(
+        !txt.contains("myrepo::src/drv.c"),
+        "redundant repo/path leaked:\n{txt}"
+    );
     let js = format_json(&res);
     assert!(js.contains("myrepo::src/drv.c::src/drv::drv::fn::read_cb@366#0"));
 }
@@ -585,10 +595,17 @@ fn format_text_compacts_keys_and_dedups_adjacent_edges() {
 #[test]
 fn not_found_explains_rust_c_only_coverage_on_empty_or_python_query() {
     let empty_dir = TempDir::new("py_only_sem");
-    fs::write(empty_dir.path().join("app.py"), "class Gate:\n    def audit(self): pass\n").unwrap();
+    fs::write(
+        empty_dir.path().join("app.py"),
+        "class Gate:\n    def audit(self): pass\n",
+    )
+    .unwrap();
     let g = build_graph_full(empty_dir.path(), "py_only_sem").unwrap();
-    let ok = query_sem_impact(&g, "Gate.audit", &SemImpactOpts::default()).expect("Python Gate.audit resolved");
+    let ok = query_sem_impact(&g, "Gate.audit", &SemImpactOpts::default())
+        .expect("Python Gate.audit resolved");
     assert_eq!(ok.symbol.name, "audit");
     let err = query_sem_impact(&g, "NonExistentSym", &SemImpactOpts::default()).unwrap_err();
-    assert!(err.format_text().starts_with("ERR:symbol_not_found:NonExistentSym"));
+    assert!(err
+        .format_text()
+        .starts_with("ERR:symbol_not_found:NonExistentSym"));
 }

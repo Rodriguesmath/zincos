@@ -75,7 +75,9 @@ pub(super) fn read_input_opt(path: Option<&str>) -> Result<String, String> {
         return fs::read_to_string(p).map_err(|e| format!("read:{e}"));
     }
     let mut buf = String::new();
-    io::stdin().read_to_string(&mut buf).map_err(|e| format!("stdin:{e}"))?;
+    io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("stdin:{e}"))?;
     Ok(buf)
 }
 
@@ -94,7 +96,9 @@ pub(super) fn extract_trace_frames(text: &str) -> Vec<(String, u32)> {
             }
         }
         // Generic JS/TS/Rust/Go: path/file.ext:42(:col)
-        for token in t.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '\'' | '"')) {
+        for token in
+            t.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '\'' | '"'))
+        {
             if let Some((fp, rest)) = token.split_once(':') {
                 if fp.contains('.') && (fp.contains('/') || fp.contains('\\')) {
                     let num_s: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -122,10 +126,9 @@ pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, St
     let mut out = String::new();
     for (fp, ln) in frames {
         // Match by exact or suffix path against graph file nodes
-        let matched_file = g
-            .nodes
-            .iter()
-            .find(|n| n.kind == Kind::File && (fp == n.path || fp.ends_with(&format!("/{}", n.path))));
+        let matched_file = g.nodes.iter().find(|n| {
+            n.kind == Kind::File && (fp == n.path || fp.ends_with(&format!("/{}", n.path)))
+        });
         let Some(fnode) = matched_file else { continue };
         let key = (fnode.id, ln);
         if !seen.insert(key) {
@@ -149,7 +152,12 @@ pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, St
         if callers.is_empty() {
             out.push_str(&format!("{}#{} -> {sym_desc}\n", fnode.path, ln));
         } else {
-            out.push_str(&format!("{}#{} -> {sym_desc} <{}\n", fnode.path, ln, callers.join(",")));
+            out.push_str(&format!(
+                "{}#{} -> {sym_desc} <{}\n",
+                fnode.path,
+                ln,
+                callers.join(",")
+            ));
         }
         if seen.len() >= 15 {
             break;
@@ -358,7 +366,11 @@ pub fn cmd_mem(args: &[String], mem_path: &Path) -> Result<String, String> {
             out.push_str(line);
             out.push('\n');
         }
-        return Ok(if out.is_empty() { "mem:0hit\n".to_string() } else { out });
+        return Ok(if out.is_empty() {
+            "mem:0hit\n".to_string()
+        } else {
+            out
+        });
     }
     if args[0] == "clear" {
         let _ = fs::remove_file(mem_path);
@@ -481,10 +493,9 @@ pub(super) fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
     let mut seen = HashSet::new();
     let mut out = String::new();
     for (fp, ln) in frames {
-        let matched_file = g
-            .nodes
-            .iter()
-            .find(|n| n.kind == Kind::File && (fp == n.path || fp.ends_with(&format!("/{}", n.path))));
+        let matched_file = g.nodes.iter().find(|n| {
+            n.kind == Kind::File && (fp == n.path || fp.ends_with(&format!("/{}", n.path)))
+        });
         let Some(fnode) = matched_file else { continue };
         if !seen.insert((fnode.id, ln)) {
             continue;
@@ -506,13 +517,22 @@ pub(super) fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
         if callers.is_empty() {
             out.push_str(&format!("{}#{} -> {sym_desc}\n", fnode.path, ln));
         } else {
-            out.push_str(&format!("{}#{} -> {sym_desc} <{}\n", fnode.path, ln, callers.join(",")));
+            out.push_str(&format!(
+                "{}#{} -> {sym_desc} <{}\n",
+                fnode.path,
+                ln,
+                callers.join(",")
+            ));
         }
         if seen.len() >= 10 {
             break;
         }
     }
-    Ok(if out.is_empty() { "0match\n".to_string() } else { out })
+    Ok(if out.is_empty() {
+        "0match\n".to_string()
+    } else {
+        out
+    })
 }
 
 /// LightRAG-style fast mtime manifest check so unchanged repos skip rescanning completely.
@@ -528,13 +548,22 @@ pub(super) fn collect_mtimes(root: &Path, dir: &Path, ignored: &[String], out: &
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
-        let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
         if crate::scan::is_gitignored(ignored, name, &rel) {
             continue;
         }
         if p.is_dir() {
-            if crate::scan::is_skipped_dir(name) || name.starts_with('.') || crate::scan::is_venv_dir(&p) {
+            if crate::scan::is_skipped_dir(name)
+                || name.starts_with('.')
+                || crate::scan::is_venv_dir(&p)
+            {
                 continue;
             }
             collect_mtimes(root, &p, ignored, out);
@@ -551,4 +580,3 @@ pub(super) fn collect_mtimes(root: &Path, dir: &Path, ignored: &[String], out: &
         }
     }
 }
-

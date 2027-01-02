@@ -175,9 +175,7 @@ impl ContextLedger {
             .map(|(k, _)| k.clone());
         if let Some(k) = evict_key {
             if let Some(removed) = self.records.remove(&k) {
-                self.accounted_bytes = self
-                    .accounted_bytes
-                    .saturating_sub(removed.bytes_delivered);
+                self.accounted_bytes = self.accounted_bytes.saturating_sub(removed.bytes_delivered);
                 self.evictions = self.evictions.saturating_add(1);
                 self.detach_key_from_all_scopes(&k);
                 return true;
@@ -263,8 +261,7 @@ impl ContextLedger {
 
             if self.max_entries == 0 || item.bytes > self.max_bytes {
                 if let Some(old) = self.records.remove(&item.key) {
-                    self.accounted_bytes =
-                        self.accounted_bytes.saturating_sub(old.bytes_delivered);
+                    self.accounted_bytes = self.accounted_bytes.saturating_sub(old.bytes_delivered);
                     self.detach_key_from_all_scopes(&item.key);
                 }
                 continue;
@@ -297,12 +294,8 @@ impl ContextLedger {
                 }
             }
 
-            let id = format_evidence_id(
-                &item.key.0,
-                &item.key.1,
-                item.key.2.as_deref(),
-                item.key.3,
-            );
+            let id =
+                format_evidence_id(&item.key.0, &item.key.1, item.key.2.as_deref(), item.key.3);
             let repo = item.key.0.clone();
             let path = item.key.1.clone();
             let symbol = item.key.2.clone();
@@ -399,9 +392,7 @@ impl ContextLedger {
     pub fn remove_keys(&mut self, keys: &[EvidenceKey]) {
         for key in keys {
             if let Some(removed) = self.records.remove(key) {
-                self.accounted_bytes = self
-                    .accounted_bytes
-                    .saturating_sub(removed.bytes_delivered);
+                self.accounted_bytes = self.accounted_bytes.saturating_sub(removed.bytes_delivered);
             }
             self.detach_key_from_all_scopes(key);
         }
@@ -593,4 +584,3 @@ fn parse_ledger_tsv_row(line: &str) -> Option<(EvidenceKey, EvidenceRecord)> {
     };
     Some((key, record))
 }
-

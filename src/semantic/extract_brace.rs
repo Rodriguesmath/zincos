@@ -215,7 +215,13 @@ fn extract_import(raw_line: &str, lang: GenericLang, line_no: u32) -> Option<Raw
     None
 }
 
-fn parse_inherit_list(raw: &str, child_local: usize, is_iface: bool, line: u32, out: &mut Vec<RawInherit>) {
+fn parse_inherit_list(
+    raw: &str,
+    child_local: usize,
+    is_iface: bool,
+    line: u32,
+    out: &mut Vec<RawInherit>,
+) {
     for part in raw.split(',') {
         let mut p = part.trim();
         for kw in ["public ", "protected ", "private ", "virtual "] {
@@ -234,7 +240,13 @@ fn parse_inherit_list(raw: &str, child_local: usize, is_iface: bool, line: u32, 
     }
 }
 
-fn extract_inherits(t: &str, lang: GenericLang, child_local: usize, line: u32, out: &mut Vec<RawInherit>) {
+fn extract_inherits(
+    t: &str,
+    lang: GenericLang,
+    child_local: usize,
+    line: u32,
+    out: &mut Vec<RawInherit>,
+) {
     let header = t.split('{').next().unwrap_or(t);
     match lang {
         GenericLang::TsJs | GenericLang::Java | GenericLang::Php => {
@@ -261,7 +273,10 @@ fn extract_type_binding(clean: &str, owner_local: usize, line: u32, out: &mut Ve
     let t = clean.trim();
     // Go struct literal: `s := &Srv{}` or `s := Srv{}`
     if let Some((lhs, rhs)) = t.split_once(":=") {
-        let r = rhs.trim_start().trim_start_matches('&').trim_start_matches('*');
+        let r = rhs
+            .trim_start()
+            .trim_start_matches('&')
+            .trim_start_matches('*');
         if let Some(ty) = take_ident_prefix(r) {
             let after_ty = r[ty.len()..].trim_start();
             if after_ty.starts_with('{')
@@ -338,7 +353,11 @@ pub fn extract_brace_file(rel_path: &str, content: &str, lang: GenericLang) -> G
     let mut brace_depth: usize = 0;
     let mut in_block = false;
     let hash_comment = lang == GenericLang::Php;
-    let self_kw = if lang == GenericLang::Swift { "self" } else { "this" };
+    let self_kw = if lang == GenericLang::Swift {
+        "self"
+    } else {
+        "this"
+    };
 
     for (idx, raw_line) in content.lines().enumerate() {
         let line_no = (idx + 1) as u32;
@@ -369,10 +388,9 @@ pub fn extract_brace_file(rel_path: &str, content: &str, lang: GenericLang) -> G
                         .unwrap_or("")
                         .trim_start_matches('*');
                     if let Some(rt) = take_ident_prefix(rtype) {
-                        if let Some(tid) = symbols
-                            .iter()
-                            .position(|sym| sym.name == rt && sym.kind == SemanticSymbolKind::Struct)
-                        {
+                        if let Some(tid) = symbols.iter().position(|sym| {
+                            sym.name == rt && sym.kind == SemanticSymbolKind::Struct
+                        }) {
                             eff_owner = tid;
                         }
                     }
@@ -380,11 +398,14 @@ pub fn extract_brace_file(rel_path: &str, content: &str, lang: GenericLang) -> G
             } else if lang == GenericLang::Cpp && !in_type {
                 if let Some(before) = s.split('(').next() {
                     if let Some((cls_part, _)) = before.trim_end().rsplit_once("::") {
-                        if let Some(cls) = cls_part.split_whitespace().last().and_then(take_ident_prefix) {
-                            if let Some(tid) = symbols
-                                .iter()
-                                .position(|sym| sym.name == cls && sym.kind == SemanticSymbolKind::Struct)
-                            {
+                        if let Some(cls) = cls_part
+                            .split_whitespace()
+                            .last()
+                            .and_then(take_ident_prefix)
+                        {
+                            if let Some(tid) = symbols.iter().position(|sym| {
+                                sym.name == cls && sym.kind == SemanticSymbolKind::Struct
+                            }) {
                                 eff_owner = tid;
                             }
                         }
@@ -471,7 +492,11 @@ pub fn extract_brace_file(rel_path: &str, content: &str, lang: GenericLang) -> G
     }
 }
 
-fn match_decl(s: &str, lang: GenericLang, in_type: bool) -> Option<(SemanticSymbolKind, String, bool)> {
+fn match_decl(
+    s: &str,
+    lang: GenericLang,
+    in_type: bool,
+) -> Option<(SemanticSymbolKind, String, bool)> {
     // Type declarations across brace languages
     let type_kws: &[(&str, SemanticSymbolKind)] = match lang {
         GenericLang::TsJs => &[
@@ -539,7 +564,10 @@ fn match_decl(s: &str, lang: GenericLang, in_type: bool) -> Option<(SemanticSymb
     };
     match lang {
         GenericLang::TsJs => {
-            if let Some(r) = s.strip_prefix("function ").or_else(|| s.strip_prefix("function* ")) {
+            if let Some(r) = s
+                .strip_prefix("function ")
+                .or_else(|| s.strip_prefix("function* "))
+            {
                 return Some((fn_kind, take_ident_prefix(r)?.to_string(), false));
             }
             if let Some(r) = s.strip_prefix("const ") {
@@ -579,7 +607,11 @@ fn match_decl(s: &str, lang: GenericLang, in_type: bool) -> Option<(SemanticSymb
         }
         GenericLang::Php => {
             if let Some(r) = s.strip_prefix("function ") {
-                return Some((fn_kind, take_ident_prefix(r.trim_start_matches('&'))?.to_string(), false));
+                return Some((
+                    fn_kind,
+                    take_ident_prefix(r.trim_start_matches('&'))?.to_string(),
+                    false,
+                ));
             }
         }
         GenericLang::Swift => {

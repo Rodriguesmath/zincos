@@ -177,7 +177,10 @@ fn extract_python(rel_path: &str, content: &str) -> GenericFileFacts {
             }
         }
 
-        if let Some(rest) = t.strip_prefix("async def ").or_else(|| t.strip_prefix("def ")) {
+        if let Some(rest) = t
+            .strip_prefix("async def ")
+            .or_else(|| t.strip_prefix("def "))
+        {
             if let Some(name) = take_ident_prefix(rest) {
                 let local_idx = symbols.len();
                 let kind = if in_type {
@@ -308,18 +311,17 @@ fn extract_ruby(rel_path: &str, content: &str) -> GenericFileFacts {
             continue;
         }
 
-        let owner_local = block_stack
-            .iter()
-            .rev()
-            .find_map(|(s, _)| *s)
-            .unwrap_or(0);
+        let owner_local = block_stack.iter().rev().find_map(|(s, _)| *s).unwrap_or(0);
         let in_type = block_stack
             .iter()
             .rev()
             .find(|(s, _)| s.is_some())
             .is_some_and(|(_, is_t)| *is_t);
 
-        if let Some(rest) = t.strip_prefix("class ").or_else(|| t.strip_prefix("module ")) {
+        if let Some(rest) = t
+            .strip_prefix("class ")
+            .or_else(|| t.strip_prefix("module "))
+        {
             if let Some(name) = take_ident_prefix(rest) {
                 let local_idx = symbols.len();
                 symbols.push(RawSymbol {

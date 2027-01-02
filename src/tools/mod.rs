@@ -69,10 +69,19 @@ pub fn show_gain() -> String {
     let mut out = String::new();
     let mut tot = (0u64, 0u64);
     for (title, group) in [
-        ("READ (vs whole-file Read; upper bound, offset/limit would cost less)", &["m", "sig", "x"][..]),
-        ("RAW (vs unfiltered output of the same command)", &["d", "log"][..]),
+        (
+            "READ (vs whole-file Read; upper bound, offset/limit would cost less)",
+            &["m", "sig", "x"][..],
+        ),
+        (
+            "RAW (vs unfiltered output of the same command)",
+            &["d", "log"][..],
+        ),
     ] {
-        let rows: Vec<_> = group.iter().filter_map(|op| ops.get(*op).map(|v| (*op, *v))).collect();
+        let rows: Vec<_> = group
+            .iter()
+            .filter_map(|op| ops.get(*op).map(|v| (*op, *v)))
+            .collect();
         if rows.is_empty() {
             continue;
         }
@@ -96,12 +105,13 @@ pub fn show_gain() -> String {
     if let Some(v) = ops.get("g") {
         out.push_str("SEARCH g: ESTIMATE ONLY, no equivalent baseline (not in TOT)\n");
         out.push_str(&row("g~", *v));
-        out.push_str("  baseline = est. `rg -n` output, uncapped; dominated by a few broad patterns\n");
+        out.push_str(
+            "  baseline = est. `rg -n` output, uncapped; dominated by a few broad patterns\n",
+        );
     }
     out.push_str("loc/ctx/q/sim/impact: not measured (no equivalent baseline)\n");
     out
 }
-
 
 mod brief;
 mod extract;
@@ -111,32 +121,30 @@ mod spec;
 #[cfg(test)]
 mod tests;
 
-pub use brief::{
-    cmd_brief, cmd_brief_from_loc_opts, cmd_impact, cmd_impact_from_bytes, cmd_map,
-};
 #[cfg(test)]
 pub use brief::cmd_brief_from_loc;
+pub use brief::{cmd_brief, cmd_brief_from_loc_opts, cmd_impact, cmd_impact_from_bytes, cmd_map};
+#[cfg(test)]
+use brief::{pick_best_brief_sym, reorder_sig_by_targets};
 pub use extract::cmd_extract;
-pub use loc::{cmd_loc, cmd_loc_mem, cmd_loc_ram, LocOpts, RamScratch};
+#[cfg(test)]
+use extract::{hint_filter_lines, slice_lines};
 #[cfg(test)]
 pub use loc::head_probe;
-pub use sig::cmd_sig_opts;
+pub use loc::{cmd_loc, cmd_loc_mem, cmd_loc_ram, LocOpts, RamScratch};
+#[cfg(test)]
+use loc::{extract_traceback_frames, has_test_intent};
 #[cfg(test)]
 pub use sig::cmd_sig;
+pub use sig::cmd_sig_opts;
+#[cfg(test)]
+use sig::compact_sig_line;
 #[allow(unused_imports)]
 pub(crate) use spec::{
     collect_file_symbols, compute_symbol_span, escape_target_spec, parse_selector_str,
     parse_target_spec, resolve_file_symbol, FileSymbol, ParsedTargetSpec, SymbolSpan,
     TargetSelector,
 };
-#[cfg(test)]
-use brief::{pick_best_brief_sym, reorder_sig_by_targets};
-#[cfg(test)]
-use extract::{hint_filter_lines, slice_lines};
-#[cfg(test)]
-use loc::{extract_traceback_frames, has_test_intent};
-#[cfg(test)]
-use sig::compact_sig_line;
 
 pub use crate::grep::{
     cmd_diff, cmd_find_in_repo_with_opts, cmd_grep_in_repo, resolve_search_repo_root, FindOpts,
@@ -151,4 +159,3 @@ pub fn validate_cli_file_path(cwd: &Path, raw_target: &Path) -> Result<(), Strin
 }
 #[cfg(test)]
 pub use crate::grep::{cmd_find, cmd_find_in_repo, cmd_grep, cmd_grep_opts};
-

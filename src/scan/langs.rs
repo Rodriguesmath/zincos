@@ -145,13 +145,16 @@ pub fn extract_c_typedef_closing(clean_trimmed: &str) -> Option<(Kind, String, b
         }
         break;
     }
-    let first_decl = s.split(',').next().unwrap_or(s).trim().trim_start_matches('*').trim();
+    let first_decl = s
+        .split(',')
+        .next()
+        .unwrap_or(s)
+        .trim()
+        .trim_start_matches('*')
+        .trim();
     let name = take_ident(first_decl)?;
     let tail = first_decl[name.len()..].trim();
-    if tail.is_empty()
-        || tail.starts_with("__attribute__")
-        || tail.starts_with('[')
-    {
+    if tail.is_empty() || tail.starts_with("__attribute__") || tail.starts_with('[') {
         Some((Kind::Type, name, true))
     } else {
         None
@@ -183,11 +186,15 @@ pub(super) fn detect_lang(path: &Path) -> Option<Lang> {
     }
 }
 
-
 pub(super) fn is_comment(trimmed: &str, lang: Lang) -> bool {
     match lang {
         Lang::Py | Lang::Ruby => trimmed.starts_with('#'),
-        Lang::Php => trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*') || trimmed.starts_with('#'),
+        Lang::Php => {
+            trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+                || trimmed.starts_with('#')
+        }
         Lang::Md => false,
         _ => trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*'),
     }
@@ -206,7 +213,11 @@ pub(super) fn take_ident(s: &str) -> Option<String> {
         .last()
         .map(|(i, c)| i + c.len_utf8())?;
     let id = &s[..end];
-    if id.is_empty() { None } else { Some(id.to_string()) }
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
 }
 
 pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
@@ -266,7 +277,11 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
             if is_exp {
                 if let Some(r) = s.strip_prefix("const ") {
                     return take_ident(r).map(|n| {
-                        let k = if s.contains("=>") { Kind::Fn } else { Kind::Val };
+                        let k = if s.contains("=>") {
+                            Kind::Fn
+                        } else {
+                            Kind::Val
+                        };
                         (k, n, true)
                     });
                 }
@@ -361,7 +376,10 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                         .next()
                         .unwrap_or("");
                     if !name.is_empty()
-                        && name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                        && name
+                            .bytes()
+                            .next()
+                            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
                         && !matches!(name, "struct" | "enum" | "union")
                     {
                         return Some((Kind::Type, name.to_string(), true));
@@ -402,7 +420,14 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                     if name.len() >= 2
                         && !matches!(
                             name,
-                            "if" | "for" | "while" | "switch" | "return" | "sizeof" | "else" | "catch" | "defined"
+                            "if" | "for"
+                                | "while"
+                                | "switch"
+                                | "return"
+                                | "sizeof"
+                                | "else"
+                                | "catch"
+                                | "defined"
                         )
                         && name
                             .bytes()
@@ -424,7 +449,8 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                             if let Some(cls_part) = raw_prefix.strip_suffix("::") {
                                 let cls_trim = cls_part.trim();
                                 let cls_base = cls_trim.split('<').next().unwrap_or(cls_trim);
-                                let cls_ident = cls_base.rsplit("::").next().unwrap_or(cls_base).trim();
+                                let cls_ident =
+                                    cls_base.rsplit("::").next().unwrap_or(cls_base).trim();
                                 if !cls_trim.contains(' ')
                                     && !cls_trim.contains('\t')
                                     && cls_ident == name
@@ -436,7 +462,10 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                             let prefix = raw_prefix.trim();
                             // If qualified (`Ret Class::Method`), require a return type token before `Class::`.
                             let qual_ok = if prefix.ends_with("::") {
-                                prefix.contains(' ') || prefix.contains('\t') || prefix.contains('*') || prefix.contains('&')
+                                prefix.contains(' ')
+                                    || prefix.contains('\t')
+                                    || prefix.contains('*')
+                                    || prefix.contains('&')
                             } else {
                                 true
                             };
@@ -464,7 +493,10 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
             let low = t.to_ascii_lowercase();
             let rest = low.strip_prefix("create ")?;
             let rest = rest.strip_prefix("or replace ").unwrap_or(rest);
-            let rest = rest.strip_prefix("temp ").or_else(|| rest.strip_prefix("temporary ")).unwrap_or(rest);
+            let rest = rest
+                .strip_prefix("temp ")
+                .or_else(|| rest.strip_prefix("temporary "))
+                .unwrap_or(rest);
             let (kind, kw_len) = if rest.starts_with("table ") {
                 (Kind::Class, 6)
             } else if rest.starts_with("view ") {
@@ -479,8 +511,15 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
             let after_kw = rest[kw_len..].trim_start();
             let after_kw = after_kw.strip_prefix("if not exists ").unwrap_or(after_kw);
             let orig_off = t.len() - after_kw.len();
-            let name_part = t[orig_off..].split(['(', ' ', '\t', ';']).next().unwrap_or("");
-            let clean = name_part.rsplit('.').next().unwrap_or(name_part).trim_matches(['"', '`', '[', ']']);
+            let name_part = t[orig_off..]
+                .split(['(', ' ', '\t', ';'])
+                .next()
+                .unwrap_or("");
+            let clean = name_part
+                .rsplit('.')
+                .next()
+                .unwrap_or(name_part)
+                .trim_matches(['"', '`', '[', ']']);
             if clean.len() >= 2 {
                 Some((kind, clean.to_string(), true))
             } else {
@@ -545,7 +584,10 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                     let name = before.split_whitespace().last().unwrap_or("");
                     if before.contains(' ')
                         && !name.is_empty()
-                        && name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                        && name
+                            .bytes()
+                            .next()
+                            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
                         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                     {
                         return Some((Kind::Fn, name.to_string(), is_pub));
@@ -584,7 +626,10 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                 ("typealias ", Kind::Type),
             ] {
                 if let Some(r) = s.strip_prefix(kw) {
-                    let r = r.strip_prefix('<').and_then(|x| x.split_once('>').map(|(_, rest)| rest.trim_start())).unwrap_or(r);
+                    let r = r
+                        .strip_prefix('<')
+                        .and_then(|x| x.split_once('>').map(|(_, rest)| rest.trim_start()))
+                        .unwrap_or(r);
                     return take_ident(r).map(|n| (kind, n, is_pub));
                 }
             }
@@ -625,7 +670,10 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
                 let r = r.strip_prefix("self.").unwrap_or(r);
                 return take_ident(r).map(|n| (Kind::Fn, n, true));
             }
-            if let Some(r) = t.strip_prefix("class ").or_else(|| t.strip_prefix("module ")) {
+            if let Some(r) = t
+                .strip_prefix("class ")
+                .or_else(|| t.strip_prefix("module "))
+            {
                 return take_ident(r).map(|n| (Kind::Class, n, true));
             }
             None
@@ -683,4 +731,3 @@ pub(super) fn extract_def(line: &str, lang: Lang) -> Option<(Kind, String, bool)
         }
     }
 }
-

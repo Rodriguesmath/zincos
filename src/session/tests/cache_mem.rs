@@ -249,4 +249,3 @@ fn task_memory_tsv_persistence_roundtrip_and_clear() {
 
     let _ = fs::remove_dir_all(&dir);
 }
-

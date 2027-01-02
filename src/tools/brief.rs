@@ -12,7 +12,11 @@ use std::path::Path;
 use std::process::Command;
 
 /// `zincos m <file|dir> [limit] [-b tokens]` — instant symbol skeleton / budget-capped repo map.
-pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Result<String, String> {
+pub fn cmd_map(
+    target: &Path,
+    limit: usize,
+    budget_tokens: Option<usize>,
+) -> Result<String, String> {
     let budget_bytes = budget_tokens.map(|t| t * 4);
     if target.is_file() {
         let raw = fs::read_to_string(target).map_err(|e| format!("read:{e}"))?;
@@ -87,7 +91,6 @@ pub fn cmd_map(target: &Path, limit: usize, budget_tokens: Option<usize>) -> Res
 
     Err(format!("not found: {}", target.display()))
 }
-
 
 /// `zincos impact [-i idx] [--topo] [git-diff-args...]` — change-impact + UNTESTED + optional topo order.
 pub fn cmd_impact(idx_path: &Path, git_args: &[String], topo: bool) -> Result<String, String> {
@@ -194,11 +197,20 @@ pub fn cmd_impact_from_bytes(
     if !tests.is_empty() {
         let list: Vec<&str> = tests.iter().take(15).map(String::as_str).collect();
         out.push_str(&format!("TST:{}\n", list.join(" ")));
-        let py_tests: Vec<&str> = list.iter().copied().filter(|p| p.ends_with(".py")).collect();
+        let py_tests: Vec<&str> = list
+            .iter()
+            .copied()
+            .filter(|p| p.ends_with(".py"))
+            .collect();
         let js_tests: Vec<&str> = list
             .iter()
             .copied()
-            .filter(|p| p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+            .filter(|p| {
+                p.ends_with(".ts")
+                    || p.ends_with(".tsx")
+                    || p.ends_with(".js")
+                    || p.ends_with(".jsx")
+            })
             .collect();
         if !py_tests.is_empty() {
             out.push_str(&format!("RUN:pytest {}\n", py_tests.join(" ")));
@@ -217,7 +229,11 @@ pub fn cmd_impact_from_bytes(
             let seed_refs: Vec<&str> = changed.iter().map(String::as_str).collect();
             let mut co_peers = crate::intel::query_hist_boost_str(hraw, "", &seed_refs);
             co_peers.retain(|(p, _)| !changed_set.contains(p.as_str()) && !callers.contains(p));
-            co_peers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+            co_peers.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.0.cmp(&b.0))
+            });
             if !co_peers.is_empty() {
                 let list: Vec<&str> = co_peers.iter().take(10).map(|(p, _)| p.as_str()).collect();
                 out.push_str(&format!("CO:{}\n", list.join(" ")));
@@ -229,8 +245,6 @@ pub fn cmd_impact_from_bytes(
     }
     Ok(out)
 }
-
-
 
 fn rebuild_idx_if_git(idx_path: &Path, repo_root: &Path) -> bool {
     if !repo_root.join(".git").exists() {
@@ -303,7 +317,11 @@ fn truncate_at_line_boundary(s: &str, cap: usize) -> &str {
     }
 }
 
-pub(super) fn reorder_sig_by_targets(sig: &str, target_lines: &[usize], budget_bytes: usize) -> String {
+pub(super) fn reorder_sig_by_targets(
+    sig: &str,
+    target_lines: &[usize],
+    budget_bytes: usize,
+) -> String {
     if target_lines.is_empty() || sig.len() <= budget_bytes {
         return sig.to_string();
     }
@@ -378,7 +396,9 @@ pub(super) fn pick_best_brief_sym<'a>(syms_s: &'a str, goal: &str) -> Option<(&'
                 score += 4;
             } else if gt.len() >= 4
                 && (label_low.contains(gt.as_str())
-                    || sym_toks.iter().any(|st| st.len() >= 4 && gt.contains(st.as_str())))
+                    || sym_toks
+                        .iter()
+                        .any(|st| st.len() >= 4 && gt.contains(st.as_str())))
             {
                 score += 2;
             }
@@ -422,13 +442,18 @@ pub fn cmd_brief_from_loc_opts(
     let first_line = loc_out.lines().find(|l| l.contains(" -> "));
     if let Some(line) = first_line {
         let (file_s, syms_s) = line.split_once(" -> ").unwrap();
-        let Some(file_p) = crate::security::resolve_contained_index_path(repo_root, file_s.trim()) else {
+        let Some(file_p) = crate::security::resolve_contained_index_path(repo_root, file_s.trim())
+        else {
             return Ok(out);
         };
         let picked = pick_best_brief_sym(syms_s, goal);
         let mut target_lines: Vec<usize> = syms_s
             .split(',')
-            .filter_map(|s| s.trim().rsplit_once('@').and_then(|(_, ln)| ln.trim().parse::<usize>().ok()))
+            .filter_map(|s| {
+                s.trim()
+                    .rsplit_once('@')
+                    .and_then(|(_, ln)| ln.trim().parse::<usize>().ok())
+            })
             .collect();
         if let Some((_, best_ln)) = picked {
             if let Some(pos) = target_lines.iter().position(|&ln| ln == best_ln) {
@@ -458,7 +483,10 @@ pub fn cmd_brief_from_loc_opts(
                                         continue;
                                     }
                                     let lt = l.trim();
-                                    if lt.ends_with(';') || lt.starts_with("//") || lt.starts_with('*') {
+                                    if lt.ends_with(';')
+                                        || lt.starts_with("//")
+                                        || lt.starts_with('*')
+                                    {
                                         continue;
                                     }
                                     if let Some((_, def_name, _)) = extract_def_pub(l, Lang::C) {
@@ -533,4 +561,3 @@ fn floor_char_boundary(s: &str, max_len: usize) -> usize {
     }
     i
 }
-

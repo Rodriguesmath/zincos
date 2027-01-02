@@ -3,11 +3,10 @@ mod query;
 
 #[allow(unused_imports)]
 pub use flat::{
-    query_inv_bm25_bytes, query_top_idf_terms_map, weighted_query_tokens_pub, FlatInv3,
-    FlatPosting,
+    query_inv_bm25_bytes, query_top_idf_terms_map, weighted_query_tokens_pub, FlatInv3, FlatPosting,
 };
-pub use query::query_inv_bm25;
 use query::is_weighted_inv_line;
+pub use query::query_inv_bm25;
 #[cfg(test)]
 pub(super) use query::query_inv_bm25f_zinv3;
 
@@ -19,11 +18,20 @@ use std::path::Path;
 static TOK_LUT: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = b'0' as usize;
-    while i <= b'9' as usize { t[i] = 1; i += 1; }
+    while i <= b'9' as usize {
+        t[i] = 1;
+        i += 1;
+    }
     let mut i = b'a' as usize;
-    while i <= b'z' as usize { t[i] = 1; i += 1; }
+    while i <= b'z' as usize {
+        t[i] = 1;
+        i += 1;
+    }
     let mut i = b'A' as usize;
-    while i <= b'Z' as usize { t[i] = 2; i += 1; }
+    while i <= b'Z' as usize {
+        t[i] = 2;
+        i += 1;
+    }
     t
 };
 
@@ -130,7 +138,10 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
                 local
             }));
         }
-        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
     });
 
     let mut files: Vec<(&str, u32, u16, u16)> = Vec::with_capacity(n);
@@ -139,7 +150,12 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
     for batch in per_thread {
         for (rel, db, ds, dp, pairs) in batch {
             let fid = files.len() as u32;
-            files.push((rel, db as u32, ds.min(u16::MAX as usize) as u16, dp.min(u16::MAX as usize) as u16));
+            files.push((
+                rel,
+                db as u32,
+                ds.min(u16::MAX as usize) as u16,
+                dp.min(u16::MAX as usize) as u16,
+            ));
             tot_b += db as u64;
             tot_s += ds as u64;
             tot_p += dp as u64;
@@ -154,7 +170,11 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
     let avg_b = (tot_b as f32 / nf_f).max(1.0);
     let avg_s = (tot_s as f32 / nf_f).max(1.0);
     let avg_p = (tot_p as f32 / nf_f).max(1.0);
-    let max_df = if nf >= 20 { (nf as f32 * 0.60) as usize } else { nf + 1 };
+    let max_df = if nf >= 20 {
+        (nf as f32 * 0.60) as usize
+    } else {
+        nf + 1
+    };
 
     let mut terms: Vec<(&str, &PostingList)> = postings
         .iter()
@@ -229,4 +249,3 @@ pub fn build_inv_from_mem(docs: &[(&str, &str)], inv_path: &Path) -> io::Result<
     }
     fs::write(inv_path, out)
 }
-

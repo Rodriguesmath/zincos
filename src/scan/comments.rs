@@ -96,10 +96,11 @@ pub fn strip_comments_line(line: &str, lang: Lang, in_block: &mut bool) -> Strin
             if lang == Lang::Rs {
                 // In Rust, `'` is a char literal only when closed as `'x'` or `'\...'`;
                 // otherwise it is a lifetime (`'a`, `'_`, `'static`) or loop label (`'outer:`).
-                let is_char_lit = (i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'')
-                    || (i + 3 < bytes.len()
-                        && bytes[i + 1] == b'\\'
-                        && bytes[i + 2..].iter().take(6).any(|&c| c == b'\''));
+                let is_char_lit =
+                    (i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'')
+                        || (i + 3 < bytes.len()
+                            && bytes[i + 1] == b'\\'
+                            && bytes[i + 2..].iter().take(6).any(|&c| c == b'\''));
                 if !is_char_lit {
                     out.push('\'');
                     i += 1;
@@ -179,4 +180,3 @@ pub fn strip_comments_keep_strings(line: &str, lang: Lang, in_block: &mut bool) 
     }
     out
 }
-

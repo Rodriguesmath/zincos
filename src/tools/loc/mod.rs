@@ -1,8 +1,8 @@
 mod disk;
 mod ram;
 
-pub use disk::cmd_loc_mem;
 use disk::cmd_loc_inner;
+pub use disk::cmd_loc_mem;
 pub use ram::cmd_loc_ram;
 
 use std::fs;
@@ -37,9 +37,14 @@ pub(super) fn extract_traceback_frames(goal: &str) -> Vec<(String, f32)> {
             };
             if let Some((path, _)) = inner.split_once(':') {
                 let p = path.trim_start_matches("./").replace('\\', "/");
-                if ((p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+                if ((p.ends_with(".ts")
+                    || p.ends_with(".tsx")
+                    || p.ends_with(".js")
+                    || p.ends_with(".jsx"))
                     && !p.contains("node_modules/"))
-                    || (p.ends_with(".rs") && !p.contains("/rustc/") && !p.contains(".cargo/registry/"))
+                    || (p.ends_with(".rs")
+                        && !p.contains("/rustc/")
+                        && !p.contains(".cargo/registry/"))
                 {
                     frames.push(p);
                 }
@@ -53,9 +58,8 @@ pub(super) fn extract_traceback_frames(goal: &str) -> Vec<(String, f32)> {
                         continue;
                     }
                     let p = path.trim_start_matches("./").replace('\\', "/");
-                    let is_go_frame = p.ends_with(".go")
-                        && !p.contains("/go/src/")
-                        && !p.contains("/pkg/mod/");
+                    let is_go_frame =
+                        p.ends_with(".go") && !p.contains("/go/src/") && !p.contains("/pkg/mod/");
                     let is_rs_frame = p.ends_with(".rs")
                         && !p.contains("/rustc/")
                         && !p.contains(".cargo/registry/");
@@ -80,14 +84,25 @@ pub(super) fn code_token_density(goal: &str) -> f32 {
     let mut total = 0usize;
     let mut codey = 0usize;
     for raw in goal.split(|c: char| c.is_whitespace() || "`'\"(),;:[]{}<>".contains(c)) {
-        if raw.len() < 3 { continue; }
+        if raw.len() < 3 {
+            continue;
+        }
         total += 1;
         let has_upper_mid = raw.chars().skip(1).any(|c| c.is_ascii_uppercase());
-        if raw.contains('_') || raw.contains('/') || raw.starts_with("--") || has_upper_mid || raw.contains('.') {
+        if raw.contains('_')
+            || raw.contains('/')
+            || raw.starts_with("--")
+            || has_upper_mid
+            || raw.contains('.')
+        {
             codey += 1;
         }
     }
-    if total == 0 { 0.5 } else { codey as f32 / total as f32 }
+    if total == 0 {
+        0.5
+    } else {
+        codey as f32 / total as f32
+    }
 }
 
 /// Extract lowercase literal filename/path hints from a goal/issue text.
@@ -99,9 +114,15 @@ pub(super) fn literal_hints(goal: &str) -> Vec<String> {
             continue;
         }
         let low = tok.to_lowercase();
-        if low.contains('/') || low.ends_with(".py") || low.ends_with(".rs")
-            || low.ends_with(".ts") || low.ends_with(".tsx") || low.ends_with(".js")
-            || low.ends_with(".jsx") || low.ends_with(".go") || low.ends_with(".java")
+        if low.contains('/')
+            || low.ends_with(".py")
+            || low.ends_with(".rs")
+            || low.ends_with(".ts")
+            || low.ends_with(".tsx")
+            || low.ends_with(".js")
+            || low.ends_with(".jsx")
+            || low.ends_with(".go")
+            || low.ends_with(".java")
             || low.contains('_')
         {
             hints.push(low);
@@ -202,7 +223,8 @@ pub(super) fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> 
             contains_ci_b(nb, qb, lo, up) || (is_file && contains_ci_b(pb, qb, lo, up))
         });
         if !maybe_hit {
-            total_len += (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };
+            total_len +=
+                (nb.len() / 6).max(1) * 2 + if is_file { (pb.len() / 6).max(1) } else { 0 };
             continue;
         }
         let n_str = std::str::from_utf8(nb).unwrap_or("");
@@ -211,13 +233,13 @@ pub(super) fn bm25_fast_loc(fg: &crate::graph::FastLocGraph<'_>, goal: &str) -> 
             && (n_str.eq_ignore_ascii_case("__init__")
                 || n_str.eq_ignore_ascii_case("index")
                 || n_str.eq_ignore_ascii_case("mod"))
-            {
-                let p_str = fg.paths[pid];
-                if let Some((parent, _)) = p_str.rsplit_once('/') {
-                    let dir_name = parent.rsplit('/').next().unwrap_or(parent);
-                    toks.extend(crate::dsl::split_ident_tokens(dir_name));
-                }
+        {
+            let p_str = fg.paths[pid];
+            if let Some((parent, _)) = p_str.rsplit_once('/') {
+                let dir_name = parent.rsplit('/').next().unwrap_or(parent);
+                toks.extend(crate::dsl::split_ident_tokens(dir_name));
             }
+        }
         toks.extend(toks.clone());
         if is_file {
             toks.extend(crate::dsl::split_ident_tokens(fg.paths[pid]));
@@ -267,11 +289,22 @@ pub struct LocOpts {
     pub exact: bool,
 }
 
-pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
+pub fn cmd_loc(
+    goal: &str,
+    idx_path: &Path,
+    limit: usize,
+    coarse: bool,
+    opts: &LocOpts,
+) -> Result<String, String> {
     // Nível 2: if a live `zincos serve` Unix socket exists for standard queries, answer from RAM (~0.4ms).
     #[cfg(unix)]
-    if opts.cascade.is_none() && opts.casc_thresh.is_none() && opts.seen_path.is_none() && !opts.exact {
-        if let Some(hit) = crate::serve::try_query_daemon(idx_path, goal, limit, coarse, opts.conf) {
+    if opts.cascade.is_none()
+        && opts.casc_thresh.is_none()
+        && opts.seen_path.is_none()
+        && !opts.exact
+    {
+        if let Some(hit) = crate::serve::try_query_daemon(idx_path, goal, limit, coarse, opts.conf)
+        {
             return Ok(hit);
         }
     }
@@ -291,7 +324,11 @@ pub fn cmd_loc(goal: &str, idx_path: &Path, limit: usize, coarse: bool, opts: &L
                     raw_idx,
                     if inv.is_empty() { None } else { Some(inv) },
                     if ninv.is_empty() { None } else { Some(ninv) },
-                    if hist_s.is_empty() { None } else { Some(hist_s) },
+                    if hist_s.is_empty() {
+                        None
+                    } else {
+                        Some(hist_s)
+                    },
                     limit,
                     coarse,
                     opts,
@@ -371,4 +408,3 @@ pub(super) fn has_test_intent(goal: &str) -> bool {
         )
     })
 }
-

@@ -1,8 +1,7 @@
 use super::{repo_key_str, resolve_repo_path, DeltaStats};
 use crate::planner::normalized_cache_key;
 use crate::session::{
-    file_content_revision, file_mtime_ns, fnv1a64_bytes, PendingEvidence,
-    SessionState,
+    file_content_revision, file_mtime_ns, fnv1a64_bytes, PendingEvidence, SessionState,
 };
 use std::path::Path;
 
@@ -203,9 +202,15 @@ pub(crate) fn apply_delta_brief(
                 res.push_str(&kept.join("\n"));
                 res.push('\n');
             }
-        } else if let Some(inner) = line.strip_prefix("SLICE (").and_then(|s| s.strip_suffix("):")) {
+        } else if let Some(inner) = line
+            .strip_prefix("SLICE (")
+            .and_then(|s| s.strip_suffix("):"))
+        {
             let (file_s, range) = match inner.rsplit_once(':') {
-                Some((f, ln_s)) => (f.trim(), ln_s.trim().parse::<usize>().ok().map(|ln| (ln, ln))),
+                Some((f, ln_s)) => (
+                    f.trim(),
+                    ln_s.trim().parse::<usize>().ok().map(|ln| (ln, ln)),
+                ),
                 None => (inner.trim(), None),
             };
             let start = i;
@@ -237,7 +242,10 @@ pub(crate) fn apply_delta_brief(
                 res.push_str(&section);
                 res.push('\n');
             }
-        } else if let Some(file_s) = line.strip_prefix("SIG (").and_then(|s| s.strip_suffix("):")) {
+        } else if let Some(file_s) = line
+            .strip_prefix("SIG (")
+            .and_then(|s| s.strip_suffix("):"))
+        {
             let start = i;
             i = lines.len();
             let mut end = i;
@@ -275,4 +283,3 @@ pub(crate) fn apply_delta_brief(
     session.ledger.commit_delivered(pending);
     res
 }
-

@@ -5,18 +5,14 @@ mod envelope;
 pub(super) use delta::{apply_delta_brief, apply_delta_ctx, apply_delta_loc, stage_delta_entry};
 #[allow(unused_imports)]
 pub(super) use envelope::{
-    build_scoped_inputs_and_envelope, parse_envelope_args, parse_extract_selector,
-    EnvelopeArgs, ExtractChunk, ParsedExtractSelector,
+    build_scoped_inputs_and_envelope, parse_envelope_args, parse_extract_selector, EnvelopeArgs,
+    ExtractChunk, ParsedExtractSelector,
 };
 
 use super::bundle::{RamIndex, RamStore};
-use super::mcp_repo::{
-    collect_output_paths, infer_repo_root, rebuild_mcp_idx,
-};
+use super::mcp_repo::{collect_output_paths, infer_repo_root, rebuild_mcp_idx};
 use crate::planner::{assess_uncertainty, ConfidenceLevel};
-use crate::session::{
-    file_mtime_ns, DeltaStatus, IndexState, SessionState,
-};
+use crate::session::{file_mtime_ns, DeltaStatus, IndexState, SessionState};
 use crate::tools::{self, LocOpts};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,7 +60,11 @@ pub(super) fn ram_loc_with_rebuild_opts<S: RamStore>(
     let Some(r) = ram.active(target_idx) else {
         return Err("RamIndex not loaded".to_string());
     };
-    let loc_opts = LocOpts { conf, exact, ..Default::default() };
+    let loc_opts = LocOpts {
+        conf,
+        exact,
+        ..Default::default()
+    };
     let first = r.loc_with_opts(q, n, coarse, &loc_opts);
     let cur_gen = r.generation;
     let loc_res = match first {
@@ -79,7 +79,9 @@ pub(super) fn ram_loc_with_rebuild_opts<S: RamStore>(
                     match RamIndex::load_with_generation(target_idx, next_gen) {
                         Ok(fresh) => {
                             ram.replace_slot(target_idx, fresh);
-                            ram.active(target_idx).unwrap().loc_with_opts(q, n, coarse, &loc_opts)
+                            ram.active(target_idx)
+                                .unwrap()
+                                .loc_with_opts(q, n, coarse, &loc_opts)
                         }
                         Err(_) => {
                             session.mark_resync_required(repo_key);
@@ -196,18 +198,13 @@ pub(super) fn append_plan_diagnostics(
     top_prefetch: Option<&str>,
 ) {
     let ledger_entries = session.ledger.summary().entries;
-    let plan_info = crate::predict::adapt_plan(
-        query,
-        ledger_entries,
-        session.low_conf_streak,
-        top_prefetch,
-    );
-    let zconf_line = raw_out.lines().find(|l| l.trim_start().starts_with("zconf="));
+    let plan_info =
+        crate::predict::adapt_plan(query, ledger_entries, session.low_conf_streak, top_prefetch);
+    let zconf_line = raw_out
+        .lines()
+        .find(|l| l.trim_start().starts_with("zconf="));
     let report = assess_uncertainty(raw_out, zconf_line);
-    let is_low = matches!(
-        report.level,
-        ConfidenceLevel::Low | ConfidenceLevel::Empty
-    );
+    let is_low = matches!(report.level, ConfidenceLevel::Low | ConfidenceLevel::Empty);
     session.record_confidence(is_low);
     let _diag_fields = (
         plan_info.normalized_key.len(),
@@ -350,4 +347,3 @@ pub(super) fn sync_session_after_cmd<S: RamStore>(
     session.set_index_ready(idx_path);
     Ok(())
 }
-

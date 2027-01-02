@@ -10,7 +10,10 @@ pub(super) const UNPATCHED: usize = usize::MAX;
 pub(super) enum RxAtom {
     Lit(char),
     Any,
-    Class { neg: bool, ranges: Vec<(char, char)> },
+    Class {
+        neg: bool,
+        ranges: Vec<(char, char)>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +70,6 @@ impl BitSet512 {
     }
 }
 
-
 /// Bounded Thompson-NFA regex engine (strict O(n*m), stack-only bitset execution, immune to ReDoS).
 /// Supports: literals, `\x`, `\d`/`\D`/`\w`/`\W`/`\s`/`\S`, `.`, `[abc]`, `[a-z]`, `[^...]`,
 /// `*`, `+`, `?`, `^`, `$`, `|`, and nested `(...)` / `(?:...)` groups up to depth 8.
@@ -102,10 +104,7 @@ impl SimpleRegex {
         let mut comp = RegexCompiler::new(pat, ci);
         let frag = comp.parse_expr(0)?;
         if comp.pos < comp.chars.len() {
-            return Err(format!(
-                "unmatched '{}' in regex",
-                comp.chars[comp.pos]
-            ));
+            return Err(format!("unmatched '{}' in regex", comp.chars[comp.pos]));
         }
         let match_state = comp.push_state(NfaState::Match)?;
         comp.patch(&frag.outs, match_state);
@@ -147,11 +146,17 @@ impl SimpleRegex {
                 let in_set = if ci && c.is_ascii_alphabetic() {
                     let lo_c = c.to_ascii_lowercase();
                     let hi_c = c.to_ascii_uppercase();
-                    ranges.iter().any(|&(a, b)| (lo_c >= a && lo_c <= b) || (hi_c >= a && hi_c <= b))
+                    ranges
+                        .iter()
+                        .any(|&(a, b)| (lo_c >= a && lo_c <= b) || (hi_c >= a && hi_c <= b))
                 } else {
                     ranges.iter().any(|&(a, b)| c >= a && c <= b)
                 };
-                if *neg { !in_set } else { in_set }
+                if *neg {
+                    !in_set
+                } else {
+                    in_set
+                }
             }
         }
     }
@@ -255,13 +260,26 @@ impl SimpleRegex {
         next
     }
 
-    fn run(&self, line: &str, anchored_from_zero: bool, is_line_start: bool, prev_char: Option<char>) -> bool {
+    fn run(
+        &self,
+        line: &str,
+        anchored_from_zero: bool,
+        is_line_start: bool,
+        prev_char: Option<char>,
+    ) -> bool {
         let mut stack = [0u16; MAX_REGEX_STATES];
         let mut cur = BitSet512::new();
         let first_char = line.chars().next();
-        let init_wb = prev_char.is_some_and(Self::is_word_char)
-            != first_char.is_some_and(Self::is_word_char);
-        self.add_epsilon(self.start, is_line_start, line.is_empty(), init_wb, &mut cur, &mut stack);
+        let init_wb =
+            prev_char.is_some_and(Self::is_word_char) != first_char.is_some_and(Self::is_word_char);
+        self.add_epsilon(
+            self.start,
+            is_line_start,
+            line.is_empty(),
+            init_wb,
+            &mut cur,
+            &mut stack,
+        );
         if cur.get(self.match_state) {
             return true;
         }
@@ -315,4 +333,3 @@ impl SimpleRegex {
         None
     }
 }
-

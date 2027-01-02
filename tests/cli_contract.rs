@@ -51,8 +51,14 @@ fn unresolved_queries_exit_nonzero_instead_of_reporting_no_change() {
     let idx_s = idx.to_string_lossy().to_string();
 
     // A pathspec git cannot resolve must surface git's failure, not `0chg`.
-    let (code, stdout, stderr) = run(&root, &["impact", "zzz_no_such_rev_zzz", "-i", idx_s.as_str()]);
-    assert_ne!(code, 0, "expected failure, got stdout={stdout} stderr={stderr}");
+    let (code, stdout, stderr) = run(
+        &root,
+        &["impact", "zzz_no_such_rev_zzz", "-i", idx_s.as_str()],
+    );
+    assert_ne!(
+        code, 0,
+        "expected failure, got stdout={stdout} stderr={stderr}"
+    );
     assert!(
         stderr.contains("git:"),
         "expected the git reason in stderr, got: {stderr}"
@@ -61,8 +67,14 @@ fn unresolved_queries_exit_nonzero_instead_of_reporting_no_change() {
 
     // A temporal profile for a path that is neither on disk nor in `.hist` is empty
     // by accident, not by fact.
-    let (code, stdout, stderr) = run(&root, &["temporal", "zzz_no_such_file.rs", "-i", idx_s.as_str()]);
-    assert_ne!(code, 0, "expected failure, got stdout={stdout} stderr={stderr}");
+    let (code, stdout, stderr) = run(
+        &root,
+        &["temporal", "zzz_no_such_file.rs", "-i", idx_s.as_str()],
+    );
+    assert_ne!(
+        code, 0,
+        "expected failure, got stdout={stdout} stderr={stderr}"
+    );
     assert!(
         stderr.contains("path not found"),
         "expected a path error, got: {stderr}"

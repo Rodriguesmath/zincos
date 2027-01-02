@@ -2,9 +2,14 @@ use super::*;
 
 #[test]
 fn zbnd1_mmap_and_ram_index_work() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_srv_{}", std::process::id())));
+    let tmp =
+        fresh_canon_dir(std::env::temp_dir().join(format!("zincos_srv_{}", std::process::id())));
     fs::create_dir_all(tmp.join("src")).unwrap();
-    fs::write(tmp.join("src/auth.rs"), "pub fn check_token(tok: &str) -> bool { !tok.is_empty() }\n").unwrap();
+    fs::write(
+        tmp.join("src/auth.rs"),
+        "pub fn check_token(tok: &str) -> bool { !tok.is_empty() }\n",
+    )
+    .unwrap();
     let idx = tmp.join("idx");
     let inv = PathBuf::from(format!("{}.inv", idx.display()));
     let g = crate::scan::scan_dir_with_inv(&tmp, Some(&inv));
@@ -13,12 +18,24 @@ fn zbnd1_mmap_and_ram_index_work() {
     assert!(bnd.is_file());
     let mb = MappedBuf::open_ro(&bnd).unwrap();
     let sp = parse_bundle_spans(mb.as_slice()).unwrap();
-    assert_eq!(sp.idx.1 - sp.idx.0, fs::metadata(&idx).unwrap().len() as usize);
+    assert_eq!(
+        sp.idx.1 - sp.idx.0,
+        fs::metadata(&idx).unwrap().len() as usize
+    );
 
     let mut ram = RamIndex::load(&idx).unwrap();
-    let (r1, q1) = handle_line(&mut ram, r#"{"cmd":"loc","q":"check_token","n":5,"coarse":true}"#);
-    assert!(!q1 && r1.contains("\"ok\":true") && r1.contains("src/auth.rs"), "got: {r1}");
-    let (r2, _) = handle_line(&mut ram, r#"{"cmd":"loc","q":"check_token","n":5,"coarse":true}"#);
+    let (r1, q1) = handle_line(
+        &mut ram,
+        r#"{"cmd":"loc","q":"check_token","n":5,"coarse":true}"#,
+    );
+    assert!(
+        !q1 && r1.contains("\"ok\":true") && r1.contains("src/auth.rs"),
+        "got: {r1}"
+    );
+    let (r2, _) = handle_line(
+        &mut ram,
+        r#"{"cmd":"loc","q":"check_token","n":5,"coarse":true}"#,
+    );
     assert!(r2.contains("src/auth.rs"));
     assert_eq!(ram.cache_hits, 1);
     let (st, _) = handle_line(&mut ram, r#"{"cmd":"stats"}"#);
@@ -32,19 +49,28 @@ fn zbnd1_mmap_and_ram_index_work() {
 
 #[test]
 fn zbnd1_atomic_rewrite_keeps_live_mmap_valid() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_atomic_{}", std::process::id())));
+    let tmp =
+        fresh_canon_dir(std::env::temp_dir().join(format!("zincos_atomic_{}", std::process::id())));
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn first_fn() {}\n").unwrap();
     let idx = tmp.join("idx");
     let inv = PathBuf::from(format!("{}.inv", idx.display()));
-    crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+    crate::scan::scan_dir_with_inv(&tmp, Some(&inv))
+        .save(&idx)
+        .unwrap();
     let bnd = write_bundle(&idx).unwrap();
     let live_mb = MappedBuf::open_ro(&bnd).unwrap();
     let old_len = live_mb.as_slice().len();
 
     // Rewrite bundle atomically while old mmap stays alive
-    fs::write(tmp.join("src/b.rs"), "pub fn second_fn_with_longer_name() {}\n").unwrap();
-    crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+    fs::write(
+        tmp.join("src/b.rs"),
+        "pub fn second_fn_with_longer_name() {}\n",
+    )
+    .unwrap();
+    crate::scan::scan_dir_with_inv(&tmp, Some(&inv))
+        .save(&idx)
+        .unwrap();
     let _ = write_bundle(&idx).unwrap();
     // Old mapping must remain intact and valid
     assert_eq!(live_mb.as_slice().len(), old_len);
@@ -54,7 +80,9 @@ fn zbnd1_atomic_rewrite_keeps_live_mmap_valid() {
 
 #[test]
 fn ram_index_generation_increments_on_reload_and_rebuild() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_ram_gen_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_ram_gen_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn first_token() -> u32 { 1 }\n").unwrap();
@@ -76,7 +104,11 @@ fn ram_index_generation_increments_on_reload_and_rebuild() {
     // MCP auto-rebuild preserves monotonic generation (old_gen + 1 = 3).
     let mut opt_ram = Some(ram);
     let mut session = SessionState::new("gen-test");
-    fs::write(tmp.join("src/c.rs"), "pub fn brand_new_gen_sym() -> u32 { 3 }\n").unwrap();
+    fs::write(
+        tmp.join("src/c.rs"),
+        "pub fn brand_new_gen_sym() -> u32 { 3 }\n",
+    )
+    .unwrap();
     let resp = mcp_handle_line(
         &mut opt_ram,
         &mut session,
@@ -86,14 +118,21 @@ fn ram_index_generation_increments_on_reload_and_rebuild() {
             jpath(&tmp)
         ),
     ).unwrap();
-    assert!(resp.contains("\"isError\":false") && resp.contains("src/c.rs"), "got: {resp}");
+    assert!(
+        resp.contains("\"isError\":false") && resp.contains("src/c.rs"),
+        "got: {resp}"
+    );
     assert_eq!(opt_ram.as_ref().unwrap().generation, 3);
     assert_eq!(session.generation, 3);
 
     // Missing index on check_reload propagates Err instead of discarding silently.
     let _ = fs::remove_file(bundle_path_for(&idx));
     let _ = fs::remove_file(&idx);
-    assert!(opt_ram.as_mut().unwrap().loc("first_token", 5, true, false).is_err());
+    assert!(opt_ram
+        .as_mut()
+        .unwrap()
+        .loc("first_token", 5, true, false)
+        .is_err());
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -120,7 +159,9 @@ fn infer_repo_root_handles_relative_paths() {
 
 #[test]
 fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_rampool_{}", std::process::id())));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_rampool_{}", std::process::id())),
+    );
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     let repo_c = base.join("repo_c");
@@ -209,7 +250,9 @@ fn ram_pool_retains_repo_a_across_repo_b_switch_without_reload() {
 
 #[test]
 fn ram_index_idempotent_reload_preserves_generation_and_cache() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_idem_reload_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_idem_reload_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(tmp.join("src/a.rs"), "pub fn idem_alpha() -> u32 { 1 }\n").unwrap();
@@ -257,10 +300,16 @@ fn ram_index_idempotent_reload_preserves_generation_and_cache() {
 
 #[test]
 fn ram_index_failed_reload_preserves_previous_snapshot() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_fail_reload_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_fail_reload_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
-    fs::write(tmp.join("src/a.rs"), "pub fn stable_token() -> u32 { 42 }\n").unwrap();
+    fs::write(
+        tmp.join("src/a.rs"),
+        "pub fn stable_token() -> u32 { 42 }\n",
+    )
+    .unwrap();
     let idx = tmp.join(".git/zincos/idx");
     rebuild_mcp_idx(&idx).unwrap();
 
@@ -306,7 +355,18 @@ fn ram_index_failed_reload_preserves_previous_snapshot() {
         let fg = ram.fast_loc().unwrap();
         let inv = ram.ram_inv.as_ref().unwrap();
         let mut scratch = tools::RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
-        let direct = tools::cmd_loc_ram("stable_token", fg, inv, None, None, &mut scratch, 5, true, false).unwrap();
+        let direct = tools::cmd_loc_ram(
+            "stable_token",
+            fg,
+            inv,
+            None,
+            None,
+            &mut scratch,
+            5,
+            true,
+            false,
+        )
+        .unwrap();
         assert!(direct.contains("src/a.rs"), "got: {direct}");
     }
     fs::write(&idx, &orig_idx).unwrap();
@@ -321,7 +381,9 @@ fn ram_index_failed_reload_preserves_previous_snapshot() {
 
 #[test]
 fn ram_pool_cross_repo_index_identity_isolation() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_pool_identity_{}", std::process::id())));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_pool_identity_{}", std::process::id())),
+    );
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     for (repo, file, sym) in [
@@ -382,7 +444,11 @@ fn ram_pool_cross_repo_index_identity_isolation() {
 
     // Mutate repo_a only -> repo_a identity bumps to gen 2 + new fingerprint; repo_b stays unchanged.
     std::thread::sleep(std::time::Duration::from_millis(20));
-    fs::write(repo_a.join("src/alpha2.rs"), "pub fn identity_alpha2_fn() -> u32 { 2 }\n").unwrap();
+    fs::write(
+        repo_a.join("src/alpha2.rs"),
+        "pub fn identity_alpha2_fn() -> u32 { 2 }\n",
+    )
+    .unwrap();
     rebuild_mcp_idx(&idx_a).unwrap();
     let ra2 = mcp_handle_line_pooled(
         &mut pool,
@@ -410,20 +476,28 @@ fn ram_pool_cross_repo_index_identity_isolation() {
 
 #[test]
 fn mcp_ensure_idx_auto_upgrades_legacy_index_without_bnd() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_legacy_upgrade_{}", std::process::id())));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_legacy_upgrade_{}", std::process::id())),
+    );
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
-    fs::write(base.join("src/engine.rs"), "pub fn legacy_upgrade_probe() -> u32 { 7 }\n").unwrap();
+    fs::write(
+        base.join("src/engine.rs"),
+        "pub fn legacy_upgrade_probe() -> u32 { 7 }\n",
+    )
+    .unwrap();
     let idx = base.join(".git/zincos/idx");
     // Simulate legacy pre-ZINV3 index without .bnd
     fs::write(&idx, b"Z2C\0LEGACY").unwrap();
     fs::write(base.join(".git/zincos/idx.inv"), b"ZINV2_OLD").unwrap();
 
     ensure_mcp_idx(&idx).unwrap();
-    assert!(bundle_path_for(&idx).is_file(), "must build ZBND1 bundle on legacy upgrade");
+    assert!(
+        bundle_path_for(&idx).is_file(),
+        "must build ZBND1 bundle on legacy upgrade"
+    );
     let mut ram = RamIndex::load(&idx).unwrap();
     let out = ram.loc("legacy_upgrade_probe", 5, true, false).unwrap();
     assert!(out.contains("src/engine.rs"), "got: {out}");
     let _ = fs::remove_dir_all(&base);
 }
-

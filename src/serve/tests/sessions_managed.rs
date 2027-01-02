@@ -71,7 +71,10 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close"}}}"#,
     )
     .unwrap();
-    assert!(missing_close_sid.contains("-32602"), "got: {missing_close_sid}");
+    assert!(
+        missing_close_sid.contains("-32602"),
+        "got: {missing_close_sid}"
+    );
 
     let zero_close_sid = mcp_handle_line_managed(
         &mut pool,
@@ -231,7 +234,10 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status","sid":1}}}"#,
     )
     .unwrap();
-    assert!(st1.contains("\"isError\":false") && st1.contains("seq=2 "), "got: {st1}");
+    assert!(
+        st1.contains("\"isError\":false") && st1.contains("seq=2 "),
+        "got: {st1}"
+    );
 
     let st2 = mcp_handle_line_managed(
         &mut pool,
@@ -241,7 +247,10 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"status","sid":2}}}"#,
     )
     .unwrap();
-    assert!(st2.contains("\"isError\":false") && st2.contains("seq=4 "), "got: {st2}");
+    assert!(
+        st2.contains("\"isError\":false") && st2.contains("seq=4 "),
+        "got: {st2}"
+    );
 
     // Close sid=1 -> subsequent loc/status with sid=1 returns unknown session: 1.
     let close1 = mcp_handle_line_managed(
@@ -252,7 +261,10 @@ fn mcp_managed_session_lifecycle_isolates_delta_and_seq() {
         r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"close","sid":1}}}"#,
     )
     .unwrap();
-    assert!(close1.contains("\"isError\":false") && close1.contains("closed sid=1"), "got: {close1}");
+    assert!(
+        close1.contains("\"isError\":false") && close1.contains("closed sid=1"),
+        "got: {close1}"
+    );
 
     let loc1_after_close = mcp_handle_line_managed(
         &mut pool,
@@ -389,7 +401,10 @@ fn mcp_zincos_extract_failure_commits_nothing_and_status_reports_accounted_bytes
         ),
     )
     .unwrap();
-    assert!(missing_file.contains("\"isError\":true"), "got: {missing_file}");
+    assert!(
+        missing_file.contains("\"isError\":true"),
+        "got: {missing_file}"
+    );
     assert_eq!(session.ledger.summary().entries, 0);
     assert_eq!(session.ledger.summary().accounted_bytes, 0);
 
@@ -439,4 +454,3 @@ fn mcp_zincos_extract_failure_commits_nothing_and_status_reports_accounted_bytes
 
     let _ = fs::remove_dir_all(&base);
 }
-

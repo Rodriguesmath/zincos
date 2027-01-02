@@ -18,7 +18,11 @@ fn find_sig_impl_case_sensitive_and_large_note() {
     let tmp = std::env::temp_dir().join("zincos_gaps_test");
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(tmp.join("src")).unwrap();
-    fs::write(tmp.join("src/player.rs"), "pub struct Player;\nimpl Player {\n    pub fn play(&self) {}\n}\n").unwrap();
+    fs::write(
+        tmp.join("src/player.rs"),
+        "pub struct Player;\nimpl Player {\n    pub fn play(&self) {}\n}\n",
+    )
+    .unwrap();
     // cmd_find
     let f = cmd_find("player|missing", &tmp).unwrap();
     assert_eq!(f.hits, 1);
@@ -30,12 +34,24 @@ fn find_sig_impl_case_sensitive_and_large_note() {
     // -s case-sensitive
     let g_ci = cmd_grep_opts("player", &tmp, &GrepOpts::default()).unwrap();
     assert_eq!(g_ci.hits, 2);
-    let g_cs = cmd_grep_opts("player", &tmp, &GrepOpts { case_sensitive: true, ..Default::default() }).unwrap();
+    let g_cs = cmd_grep_opts(
+        "player",
+        &tmp,
+        &GrepOpts {
+            case_sensitive: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(g_cs.hits, 0);
     // >1MB skipped footer note
     fs::write(tmp.join("src/big.json"), vec![b'a'; 1_100_000]).unwrap();
     let g_big = cmd_grep_opts("play", &tmp, &GrepOpts::default()).unwrap();
-    assert!(g_big.out.contains("1 files >1MB skipped"), "got: {}", g_big.out);
+    assert!(
+        g_big.out.contains("1 files >1MB skipped"),
+        "got: {}",
+        g_big.out
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -72,13 +88,22 @@ fn cmd_brief_combines_loc_slice_and_sig_within_budget() {
     fs::write(
         tmp.join("src/auth.rs"),
         "pub fn verify_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\npub fn revoke() {}\n",
-    ).unwrap();
+    )
+    .unwrap();
     let idx = tmp.join("idx");
     let inv = std::path::PathBuf::from(format!("{}.inv", idx.display()));
-    crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+    crate::scan::scan_dir_with_inv(&tmp, Some(&inv))
+        .save(&idx)
+        .unwrap();
     let out = cmd_brief("verify_token", &idx, &tmp, 3, 400).unwrap();
-    assert!(out.contains("LOC:") && out.contains("src/auth.rs"), "got: {out}");
-    assert!(out.contains("SLICE (") && out.contains("verify_token"), "got: {out}");
+    assert!(
+        out.contains("LOC:") && out.contains("src/auth.rs"),
+        "got: {out}"
+    );
+    assert!(
+        out.contains("SLICE (") && out.contains("verify_token"),
+        "got: {out}"
+    );
     assert!(out.len() <= 400 * 4 + 64, "exceeded budget: {}", out.len());
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -92,14 +117,20 @@ fn cmd_brief_auto_rebuilds_stale_git_idx() {
     fs::write(tmp.join("src/old.rs"), "pub fn old_sym() {}\n").unwrap();
     let idx = tmp.join(".git/zincos/idx");
     let inv = std::path::PathBuf::from(format!("{}.inv", idx.display()));
-    crate::scan::scan_dir_with_inv(&tmp, Some(&inv)).save(&idx).unwrap();
+    crate::scan::scan_dir_with_inv(&tmp, Some(&inv))
+        .save(&idx)
+        .unwrap();
     // Add a brand new file after index build (stale index scenario)
     fs::write(
         tmp.join("src/fresh.rs"),
         "pub fn brand_new_cache_sym() -> usize { 42 }\n",
-    ).unwrap();
+    )
+    .unwrap();
     let out = cmd_brief("brand_new_cache_sym", &idx, &tmp, 3, 600).unwrap();
-    assert!(out.contains("src/fresh.rs") && out.contains("brand_new_cache_sym"), "got: {out}");
+    assert!(
+        out.contains("src/fresh.rs") && out.contains("brand_new_cache_sym"),
+        "got: {out}"
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -111,10 +142,13 @@ fn cmd_loc_ram_coarse_vs_fine_format() {
     fs::write(
         tmp.join("src/auth.rs"),
         "pub fn check_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
-    ).unwrap();
+    )
+    .unwrap();
     let idx = tmp.join("idx");
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx.display()));
-    crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path)).save(&idx).unwrap();
+    crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path))
+        .save(&idx)
+        .unwrap();
 
     let raw_idx = fs::read(&idx).unwrap();
     let raw_inv = fs::read(&inv_path).unwrap();
@@ -123,12 +157,40 @@ fn cmd_loc_ram_coarse_vs_fine_format() {
     let inv = crate::intel::FlatInv3::from_zinv3_bytes(&raw_inv).unwrap();
     let mut sc = RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
 
-    let coarse_out = cmd_loc_ram("check_token", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, true, false).unwrap();
+    let coarse_out = cmd_loc_ram(
+        "check_token",
+        &fg,
+        &inv,
+        raw_ninv.as_deref(),
+        None,
+        &mut sc,
+        5,
+        true,
+        false,
+    )
+    .unwrap();
     assert!(coarse_out.contains("src/auth.rs"), "got: {coarse_out}");
-    assert!(!coarse_out.contains("->"), "coarse should omit symbols: {coarse_out}");
+    assert!(
+        !coarse_out.contains("->"),
+        "coarse should omit symbols: {coarse_out}"
+    );
 
-    let fine_out = cmd_loc_ram("check_token", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, false, false).unwrap();
-    assert!(fine_out.contains("src/auth.rs -> ") && fine_out.contains("check_token@1"), "got: {fine_out}");
+    let fine_out = cmd_loc_ram(
+        "check_token",
+        &fg,
+        &inv,
+        raw_ninv.as_deref(),
+        None,
+        &mut sc,
+        5,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(
+        fine_out.contains("src/auth.rs -> ") && fine_out.contains("check_token@1"),
+        "got: {fine_out}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -164,11 +226,18 @@ fn cmd_brief_from_loc_formats_slice_and_sig() {
     fs::write(
         tmp.join("src/auth.rs"),
         "pub fn verify_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\npub fn revoke() {}\n",
-    ).unwrap();
+    )
+    .unwrap();
     let loc_out = "src/auth.rs -> f:verify_token@1\n";
     let out = cmd_brief_from_loc("verify_token", loc_out, &tmp, 400).unwrap();
-    assert!(out.starts_with("LOC:\nsrc/auth.rs -> f:verify_token@1\n"), "got: {out}");
-    assert!(out.contains("SLICE (src/auth.rs:1):") && out.contains("verify_token"), "got: {out}");
+    assert!(
+        out.starts_with("LOC:\nsrc/auth.rs -> f:verify_token@1\n"),
+        "got: {out}"
+    );
+    assert!(
+        out.contains("SLICE (src/auth.rs:1):") && out.contains("verify_token"),
+        "got: {out}"
+    );
     assert!(out.contains("SIG (src/auth.rs):"), "got: {out}");
 
     let zero = cmd_brief_from_loc("verify_token", "0hit\n", &tmp, 400).unwrap();
@@ -188,17 +257,39 @@ fn cmd_brief_from_loc_opts_concise_trims_and_skips_sig() {
     src.push_str("    !tok.is_empty()\n}\npub fn revoke_all() {}\n");
     fs::write(tmp.join("src/auth.rs"), src).unwrap();
 
-    let loc_out = "src/auth.rs -> f:verify_token@1\nsrc/other.rs -> f:helper@5\nsrc/third.rs -> f:extra@9\n";
+    let loc_out =
+        "src/auth.rs -> f:verify_token@1\nsrc/other.rs -> f:helper@5\nsrc/third.rs -> f:extra@9\n";
     let full = cmd_brief_from_loc_opts("verify_token", loc_out, &tmp, 800, false).unwrap();
     let concise = cmd_brief_from_loc_opts("verify_token", loc_out, &tmp, 800, true).unwrap();
 
-    assert!(concise.len() < full.len(), "concise ({}) should be shorter than full ({})", concise.len(), full.len());
-    assert!(concise.starts_with("LOC:\nsrc/auth.rs -> f:verify_token@1\nsrc/other.rs -> f:helper@5\n"), "got: {concise}");
-    assert!(!concise.contains("src/third.rs"), "expected at most 2 LOC lines: {concise}");
-    assert!(concise.contains("SLICE (src/auth.rs:1):"), "missing SLICE: {concise}");
-    assert!(!concise.contains("SIG (src/auth.rs):"), "expected SIG skipped when SLICE emitted: {concise}");
+    assert!(
+        concise.len() < full.len(),
+        "concise ({}) should be shorter than full ({})",
+        concise.len(),
+        full.len()
+    );
+    assert!(
+        concise.starts_with("LOC:\nsrc/auth.rs -> f:verify_token@1\nsrc/other.rs -> f:helper@5\n"),
+        "got: {concise}"
+    );
+    assert!(
+        !concise.contains("src/third.rs"),
+        "expected at most 2 LOC lines: {concise}"
+    );
+    assert!(
+        concise.contains("SLICE (src/auth.rs:1):"),
+        "missing SLICE: {concise}"
+    );
+    assert!(
+        !concise.contains("SIG (src/auth.rs):"),
+        "expected SIG skipped when SLICE emitted: {concise}"
+    );
     let slice_idx = concise.find("\nSLICE (src/auth.rs:1):").unwrap();
-    assert!(concise[slice_idx..].len() <= 600, "SLICE section exceeded 600 bytes: {}", concise[slice_idx..].len());
+    assert!(
+        concise[slice_idx..].len() <= 600,
+        "SLICE section exceeded 600 bytes: {}",
+        concise[slice_idx..].len()
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -214,32 +305,83 @@ fn test_intent_allows_test_files_in_loc() {
     fs::write(
         tmp.join("app/tests/kodi_browse.rs"),
         "pub fn test_kodi_browse_menu() {}\n",
-    ).unwrap();
+    )
+    .unwrap();
     fs::write(
         tmp.join("vendor/kodi_browse.rs"),
         "pub fn vendor_kodi_browse_menu() {}\n",
-    ).unwrap();
+    )
+    .unwrap();
     let idx = tmp.join("idx");
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx.display()));
-    crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path)).save(&idx).unwrap();
+    crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path))
+        .save(&idx)
+        .unwrap();
 
     let raw_idx = fs::read(&idx).unwrap();
     let raw_inv = fs::read(&inv_path).unwrap();
     let raw_ninv = fs::read(format!("{}.ninv", idx.display())).ok();
 
-    let out_no_test = cmd_loc_mem("kodi_browse_menu", &raw_idx, Some(&raw_inv), raw_ninv.as_deref(), None, 5, false, &LocOpts::default()).unwrap();
-    assert!(!out_no_test.contains("app/tests/kodi_browse.rs") && !out_no_test.contains("vendor/kodi_browse.rs"), "expected tests filtered without test intent: {out_no_test}");
+    let out_no_test = cmd_loc_mem(
+        "kodi_browse_menu",
+        &raw_idx,
+        Some(&raw_inv),
+        raw_ninv.as_deref(),
+        None,
+        5,
+        false,
+        &LocOpts::default(),
+    )
+    .unwrap();
+    assert!(
+        !out_no_test.contains("app/tests/kodi_browse.rs")
+            && !out_no_test.contains("vendor/kodi_browse.rs"),
+        "expected tests filtered without test intent: {out_no_test}"
+    );
 
-    let out_with_test = cmd_loc_mem("test kodi_browse_menu", &raw_idx, Some(&raw_inv), raw_ninv.as_deref(), None, 5, false, &LocOpts::default()).unwrap();
-    assert!(out_with_test.contains("app/tests/kodi_browse.rs"), "expected test file: {out_with_test}");
-    assert!(!out_with_test.contains("vendor/kodi_browse.rs"), "vendor must remain filtered: {out_with_test}");
+    let out_with_test = cmd_loc_mem(
+        "test kodi_browse_menu",
+        &raw_idx,
+        Some(&raw_inv),
+        raw_ninv.as_deref(),
+        None,
+        5,
+        false,
+        &LocOpts::default(),
+    )
+    .unwrap();
+    assert!(
+        out_with_test.contains("app/tests/kodi_browse.rs"),
+        "expected test file: {out_with_test}"
+    );
+    assert!(
+        !out_with_test.contains("vendor/kodi_browse.rs"),
+        "vendor must remain filtered: {out_with_test}"
+    );
 
     let fg = crate::graph::OwnedFastLoc::from_bytes(&raw_idx).unwrap();
     let inv = crate::intel::FlatInv3::from_zinv3_bytes(&raw_inv).unwrap();
     let mut sc = RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
-    let out_ram = cmd_loc_ram("test kodi_browse_menu", &fg, &inv, raw_ninv.as_deref(), None, &mut sc, 5, false, false).unwrap();
-    assert!(out_ram.contains("app/tests/kodi_browse.rs"), "expected test file in ram: {out_ram}");
-    assert!(!out_ram.contains("vendor/kodi_browse.rs"), "vendor must remain filtered in ram: {out_ram}");
+    let out_ram = cmd_loc_ram(
+        "test kodi_browse_menu",
+        &fg,
+        &inv,
+        raw_ninv.as_deref(),
+        None,
+        &mut sc,
+        5,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(
+        out_ram.contains("app/tests/kodi_browse.rs"),
+        "expected test file in ram: {out_ram}"
+    );
+    assert!(
+        !out_ram.contains("vendor/kodi_browse.rs"),
+        "vendor must remain filtered in ram: {out_ram}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -255,14 +397,18 @@ fn exact_surfaces_symbol_in_test_and_peripheral_file() {
     fs::write(
         tmp.join("tests/helper_suite.rs"),
         "pub fn obscure_exact_probe() {}\n",
-    ).unwrap();
+    )
+    .unwrap();
     fs::write(
         tmp.join("examples/demo_usage.rs"),
         "pub fn example_exact_runner() {}\n",
-    ).unwrap();
+    )
+    .unwrap();
     let idx = tmp.join("idx");
     let inv_path = std::path::PathBuf::from(format!("{}.inv", idx.display()));
-    crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path)).save(&idx).unwrap();
+    crate::scan::scan_dir_with_inv(&tmp, Some(&inv_path))
+        .save(&idx)
+        .unwrap();
 
     let raw_idx = fs::read(&idx).unwrap();
     let raw_inv = fs::read(&inv_path).unwrap();
@@ -277,13 +423,17 @@ fn exact_surfaces_symbol_in_test_and_peripheral_file() {
         5,
         false,
         &LocOpts::default(),
-    ).unwrap();
+    )
+    .unwrap();
     assert!(
         !out_default.contains("tests/helper_suite.rs"),
         "default opts must filter test file: {out_default}"
     );
 
-    let exact_opts = LocOpts { exact: true, ..Default::default() };
+    let exact_opts = LocOpts {
+        exact: true,
+        ..Default::default()
+    };
     let out_exact_test = cmd_loc_mem(
         "OBSCURE_EXACT_PROBE",
         &raw_idx,
@@ -293,9 +443,11 @@ fn exact_surfaces_symbol_in_test_and_peripheral_file() {
         5,
         false,
         &exact_opts,
-    ).unwrap();
+    )
+    .unwrap();
     assert!(
-        out_exact_test.contains("tests/helper_suite.rs") && out_exact_test.contains("obscure_exact_probe"),
+        out_exact_test.contains("tests/helper_suite.rs")
+            && out_exact_test.contains("obscure_exact_probe"),
         "exact opts must surface test file symbol: {out_exact_test}"
     );
 
@@ -308,9 +460,11 @@ fn exact_surfaces_symbol_in_test_and_peripheral_file() {
         5,
         false,
         &exact_opts,
-    ).unwrap();
+    )
+    .unwrap();
     assert!(
-        out_exact_peripheral.contains("examples/demo_usage.rs") && out_exact_peripheral.contains("example_exact_runner"),
+        out_exact_peripheral.contains("examples/demo_usage.rs")
+            && out_exact_peripheral.contains("example_exact_runner"),
         "exact opts must surface peripheral file symbol: {out_exact_peripheral}"
     );
 
@@ -323,7 +477,8 @@ fn exact_surfaces_symbol_in_test_and_peripheral_file() {
         5,
         false,
         &exact_opts,
-    ).unwrap();
+    )
+    .unwrap();
     assert!(
         out_exact_no_inv.contains("tests/helper_suite.rs"),
         "exact opts without inv must surface test file symbol: {out_exact_no_inv}"
@@ -336,8 +491,17 @@ fn exact_surfaces_symbol_in_test_and_peripheral_file() {
 fn brief_picks_highest_relevance_symbol_instead_of_first_line() {
     let syms = "f:malloc_trim@23, f:audio_snapshot@944, f:play@1000, f:set_audio_track@1075, f:decode_state@1237";
     let picked = pick_best_brief_sym(syms, "playback stream audio decode").unwrap();
-    assert_ne!(picked.0, "malloc_trim", "must not pick unrelated line-1 symbol");
-    assert!(matches!(picked.0, "audio_snapshot" | "set_audio_track" | "decode_state"), "got: {picked:?}");
+    assert_ne!(
+        picked.0, "malloc_trim",
+        "must not pick unrelated line-1 symbol"
+    );
+    assert!(
+        matches!(
+            picked.0,
+            "audio_snapshot" | "set_audio_track" | "decode_state"
+        ),
+        "got: {picked:?}"
+    );
 
     let c_syms = "f:bmp280_reset@17, f:bmp280_is_measuring@36, f:bmp280_read_raw@167, f:bmp280_read_data@185";
     let picked_c = pick_best_brief_sym(c_syms, "mpu6050 bmp280 i2c read calibration").unwrap();
@@ -367,11 +531,19 @@ fn sig_extracts_cpp_header_class_methods_and_out_of_line_defs() {
     assert!(sig_h.contains("L1:C: class DspEngine"), "got: {sig_h}");
     assert!(sig_h.contains("DspEngine:: DspEngine()"), "got: {sig_h}");
     assert!(sig_h.contains("DspEngine:: ~DspEngine()"), "got: {sig_h}");
-    assert!(sig_h.contains("DspEngine:: float ProcessSample(float x)"), "got: {sig_h}");
+    assert!(
+        sig_h.contains("DspEngine:: float ProcessSample(float x)"),
+        "got: {sig_h}"
+    );
 
     let sig_c = cmd_sig_opts(&cpp, true).unwrap();
-    assert!(sig_c.contains("L1:f: DspEngine::DspEngine()"), "got: {sig_c}");
-    assert!(sig_c.contains("L2:f: float DspEngine::ProcessSample(float x)"), "got: {sig_c}");
+    assert!(
+        sig_c.contains("L1:f: DspEngine::DspEngine()"),
+        "got: {sig_c}"
+    );
+    assert!(
+        sig_c.contains("L2:f: float DspEngine::ProcessSample(float x)"),
+        "got: {sig_c}"
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
-

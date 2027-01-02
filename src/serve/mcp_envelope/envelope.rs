@@ -42,7 +42,9 @@ pub(crate) fn parse_extract_selector(
         tools::TargetSelector::LineRange(a, b) => (
             None,
             Some((a, b)),
-            (b.saturating_sub(a).saturating_add(1)).saturating_mul(48).max(64),
+            (b.saturating_sub(a).saturating_add(1))
+                .saturating_mul(48)
+                .max(64),
         ),
         tools::TargetSelector::Line(ln) => (None, Some((ln, ln)), 96),
         tools::TargetSelector::Symbol { .. } => (Some(parsed.raw_selector), None, file_est),
@@ -188,8 +190,9 @@ pub(crate) fn build_scoped_inputs_and_envelope(
                             trimmed.to_owned(),
                         ));
                     }
-                } else if let Some(inner) =
-                    line.strip_prefix("SLICE (").and_then(|s| s.strip_suffix("):"))
+                } else if let Some(inner) = line
+                    .strip_prefix("SLICE (")
+                    .and_then(|s| s.strip_suffix("):"))
                 {
                     let (file_s, range) = match inner.rsplit_once(':') {
                         Some((f, ln_s)) => (
@@ -215,8 +218,9 @@ pub(crate) fn build_scoped_inputs_and_envelope(
                         range,
                         section,
                     ));
-                } else if let Some(file_s) =
-                    line.strip_prefix("SIG (").and_then(|s| s.strip_suffix("):"))
+                } else if let Some(file_s) = line
+                    .strip_prefix("SIG (")
+                    .and_then(|s| s.strip_suffix("):"))
                 {
                     let start = i;
                     i = lines.len();
@@ -296,4 +300,3 @@ pub(crate) fn build_scoped_inputs_and_envelope(
     session.clear_resync_required(repo_key);
     Ok(Some(json_out))
 }
-

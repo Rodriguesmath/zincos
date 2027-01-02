@@ -287,18 +287,17 @@ pub fn prefetch_candidates(
     out
 }
 
-
 mod cf;
 mod temporal;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use crate::planner::QueryStrategy;
 pub(crate) use cf::has_inline_rust_tests;
 #[cfg(test)]
 pub use cf::simulate_counterfactual;
 pub use cf::simulate_counterfactual_in_repo;
-pub use temporal::{adapt_plan, temporal_profile};
-#[cfg(test)]
-use crate::planner::QueryStrategy;
 #[cfg(test)]
 use std::process::Command;
+pub use temporal::{adapt_plan, temporal_profile};

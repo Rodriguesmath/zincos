@@ -45,8 +45,7 @@ fn context_delta_full_to_delta_and_state_equivalence() {
     assert_eq!(env1.unchanged_count, 0);
     assert!(rem1.is_empty());
 
-    let mut client_view: BTreeMap<String, (String, Option<String>, u64, String)> =
-        BTreeMap::new();
+    let mut client_view: BTreeMap<String, (String, Option<String>, u64, String)> = BTreeMap::new();
     let apply_env = |view: &mut BTreeMap<String, (String, Option<String>, u64, String)>,
                      env: &DeltaEnvelope| {
         if env.mode == DeltaMode::Full {
@@ -156,12 +155,8 @@ fn context_delta_full_to_delta_and_state_equivalence() {
     let expected: BTreeMap<String, (String, Option<String>, u64, String)> = next
         .iter()
         .map(|item| {
-            let id = format_evidence_id(
-                "repo",
-                &item.path,
-                item.symbol.as_deref(),
-                item.line_range,
-            );
+            let id =
+                format_evidence_id("repo", &item.path, item.symbol.as_deref(), item.line_range);
             (
                 id,
                 (
@@ -188,8 +183,7 @@ fn context_delta_ack_seq_mismatch_triggers_resync_full() {
         payload: "fn f() {}".to_owned(),
     }];
 
-    let (env1, p1, _) =
-        compute_context_delta(&ledger, "repo", 1, 0, None, false, None, &items);
+    let (env1, p1, _) = compute_context_delta(&ledger, "repo", 1, 0, None, false, None, &items);
     assert_eq!(env1.sequence, 1);
     assert_eq!(env1.mode, DeltaMode::Delta);
     assert!(!env1.requires_resync);

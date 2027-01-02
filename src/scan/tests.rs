@@ -3,68 +3,164 @@ use super::*;
 #[test]
 fn extract_def_and_imports_go_rust() {
     // Go methods & types
-    assert_eq!(extract_def("func (s *Server) Handle(w ResponseWriter) {", Lang::Go), Some((Kind::Fn, "Handle".into(), true)));
-    assert_eq!(extract_def("func helper() {}", Lang::Go), Some((Kind::Fn, "helper".into(), false)));
-    assert_eq!(extract_def("type Config struct {", Lang::Go), Some((Kind::Class, "Config".into(), true)));
-    assert_eq!(extract_def("type internalCfg struct {", Lang::Go), Some((Kind::Class, "internalCfg".into(), false)));
-    assert_eq!(extract_def("pub unsafe fn raw_ptr() {", Lang::Rs), Some((Kind::Fn, "raw_ptr".into(), true)));
-    assert_eq!(extract_def("export abstract class BaseSvc {", Lang::Js), Some((Kind::Class, "BaseSvc".into(), true)));
+    assert_eq!(
+        extract_def("func (s *Server) Handle(w ResponseWriter) {", Lang::Go),
+        Some((Kind::Fn, "Handle".into(), true))
+    );
+    assert_eq!(
+        extract_def("func helper() {}", Lang::Go),
+        Some((Kind::Fn, "helper".into(), false))
+    );
+    assert_eq!(
+        extract_def("type Config struct {", Lang::Go),
+        Some((Kind::Class, "Config".into(), true))
+    );
+    assert_eq!(
+        extract_def("type internalCfg struct {", Lang::Go),
+        Some((Kind::Class, "internalCfg".into(), false))
+    );
+    assert_eq!(
+        extract_def("pub unsafe fn raw_ptr() {", Lang::Rs),
+        Some((Kind::Fn, "raw_ptr".into(), true))
+    );
+    assert_eq!(
+        extract_def("export abstract class BaseSvc {", Lang::Js),
+        Some((Kind::Class, "BaseSvc".into(), true))
+    );
     // Go imports (single & block line)
-    assert_eq!(extract_imports(r#"import "github.com/org/repo/pkg/router""#, Lang::Go), vec!["router"]);
-    assert_eq!(extract_imports(r#"    mux "github.com/org/repo/http/mux""#, Lang::Go), vec!["mux"]);
+    assert_eq!(
+        extract_imports(r#"import "github.com/org/repo/pkg/router""#, Lang::Go),
+        vec!["router"]
+    );
+    assert_eq!(
+        extract_imports(r#"    mux "github.com/org/repo/http/mux""#, Lang::Go),
+        vec!["mux"]
+    );
     // Rust mod & grouped use
     assert_eq!(extract_imports("mod scanner;", Lang::Rs), vec!["scanner"]);
     assert_eq!(extract_imports("pub mod intel;", Lang::Rs), vec!["intel"]);
-    assert_eq!(extract_imports("use crate::graph::{Graph, Kind, Op};", Lang::Rs), vec!["graph", "Graph", "Kind", "Op"]);
+    assert_eq!(
+        extract_imports("use crate::graph::{Graph, Kind, Op};", Lang::Rs),
+        vec!["graph", "Graph", "Kind", "Op"]
+    );
     // Rust defs
-    assert_eq!(extract_def("pub(crate) async fn run_job() {}", Lang::Rs), Some((Kind::Fn, "run_job".into(), true)));
-    assert_eq!(extract_def("pub trait Locator {", Lang::Rs), Some((Kind::Class, "Locator".into(), true)));
-    assert_eq!(extract_def("pub enum Status {", Lang::Rs), Some((Kind::Type, "Status".into(), true)));
+    assert_eq!(
+        extract_def("pub(crate) async fn run_job() {}", Lang::Rs),
+        Some((Kind::Fn, "run_job".into(), true))
+    );
+    assert_eq!(
+        extract_def("pub trait Locator {", Lang::Rs),
+        Some((Kind::Class, "Locator".into(), true))
+    );
+    assert_eq!(
+        extract_def("pub enum Status {", Lang::Rs),
+        Some((Kind::Type, "Status".into(), true))
+    );
     // C functions
-    assert_eq!(extract_def("int parse_packet(const char *buf) {", Lang::C), Some((Kind::Fn, "parse_packet".into(), true)));
-    assert_eq!(extract_def("static void reset_state(void) {", Lang::C), Some((Kind::Fn, "reset_state".into(), false)));
+    assert_eq!(
+        extract_def("int parse_packet(const char *buf) {", Lang::C),
+        Some((Kind::Fn, "parse_packet".into(), true))
+    );
+    assert_eq!(
+        extract_def("static void reset_state(void) {", Lang::C),
+        Some((Kind::Fn, "reset_state".into(), false))
+    );
     assert_eq!(extract_def("    if (ok) {", Lang::C), None);
-    assert_eq!(extract_def("int forward_decl(int x);", Lang::C), Some((Kind::Fn, "forward_decl".into(), true)));
+    assert_eq!(
+        extract_def("int forward_decl(int x);", Lang::C),
+        Some((Kind::Fn, "forward_decl".into(), true))
+    );
 }
 
 #[test]
 fn binary_and_minified_guard_works() {
     assert!(is_binary_or_minified("abc\0def"));
     assert!(is_binary_or_minified(&"x".repeat(3000)));
-    assert!(!is_binary_or_minified("fn main() {\n    println!(\"ok\");\n}\n"));
+    assert!(!is_binary_or_minified(
+        "fn main() {\n    println!(\"ok\");\n}\n"
+    ));
 }
 
 #[test]
 fn gitignore_globs_negation_and_config_defs_work() {
-    let ig = vec!["*.log".to_string(), "!keep.log".to_string(), "dist/**".to_string()];
+    let ig = vec![
+        "*.log".to_string(),
+        "!keep.log".to_string(),
+        "dist/**".to_string(),
+    ];
     assert!(is_gitignored(&ig, "debug.log", "logs/debug.log"));
     assert!(!is_gitignored(&ig, "keep.log", "logs/keep.log"));
     assert!(is_gitignored(&ig, "app.js", "dist/app.js"));
     assert!(!is_gitignored(&ig, "app.js", "src/app.js"));
 
-    assert_eq!(extract_def("CREATE TABLE IF NOT EXISTS users (id INT);", Lang::Sql), Some((Kind::Class, "users".into(), true)));
-    assert_eq!(extract_def("CREATE FUNCTION calc_tax(x INT)", Lang::Sql), Some((Kind::Fn, "calc_tax".into(), true)));
-    assert_eq!(extract_def("[dependencies]", Lang::Toml), Some((Kind::Type, "dependencies".into(), false)));
-    assert_eq!(extract_def("export component AppWindow inherits Window {", Lang::Slint), Some((Kind::Class, "AppWindow".into(), true)));
+    assert_eq!(
+        extract_def("CREATE TABLE IF NOT EXISTS users (id INT);", Lang::Sql),
+        Some((Kind::Class, "users".into(), true))
+    );
+    assert_eq!(
+        extract_def("CREATE FUNCTION calc_tax(x INT)", Lang::Sql),
+        Some((Kind::Fn, "calc_tax".into(), true))
+    );
+    assert_eq!(
+        extract_def("[dependencies]", Lang::Toml),
+        Some((Kind::Type, "dependencies".into(), false))
+    );
+    assert_eq!(
+        extract_def("export component AppWindow inherits Window {", Lang::Slint),
+        Some((Kind::Class, "AppWindow".into(), true))
+    );
 }
 
 #[test]
 fn edge_cases_go_rust_ts_python() {
     // Go interfaces & generics
-    assert_eq!(extract_def("type Reader interface {", Lang::Go), Some((Kind::Class, "Reader".into(), true)));
-    assert_eq!(extract_def("func Map[T any](xs []T) []T {", Lang::Go), Some((Kind::Fn, "Map".into(), true)));
+    assert_eq!(
+        extract_def("type Reader interface {", Lang::Go),
+        Some((Kind::Class, "Reader".into(), true))
+    );
+    assert_eq!(
+        extract_def("func Map[T any](xs []T) []T {", Lang::Go),
+        Some((Kind::Fn, "Map".into(), true))
+    );
     // Rust const fn, macro_rules, associated fn
-    assert_eq!(extract_def("pub const fn max_buf() -> usize { 4096 }", Lang::Rs), Some((Kind::Fn, "max_buf".into(), true)));
-    assert_eq!(extract_def("macro_rules! my_vec {", Lang::Rs), Some((Kind::Fn, "my_vec".into(), true)));
-    assert_eq!(extract_def("impl Server { fn start(&self) {", Lang::Rs), None);
+    assert_eq!(
+        extract_def("pub const fn max_buf() -> usize { 4096 }", Lang::Rs),
+        Some((Kind::Fn, "max_buf".into(), true))
+    );
+    assert_eq!(
+        extract_def("macro_rules! my_vec {", Lang::Rs),
+        Some((Kind::Fn, "my_vec".into(), true))
+    );
+    assert_eq!(
+        extract_def("impl Server { fn start(&self) {", Lang::Rs),
+        None
+    );
     // TypeScript declare, enum, async export
-    assert_eq!(extract_def("export declare function initApp(): void;", Lang::Js), Some((Kind::Fn, "initApp".into(), true)));
-    assert_eq!(extract_def("export enum Mode {", Lang::Js), Some((Kind::Type, "Mode".into(), true)));
-    assert_eq!(extract_def("export async function fetchData(url: string) {", Lang::Js), Some((Kind::Fn, "fetchData".into(), true)));
+    assert_eq!(
+        extract_def("export declare function initApp(): void;", Lang::Js),
+        Some((Kind::Fn, "initApp".into(), true))
+    );
+    assert_eq!(
+        extract_def("export enum Mode {", Lang::Js),
+        Some((Kind::Type, "Mode".into(), true))
+    );
+    assert_eq!(
+        extract_def("export async function fetchData(url: string) {", Lang::Js),
+        Some((Kind::Fn, "fetchData".into(), true))
+    );
     // Python async def & class
-    assert_eq!(extract_def("async def handle_request(req):", Lang::Py), Some((Kind::Fn, "handle_request".into(), false)));
-    assert_eq!(extract_def("def _private_helper():", Lang::Py), Some((Kind::Fn, "_private_helper".into(), false)));
-    assert_eq!(extract_def("class HttpAdapter(BaseAdapter):", Lang::Py), Some((Kind::Class, "HttpAdapter".into(), false)));
+    assert_eq!(
+        extract_def("async def handle_request(req):", Lang::Py),
+        Some((Kind::Fn, "handle_request".into(), false))
+    );
+    assert_eq!(
+        extract_def("def _private_helper():", Lang::Py),
+        Some((Kind::Fn, "_private_helper".into(), false))
+    );
+    assert_eq!(
+        extract_def("class HttpAdapter(BaseAdapter):", Lang::Py),
+        Some((Kind::Class, "HttpAdapter".into(), false))
+    );
 }
 
 #[test]
@@ -73,7 +169,11 @@ fn scan_dir_with_inv_produces_valid_zinv3_index() {
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(tmp.join("pkg")).unwrap();
     fs::write(tmp.join("pkg/auth.go"), "package pkg\n\ntype (\n\tTokenStore struct{}\n)\nfunc ValidateJWT(tok string) bool { return true }\n").unwrap();
-    fs::write(tmp.join("pkg/render.ts"), "export abstract class View {\n  render(): void {}\n}\n").unwrap();
+    fs::write(
+        tmp.join("pkg/render.ts"),
+        "export abstract class View {\n  render(): void {}\n}\n",
+    )
+    .unwrap();
     let inv = tmp.join("idx.inv");
     let g = scan_dir_with_inv(&tmp, Some(&inv));
     assert!(g.nodes.iter().any(|n| n.name == "ValidateJWT"));
@@ -91,8 +191,16 @@ fn scan_dir_with_inv_skips_worktrees_and_workspaces() {
     fs::create_dir_all(tmp.join(".worktrees/clone_a")).unwrap();
     fs::create_dir_all(tmp.join("workspaces/ws_b")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
-    fs::write(tmp.join(".worktrees/clone_a/ignored.rs"), "pub fn shadow_fn_one() {}\n").unwrap();
-    fs::write(tmp.join("workspaces/ws_b/ignored.rs"), "pub fn shadow_fn_two() {}\n").unwrap();
+    fs::write(
+        tmp.join(".worktrees/clone_a/ignored.rs"),
+        "pub fn shadow_fn_one() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("workspaces/ws_b/ignored.rs"),
+        "pub fn shadow_fn_two() {}\n",
+    )
+    .unwrap();
     fs::write(tmp.join("src/main.rs"), "pub fn real_src_fn() {}\n").unwrap();
     let g = scan_dir_with_inv(&tmp, None);
     assert!(g.nodes.iter().any(|n| n.name == "real_src_fn"));
@@ -112,15 +220,36 @@ fn c_header_ignores_comments_and_extracts_typedefs_and_prototypes() {
     let g = scan_dir_with_inv(&tmp, None);
     let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
     // Negative cases: comment banners and function-like macros must not appear.
-    assert!(!names.contains(&"Addresses"), "banner comment leaked: {names:?}");
-    assert!(!names.contains(&"Formulas"), "banner comment leaked: {names:?}");
+    assert!(
+        !names.contains(&"Addresses"),
+        "banner comment leaked: {names:?}"
+    );
+    assert!(
+        !names.contains(&"Formulas"),
+        "banner comment leaked: {names:?}"
+    );
     assert!(!names.contains(&"BMP280_IS_ERR"), "macro leaked: {names:?}");
     // Positive cases: typedefs, function pointer typedef, prototypes.
-    assert!(names.contains(&"bmp280_status_t"), "missing enum typedef: {names:?}");
-    assert!(names.contains(&"bmp280_t"), "missing struct typedef: {names:?}");
-    assert!(names.contains(&"bmp280_read_fp"), "missing fp typedef: {names:?}");
-    assert!(names.contains(&"bmp280_init"), "missing prototype: {names:?}");
-    assert!(names.contains(&"bmp280_read_data"), "missing multiline prototype: {names:?}");
+    assert!(
+        names.contains(&"bmp280_status_t"),
+        "missing enum typedef: {names:?}"
+    );
+    assert!(
+        names.contains(&"bmp280_t"),
+        "missing struct typedef: {names:?}"
+    );
+    assert!(
+        names.contains(&"bmp280_read_fp"),
+        "missing fp typedef: {names:?}"
+    );
+    assert!(
+        names.contains(&"bmp280_init"),
+        "missing prototype: {names:?}"
+    );
+    assert!(
+        names.contains(&"bmp280_read_data"),
+        "missing multiline prototype: {names:?}"
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -134,16 +263,40 @@ fn tsx_arrow_and_default_export_parser() {
     let g = scan_dir_with_inv(&tmp, None);
     let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
     // Negative cases: comments, strings, nested callbacks must not leak.
-    assert!(!names.contains(&"FakeCommentedOut"), "comment leaked: {names:?}");
-    assert!(!names.contains(&"AlsoCommented"), "block comment leaked: {names:?}");
-    assert!(!names.contains(&"notASymbol"), "string literal leaked: {names:?}");
-    assert!(!names.contains(&"handleSubmit"), "nested callback leaked: {names:?}");
+    assert!(
+        !names.contains(&"FakeCommentedOut"),
+        "comment leaked: {names:?}"
+    );
+    assert!(
+        !names.contains(&"AlsoCommented"),
+        "block comment leaked: {names:?}"
+    );
+    assert!(
+        !names.contains(&"notASymbol"),
+        "string literal leaked: {names:?}"
+    );
+    assert!(
+        !names.contains(&"handleSubmit"),
+        "nested callback leaked: {names:?}"
+    );
     // Positive cases: interface, top-level arrow component, exported arrow component.
-    assert!(names.contains(&"LoginProps"), "missing interface: {names:?}");
-    assert!(names.contains(&"LoginPage"), "missing arrow component: {names:?}");
-    assert!(names.contains(&"HelperBadge"), "missing exported arrow component: {names:?}");
+    assert!(
+        names.contains(&"LoginProps"),
+        "missing interface: {names:?}"
+    );
+    assert!(
+        names.contains(&"LoginPage"),
+        "missing arrow component: {names:?}"
+    );
+    assert!(
+        names.contains(&"HelperBadge"),
+        "missing exported arrow component: {names:?}"
+    );
     // Anonymous default export.
-    assert_eq!(extract_def("export default function() {", Lang::Js), Some((Kind::Fn, "default".into(), true)));
+    assert_eq!(
+        extract_def("export default function() {", Lang::Js),
+        Some((Kind::Fn, "default".into(), true))
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 
@@ -174,16 +327,38 @@ fn cpp_oop_class_members_out_of_line_methods_and_includes() {
     assert!(names.contains(&"DspEngine"), "missing class: {names:?}");
     assert!(names.contains(&"~DspEngine"), "missing dtor: {names:?}");
     assert!(names.contains(&"Init"), "missing method Init: {names:?}");
-    assert!(names.contains(&"ProcessSample"), "missing method ProcessSample: {names:?}");
-    assert!(names.contains(&"IsEnabled"), "missing const method: {names:?}");
-    assert!(!names.contains(&"cb_"), "fn pointer field leaked as fn: {names:?}");
-    assert!(!names.contains(&"sr_"), "init list member leaked as fn: {names:?}");
+    assert!(
+        names.contains(&"ProcessSample"),
+        "missing method ProcessSample: {names:?}"
+    );
+    assert!(
+        names.contains(&"IsEnabled"),
+        "missing const method: {names:?}"
+    );
+    assert!(
+        !names.contains(&"cb_"),
+        "fn pointer field leaked as fn: {names:?}"
+    );
+    assert!(
+        !names.contains(&"sr_"),
+        "init list member leaked as fn: {names:?}"
+    );
 
     // Verify `#include "DspEngine.hpp"` created an import edge from src/main.cpp to DspEngine class/header.
-    let main_id = g.nodes.iter().position(|n| n.kind == Kind::File && n.path == "src/main.cpp").unwrap() as u32;
-    let dsp_cls_id = g.nodes.iter().position(|n| n.kind == Kind::Class && n.name == "DspEngine").unwrap() as u32;
+    let main_id = g
+        .nodes
+        .iter()
+        .position(|n| n.kind == Kind::File && n.path == "src/main.cpp")
+        .unwrap() as u32;
+    let dsp_cls_id = g
+        .nodes
+        .iter()
+        .position(|n| n.kind == Kind::Class && n.name == "DspEngine")
+        .unwrap() as u32;
     assert!(
-        g.edges.iter().any(|e| e.src == main_id && e.dst == dsp_cls_id),
+        g.edges
+            .iter()
+            .any(|e| e.src == main_id && e.dst == dsp_cls_id),
         "expected import edge main.cpp -> DspEngine"
     );
     let _ = fs::remove_dir_all(&tmp);
@@ -216,11 +391,26 @@ fn rust_midfile_cfg_test_fn_does_not_truncate_and_slint_global_indexed() {
     let g = scan_dir_with_inv(&tmp, None);
     let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
     assert!(names.contains(&"before_helper"), "names: {names:?}");
-    assert!(names.contains(&"serve_mcp_after_helper"), "mid-file #[cfg(test)] fn truncated file: {names:?}");
-    assert!(!names.contains(&"test_only_helper"), "test helper should be skipped: {names:?}");
-    assert!(!names.contains(&"inside_test_mod"), "mod tests should still be skipped: {names:?}");
-    assert!(names.contains(&"Pal"), "Slint export global missing: {names:?}");
-    assert!(names.contains(&"Icon"), "Slint component missing: {names:?}");
+    assert!(
+        names.contains(&"serve_mcp_after_helper"),
+        "mid-file #[cfg(test)] fn truncated file: {names:?}"
+    );
+    assert!(
+        !names.contains(&"test_only_helper"),
+        "test helper should be skipped: {names:?}"
+    );
+    assert!(
+        !names.contains(&"inside_test_mod"),
+        "mod tests should still be skipped: {names:?}"
+    );
+    assert!(
+        names.contains(&"Pal"),
+        "Slint export global missing: {names:?}"
+    );
+    assert!(
+        names.contains(&"Icon"),
+        "Slint component missing: {names:?}"
+    );
     let _ = fs::remove_dir_all(&tmp);
 }
 

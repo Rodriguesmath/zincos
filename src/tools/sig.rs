@@ -92,13 +92,22 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 if c_typedef_awaiting_alias {
                     if eff_trim.contains(';') {
                         if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
-                            out.push_str(&format!("L{}:{}: typedef {name}\n", c_typedef_start, kind.as_char()));
+                            out.push_str(&format!(
+                                "L{}:{}: typedef {name}\n",
+                                c_typedef_start,
+                                kind.as_char()
+                            ));
                         }
                         in_c_typedef = false;
                         c_typedef_awaiting_alias = false;
                         c_typedef_saw_brace = false;
                     }
-                    update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                    update_braces(
+                        eff_line,
+                        &mut brace_depth,
+                        &mut cur_impl,
+                        &mut cur_cpp_class,
+                    );
                     i += 1;
                     continue;
                 }
@@ -113,7 +122,11 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 if c_typedef_saw_brace && c_typedef_depth == 0 {
                     if eff_trim.contains(';') {
                         if let Some((kind, name, _exp)) = extract_c_typedef_closing(eff_trim) {
-                            out.push_str(&format!("L{}:{}: typedef {name}\n", c_typedef_start, kind.as_char()));
+                            out.push_str(&format!(
+                                "L{}:{}: typedef {name}\n",
+                                c_typedef_start,
+                                kind.as_char()
+                            ));
                         }
                         in_c_typedef = false;
                         c_typedef_saw_brace = false;
@@ -123,25 +136,41 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 } else if !c_typedef_saw_brace && eff_trim.ends_with(';') && c_typedef_depth == 0 {
                     in_c_typedef = false;
                 }
-                update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                update_braces(
+                    eff_line,
+                    &mut brace_depth,
+                    &mut cur_impl,
+                    &mut cur_cpp_class,
+                );
                 i += 1;
                 continue;
             }
             if eff_trim.starts_with("typedef ")
-                && (eff_trim.contains("struct") || eff_trim.contains("enum") || eff_trim.contains("union"))
+                && (eff_trim.contains("struct")
+                    || eff_trim.contains("enum")
+                    || eff_trim.contains("union"))
                 && !eff_trim.ends_with(';')
             {
                 let mut opens = 0usize;
                 let mut closes = 0usize;
                 for b in eff_trim.bytes() {
-                    if b == b'{' { opens += 1; } else if b == b'}' { closes += 1; }
+                    if b == b'{' {
+                        opens += 1;
+                    } else if b == b'}' {
+                        closes += 1;
+                    }
                 }
                 c_typedef_depth = opens.saturating_sub(closes);
                 c_typedef_start = i + 1;
                 c_typedef_saw_brace = opens > 0;
                 c_typedef_awaiting_alias = false;
                 in_c_typedef = true;
-                update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                update_braces(
+                    eff_line,
+                    &mut brace_depth,
+                    &mut cur_impl,
+                    &mut cur_cpp_class,
+                );
                 i += 1;
                 continue;
             }
@@ -150,7 +179,12 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 if eff_trim.contains('{') {
                     cur_cpp_class = Some((cls, depth_before));
                     pending_cpp_class = None;
-                    update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                    update_braces(
+                        eff_line,
+                        &mut brace_depth,
+                        &mut cur_impl,
+                        &mut cur_cpp_class,
+                    );
                     i += 1;
                     continue;
                 } else if eff_trim.contains(';') {
@@ -191,14 +225,22 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                         continue;
                     }
                 }
-                update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+                update_braces(
+                    eff_line,
+                    &mut brace_depth,
+                    &mut cur_impl,
+                    &mut cur_cpp_class,
+                );
                 i += 1;
                 continue;
             }
         }
         if lang == Lang::Rs && brace_depth == 0 && trimmed.starts_with("impl") {
             let after_impl = trimmed.strip_prefix("impl").unwrap_or("").trim_start();
-            if after_impl.starts_with('<') || after_impl.starts_with(' ') || trimmed.starts_with("impl ") {
+            if after_impl.starts_with('<')
+                || after_impl.starts_with(' ')
+                || trimmed.starts_with("impl ")
+            {
                 let header = trimmed.split('{').next().unwrap_or(trimmed).trim();
                 let target_part = if let Some((_, rhs)) = header.rsplit_once(" for ") {
                     rhs.trim()
@@ -206,11 +248,7 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                     header.strip_prefix("impl").unwrap_or(header).trim()
                 };
                 // Skip generic params prefix like `impl<T> Foo<T>`
-                let ty_clean = target_part
-                    .split('<')
-                    .next()
-                    .unwrap_or(target_part)
-                    .trim();
+                let ty_clean = target_part.split('<').next().unwrap_or(target_part).trim();
                 let ty_name: String = ty_clean
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
@@ -269,8 +307,8 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                     || ct.ends_with("extends")
                     || ct.ends_with("implements")
             };
-            let is_js_type_alias =
-                lang == Lang::Js && (eff_trim.starts_with("type ") || eff_trim.starts_with("export type "));
+            let is_js_type_alias = lang == Lang::Js
+                && (eff_trim.starts_with("type ") || eff_trim.starts_with("export type "));
             let needs_close = match lang {
                 Lang::Py => !sig.ends_with(':'),
                 Lang::Md => false,
@@ -386,7 +424,10 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 }
             }
             // H137: fold huge TS/JS literal/type unions (>5 `|` branches) in sig output.
-            if lang == Lang::Js && (sig.starts_with("type ") || sig.starts_with("export type ")) && sig.matches('|').count() > 5 {
+            if lang == Lang::Js
+                && (sig.starts_with("type ") || sig.starts_with("export type "))
+                && sig.matches('|').count() > 5
+            {
                 let mut parts = sig.split('|');
                 let kept: Vec<&str> = parts.by_ref().take(4).collect();
                 let rest = parts.count();
@@ -420,14 +461,23 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
                 }
             }
             // H136: for large Go structs (>15 fields), emit a compact folded field count line.
-            if lang == Lang::Go && kind == crate::graph::Kind::Class && trimmed.contains("struct") && trimmed.contains('{') && !trimmed.contains('}') {
+            if lang == Lang::Go
+                && kind == crate::graph::Kind::Class
+                && trimmed.contains("struct")
+                && trimmed.contains('{')
+                && !trimmed.contains('}')
+            {
                 let mut k = i + 1;
                 let mut field_lines = 0usize;
                 let mut depth = 1usize;
                 while k < lines.len() && depth > 0 {
                     let lt = lines[k].trim();
                     for b in lt.bytes() {
-                        if b == b'{' { depth += 1; } else if b == b'}' { depth = depth.saturating_sub(1); }
+                        if b == b'{' {
+                            depth += 1;
+                        } else if b == b'}' {
+                            depth = depth.saturating_sub(1);
+                        }
                     }
                     if depth == 1 && !lt.is_empty() && !lt.starts_with("//") {
                         field_lines += 1;
@@ -452,7 +502,12 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
         if lang == Lang::Rs {
             update_braces(line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
         } else if lang == Lang::C {
-            update_braces(eff_line, &mut brace_depth, &mut cur_impl, &mut cur_cpp_class);
+            update_braces(
+                eff_line,
+                &mut brace_depth,
+                &mut cur_impl,
+                &mut cur_cpp_class,
+            );
         }
         i += 1;
     }
@@ -483,4 +538,3 @@ pub(super) fn compact_sig_line(sig: &str) -> String {
     }
     out.trim().to_string()
 }
-

@@ -85,7 +85,10 @@ pub fn escape_str(s: &str) -> String {
 }
 
 pub fn parse(input: &str) -> Result<Value, String> {
-    let mut p = Parser { b: input.as_bytes(), i: 0 };
+    let mut p = Parser {
+        b: input.as_bytes(),
+        i: 0,
+    };
     p.ws();
     let v = p.value(0)?;
     p.ws();
@@ -183,27 +186,43 @@ impl<'a> Parser<'a> {
                             let u1 = self.hex4()?;
                             if (0xD800..=0xDBFF).contains(&u1) {
                                 if !self.b[self.i..].starts_with(b"\\u") {
-                                    return Err(format!("missing low surrogate at offset {}", self.i));
+                                    return Err(format!(
+                                        "missing low surrogate at offset {}",
+                                        self.i
+                                    ));
                                 }
                                 self.i += 2;
                                 let u2 = self.hex4()?;
                                 if !(0xDC00..=0xDFFF).contains(&u2) {
                                     return Err(format!("invalid low surrogate 0x{u2:04x}"));
                                 }
-                                let cp = 0x10000 + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
-                                let ch = char::from_u32(cp).ok_or_else(|| "invalid codepoint".to_string())?;
+                                let cp =
+                                    0x10000 + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
+                                let ch = char::from_u32(cp)
+                                    .ok_or_else(|| "invalid codepoint".to_string())?;
                                 out.push(ch);
                             } else if (0xDC00..=0xDFFF).contains(&u1) {
                                 return Err(format!("unpaired low surrogate 0x{u1:04x}"));
                             } else {
-                                let ch = char::from_u32(u1 as u32).ok_or_else(|| "invalid codepoint".to_string())?;
+                                let ch = char::from_u32(u1 as u32)
+                                    .ok_or_else(|| "invalid codepoint".to_string())?;
                                 out.push(ch);
                             }
                         }
-                        other => return Err(format!("invalid escape '\\{}' at offset {}", other as char, self.i)),
+                        other => {
+                            return Err(format!(
+                                "invalid escape '\\{}' at offset {}",
+                                other as char, self.i
+                            ))
+                        }
                     }
                 }
-                c if c < 0x20 => return Err(format!("unescaped control char 0x{c:02x} at offset {}", self.i)),
+                c if c < 0x20 => {
+                    return Err(format!(
+                        "unescaped control char 0x{c:02x} at offset {}",
+                        self.i
+                    ))
+                }
                 c if c < 0x80 => out.push(c as char),
                 _ => {
                     // Decode UTF-8 multi-byte sequence starting at self.i - 1
@@ -221,7 +240,11 @@ impl<'a> Parser<'a> {
                         if valid_len == 0 {
                             return Err(format!("invalid utf8 at offset {start}"));
                         }
-                        std::str::from_utf8(&rest[..valid_len]).unwrap().chars().next().unwrap()
+                        std::str::from_utf8(&rest[..valid_len])
+                            .unwrap()
+                            .chars()
+                            .next()
+                            .unwrap()
                     };
                     self.i = start + ch.len_utf8();
                     out.push(ch);
@@ -267,7 +290,9 @@ impl<'a> Parser<'a> {
             }
         }
         let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
-        let n = s.parse::<f64>().map_err(|e| format!("bad number '{s}': {e}"))?;
+        let n = s
+            .parse::<f64>()
+            .map_err(|e| format!("bad number '{s}': {e}"))?;
         if !n.is_finite() {
             return Err(format!("non-finite number '{s}'"));
         }
@@ -337,7 +362,10 @@ mod tests {
         assert_eq!(b.get("name").and_then(Value::as_str), Some("inner"));
         assert_eq!(b.get("n").and_then(Value::as_usize), Some(42));
         assert_eq!(b.get("ok").and_then(Value::as_bool), Some(true));
-        let arr = match b.get("arr").unwrap() { Value::Arr(a) => a, _ => panic!() };
+        let arr = match b.get("arr").unwrap() {
+            Value::Arr(a) => a,
+            _ => panic!(),
+        };
         assert_eq!(arr.len(), 3);
         assert_eq!(arr[2], Value::Null);
     }
@@ -345,7 +373,10 @@ mod tests {
     #[test]
     fn handles_utf8_and_escaped_quotes() {
         let v = parse(r#"{"q": "função \"ação\" \\ fim", "name": "outer"}"#).unwrap();
-        assert_eq!(v.get("q").and_then(Value::as_str), Some("função \"ação\" \\ fim"));
+        assert_eq!(
+            v.get("q").and_then(Value::as_str),
+            Some("função \"ação\" \\ fim")
+        );
         assert_eq!(v.get("name").and_then(Value::as_str), Some("outer"));
     }
 
@@ -372,7 +403,10 @@ mod tests {
     #[test]
     fn id_formatting_and_escaping() {
         assert_eq!(parse("7").unwrap().to_json_id().as_deref(), Some("7"));
-        assert_eq!(parse(r#""a\"b""#).unwrap().to_json_id().as_deref(), Some(r#""a\"b""#));
+        assert_eq!(
+            parse(r#""a\"b""#).unwrap().to_json_id().as_deref(),
+            Some(r#""a\"b""#)
+        );
         assert_eq!(parse("null").unwrap().to_json_id().as_deref(), Some("null"));
         assert_eq!(parse("true").unwrap().to_json_id(), None);
         assert_eq!(escape_str("a\nb\tc\u{01}"), "a\\nb\\tc\\u0001");

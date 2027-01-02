@@ -42,7 +42,15 @@ pub fn temporal_profile(
         if let Ok(out) = Command::new("git")
             .arg("-C")
             .arg(repo_root)
-            .args(["log", "-n", &limit_s, "--oneline", "--follow", "--", clean_path])
+            .args([
+                "log",
+                "-n",
+                &limit_s,
+                "--oneline",
+                "--follow",
+                "--",
+                clean_path,
+            ])
             .output()
         {
             if out.status.success() {
@@ -125,4 +133,3 @@ pub fn adapt_plan(
     }
     plan
 }
-

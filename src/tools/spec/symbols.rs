@@ -16,7 +16,11 @@ fn parse_rust_impl_header(header: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     let before_brace = trimmed.split('{').next().unwrap_or(trimmed).trim();
-    let before_where = before_brace.split(" where ").next().unwrap_or(before_brace).trim();
+    let before_where = before_brace
+        .split(" where ")
+        .next()
+        .unwrap_or(before_brace)
+        .trim();
     let extract_type_ident = |part: &str| -> String {
         let mut s = part.trim();
         // Strip leading generic parameter list `<...>` if present
@@ -77,7 +81,11 @@ fn parse_go_receiver(line: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    if clean.is_empty() { None } else { Some(clean) }
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
 }
 
 /// Collect all symbol definitions in a file together with lexical/type container qualification.
@@ -115,7 +123,10 @@ pub(crate) fn collect_file_symbols(p: &Path, raw: &str) -> Vec<FileSymbol> {
                 *depth += 1;
             } else if b == b'}' {
                 *depth = depth.saturating_sub(1);
-                while scopes.last().is_some_and(|(_, _, open_d)| *depth <= *open_d) {
+                while scopes
+                    .last()
+                    .is_some_and(|(_, _, open_d)| *depth <= *open_d)
+                {
                     scopes.pop();
                 }
                 if let Some((_, open_d)) = cpp_cls.as_ref() {
@@ -247,7 +258,9 @@ pub(crate) fn collect_file_symbols(p: &Path, raw: &str) -> Vec<FileSymbol> {
                 continue;
             }
             if eff_trim.starts_with("typedef ")
-                && (eff_trim.contains("struct") || eff_trim.contains("enum") || eff_trim.contains("union"))
+                && (eff_trim.contains("struct")
+                    || eff_trim.contains("enum")
+                    || eff_trim.contains("union"))
                 && !eff_trim.ends_with(';')
             {
                 let opens = eff_trim.bytes().filter(|&b| b == b'{').count();
@@ -313,8 +326,13 @@ pub(crate) fn collect_file_symbols(p: &Path, raw: &str) -> Vec<FileSymbol> {
                     let after_open = eff_trim[open_pos + 1..].trim();
                     let inner_body = after_open.strip_suffix('}').unwrap_or(after_open).trim();
                     if !inner_body.is_empty() {
-                        if let Some((kind, raw_name, _exp)) = extract_def_pub(inner_body, Lang::Rs) {
-                            let short = raw_name.rsplit("::").next().unwrap_or(&raw_name).to_string();
+                        if let Some((kind, raw_name, _exp)) = extract_def_pub(inner_body, Lang::Rs)
+                        {
+                            let short = raw_name
+                                .rsplit("::")
+                                .next()
+                                .unwrap_or(&raw_name)
+                                .to_string();
                             let pfx = if brace_scopes.is_empty() {
                                 ty.clone()
                             } else {
@@ -387,7 +405,11 @@ pub(crate) fn collect_file_symbols(p: &Path, raw: &str) -> Vec<FileSymbol> {
         if let Some((kind, raw_name, _exp)) = extract_def_pub(eff, lang) {
             let (name, qualified, alt_qualified) = match lang {
                 Lang::Rs => {
-                    let short = raw_name.rsplit("::").next().unwrap_or(&raw_name).to_string();
+                    let short = raw_name
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(&raw_name)
+                        .to_string();
                     if brace_scopes.is_empty() {
                         (short.clone(), raw_name.clone(), None)
                     } else {
@@ -397,15 +419,19 @@ pub(crate) fn collect_file_symbols(p: &Path, raw: &str) -> Vec<FileSymbol> {
                             .collect::<Vec<_>>()
                             .join("::");
                         let q = format!("{pfx}::{short}");
-                        let alt = brace_scopes.last().and_then(|(_, tr, _)| {
-                            tr.as_ref().map(|t| format!("{t}::{short}"))
-                        });
+                        let alt = brace_scopes
+                            .last()
+                            .and_then(|(_, tr, _)| tr.as_ref().map(|t| format!("{t}::{short}")));
                         (short, q, alt)
                     }
                 }
                 Lang::C => {
                     if raw_name.contains("::") {
-                        let short = raw_name.rsplit("::").next().unwrap_or(&raw_name).to_string();
+                        let short = raw_name
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or(&raw_name)
+                            .to_string();
                         (short, raw_name.clone(), None)
                     } else {
                         (raw_name.clone(), raw_name.clone(), None)
@@ -507,7 +533,10 @@ fn format_ambiguous_error(
     extra_reason: Option<&str>,
 ) -> String {
     let mut msg = match extra_reason {
-        Some(r) => format!("{r} for '{query}' in {file_display} ({} candidates):\n", candidates.len()),
+        Some(r) => format!(
+            "{r} for '{query}' in {file_display} ({} candidates):\n",
+            candidates.len()
+        ),
         None => format!(
             "ambiguous symbol '{query}' in {file_display} ({} candidates):\n",
             candidates.len()
@@ -613,5 +642,3 @@ pub(crate) fn resolve_file_symbol(
     }
     Ok(candidates.pop().unwrap())
 }
-
-

@@ -33,7 +33,11 @@ pub(super) fn extract_relative_import(t: &str, lang: Lang) -> Option<String> {
                         prefix.push_str("../");
                     }
                     if rest.is_empty() {
-                        return Some(if prefix.is_empty() { ".".to_string() } else { prefix });
+                        return Some(if prefix.is_empty() {
+                            ".".to_string()
+                        } else {
+                            prefix
+                        });
                     }
                     return Some(format!("{prefix}{}", rest.replace('.', "/")));
                 }
@@ -71,7 +75,10 @@ pub(super) fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
                     if let Some(start) = before.rfind(['\'', '"']) {
                         let spec = &before[start + 1..];
                         if let Some(stem) = spec.rsplit('/').next() {
-                            let clean = stem.trim_end_matches(".ts").trim_end_matches(".tsx").trim_end_matches(".js");
+                            let clean = stem
+                                .trim_end_matches(".ts")
+                                .trim_end_matches(".tsx")
+                                .trim_end_matches(".js");
                             if !clean.is_empty() && clean != "index" {
                                 out.push(clean.to_string());
                             }
@@ -81,13 +88,20 @@ pub(super) fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
             }
         }
         Lang::Rs => {
-            if let Some(r) = t.strip_prefix("mod ").or_else(|| t.strip_prefix("pub mod ")).or_else(|| t.strip_prefix("pub(crate) mod ")) {
+            if let Some(r) = t
+                .strip_prefix("mod ")
+                .or_else(|| t.strip_prefix("pub mod "))
+                .or_else(|| t.strip_prefix("pub(crate) mod "))
+            {
                 if r.trim_end().ends_with(';') {
                     if let Some(id) = take_ident(r) {
                         out.push(id);
                     }
                 }
-            } else if let Some(r) = t.strip_prefix("use ").or_else(|| t.strip_prefix("pub use ")) {
+            } else if let Some(r) = t
+                .strip_prefix("use ")
+                .or_else(|| t.strip_prefix("pub use "))
+            {
                 for seg in r.split("::").filter(|s| !s.is_empty()) {
                     let s = seg.trim();
                     if let Some(inner) = s.strip_prefix('{') {
@@ -148,7 +162,11 @@ pub(super) fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
         }
         Lang::Java | Lang::Kotlin | Lang::Swift => {
             if let Some(r) = t.strip_prefix("import ") {
-                let r = r.strip_prefix("static ").unwrap_or(r).trim_end_matches(';').trim();
+                let r = r
+                    .strip_prefix("static ")
+                    .unwrap_or(r)
+                    .trim_end_matches(';')
+                    .trim();
                 if let Some(last) = r.rsplit('.').next() {
                     if let Some(id) = take_ident(last) {
                         out.push(id);
@@ -158,7 +176,11 @@ pub(super) fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
         }
         Lang::CSharp => {
             if let Some(r) = t.strip_prefix("using ") {
-                let r = r.strip_prefix("static ").unwrap_or(r).trim_end_matches(';').trim();
+                let r = r
+                    .strip_prefix("static ")
+                    .unwrap_or(r)
+                    .trim_end_matches(';')
+                    .trim();
                 if let Some(last) = r.rsplit('.').next() {
                     if let Some(id) = take_ident(last) {
                         out.push(id);
@@ -178,7 +200,10 @@ pub(super) fn extract_imports(t: &str, lang: Lang) -> Vec<String> {
             }
         }
         Lang::Ruby => {
-            if let Some(r) = t.strip_prefix("require_relative ").or_else(|| t.strip_prefix("require ")) {
+            if let Some(r) = t
+                .strip_prefix("require_relative ")
+                .or_else(|| t.strip_prefix("require "))
+            {
                 if let Some(pos) = r.rfind(['\'', '"']) {
                     if let Some(start) = r[..pos].rfind(['\'', '"']) {
                         let spec = &r[start + 1..pos];
@@ -297,4 +322,3 @@ pub(super) fn for_each_call(line: &str, mut f: impl FnMut(&str)) {
         }
     }
 }
-

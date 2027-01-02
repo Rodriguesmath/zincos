@@ -151,7 +151,10 @@ fn compute_py_span(lines: &[&str], start_line: usize) -> SymbolSpan {
     let idx0 = start_line - 1;
     let first = lines[idx0];
     let trimmed0 = first.trim();
-    let base_indent = first.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let base_indent = first
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .count();
     let is_block_header = trimmed0.starts_with("def ")
         || trimmed0.starts_with("async def ")
         || trimmed0.starts_with("class ");
@@ -202,7 +205,12 @@ fn compute_py_span(lines: &[&str], start_line: usize) -> SymbolSpan {
     let mut body_start: Option<usize> = None;
     let mut last_body_idx: Option<usize> = None;
     let scan_limit = (decl_start_idx + 10_000).min(lines.len());
-    for (i, &ln) in lines.iter().enumerate().take(scan_limit).skip(header_end_idx + 1) {
+    for (i, &ln) in lines
+        .iter()
+        .enumerate()
+        .take(scan_limit)
+        .skip(header_end_idx + 1)
+    {
         let t = ln.trim();
         let was_in_multiline = in_triple.is_some() || bracket_depth > 0;
         if was_in_multiline {
@@ -423,7 +431,11 @@ fn compute_brace_span(lines: &[&str], lang: Option<Lang>, start_line: usize) -> 
     }
 }
 
-pub(crate) fn compute_symbol_span(lines: &[&str], lang: Option<Lang>, start_line: usize) -> SymbolSpan {
+pub(crate) fn compute_symbol_span(
+    lines: &[&str],
+    lang: Option<Lang>,
+    start_line: usize,
+) -> SymbolSpan {
     let mut span = match lang {
         Some(Lang::Py) => compute_py_span(lines, start_line),
         Some(Lang::C) => compute_c_span(lines, start_line),
@@ -434,4 +446,3 @@ pub(crate) fn compute_symbol_span(lines: &[&str], lang: Option<Lang>, start_line
     }
     span
 }
-

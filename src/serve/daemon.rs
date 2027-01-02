@@ -1,6 +1,6 @@
-use super::bundle::RamIndex;
 #[cfg(unix)]
 use super::bundle::sock_path_for;
+use super::bundle::RamIndex;
 use crate::tools;
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -21,31 +21,69 @@ pub fn handle_line(ram: &mut RamIndex, line: &str) -> (String, bool) {
     }
     let val = match crate::json::parse(t) {
         Ok(v) => v,
-        Err(e) => return (format!("{{\"ok\":false,\"err\":\"invalid json: {}\"}}", json_esc_local(&e)), false),
+        Err(e) => {
+            return (
+                format!(
+                    "{{\"ok\":false,\"err\":\"invalid json: {}\"}}",
+                    json_esc_local(&e)
+                ),
+                false,
+            )
+        }
     };
-    let cmd = val.get("cmd").and_then(crate::json::Value::as_str).unwrap_or("loc");
+    let cmd = val
+        .get("cmd")
+        .and_then(crate::json::Value::as_str)
+        .unwrap_or("loc");
     match cmd {
         "ping" => ("{\"ok\":true,\"pong\":true}".to_string(), false),
         "stats" => (ram.stats_json(), false),
         "quit" | "stop" => ("{\"ok\":true,\"bye\":true}".to_string(), true),
         "loc" => {
-            let q = val.get("q").and_then(crate::json::Value::as_str).unwrap_or("");
+            let q = val
+                .get("q")
+                .and_then(crate::json::Value::as_str)
+                .unwrap_or("");
             if q.is_empty() {
                 return ("{\"ok\":false,\"err\":\"missing q\"}".to_string(), false);
             }
-            let n = val.get("n").and_then(crate::json::Value::as_usize).unwrap_or(10);
-            let coarse = val.get("coarse").and_then(crate::json::Value::as_bool).unwrap_or(false);
-            let conf = val.get("conf").and_then(crate::json::Value::as_bool).unwrap_or(false);
+            let n = val
+                .get("n")
+                .and_then(crate::json::Value::as_usize)
+                .unwrap_or(10);
+            let coarse = val
+                .get("coarse")
+                .and_then(crate::json::Value::as_bool)
+                .unwrap_or(false);
+            let conf = val
+                .get("conf")
+                .and_then(crate::json::Value::as_bool)
+                .unwrap_or(false);
             let t0 = Instant::now();
             match ram.loc(q, n, coarse, conf) {
                 Ok(out) => {
                     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    (format!("{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}", json_esc_local(&out)), false)
+                    (
+                        format!(
+                            "{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}",
+                            json_esc_local(&out)
+                        ),
+                        false,
+                    )
                 }
-                Err(e) => (format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)), false),
+                Err(e) => (
+                    format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
+                    false,
+                ),
             }
         }
-        other => (format!("{{\"ok\":false,\"err\":\"unknown cmd: {}\"}}", json_esc_local(other)), false),
+        other => (
+            format!(
+                "{{\"ok\":false,\"err\":\"unknown cmd: {}\"}}",
+                json_esc_local(other)
+            ),
+            false,
+        ),
     }
 }
 
@@ -58,7 +96,10 @@ pub fn serve_stdio(idx_path: &Path) -> Result<(), String> {
         let Ok(l) = line else { break };
         let (resp, quit) = match super::catch_panic(|| handle_line(&mut ram, &l)) {
             Ok(v) => v,
-            Err(e) => (format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)), false),
+            Err(e) => (
+                format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
+                false,
+            ),
         };
         if !resp.is_empty() {
             let _ = writeln!(out, "{resp}");
@@ -83,11 +124,19 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
         .lines()
         .filter_map(|l| {
             let t = l.trim();
-            if t.is_empty() { return None; }
+            if t.is_empty() {
+                return None;
+            }
             let v = crate::json::parse(t).ok()?;
             let q = v.get("q")?.as_str()?.to_string();
-            let n = v.get("n").and_then(crate::json::Value::as_usize).unwrap_or(10);
-            let coarse = v.get("coarse").and_then(crate::json::Value::as_bool).unwrap_or(false);
+            let n = v
+                .get("n")
+                .and_then(crate::json::Value::as_usize)
+                .unwrap_or(10);
+            let coarse = v
+                .get("coarse")
+                .and_then(crate::json::Value::as_bool)
+                .unwrap_or(false);
             Some((q, n, coarse))
         })
         .collect();
@@ -95,15 +144,30 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
         let all = mb.as_slice();
         let n = &all[sp.ninv.0..sp.ninv.1];
         let h = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
-        (if n.is_empty() { None } else { Some(n) }, if h.is_empty() { None } else { Some(h) })
+        (
+            if n.is_empty() { None } else { Some(n) },
+            if h.is_empty() { None } else { Some(h) },
+        )
     } else {
         (
-            if ram.ninv_fallback.is_empty() { None } else { Some(ram.ninv_fallback.as_slice()) },
-            if ram.hist_fallback.is_empty() { None } else { Some(ram.hist_fallback.as_str()) },
+            if ram.ninv_fallback.is_empty() {
+                None
+            } else {
+                Some(ram.ninv_fallback.as_slice())
+            },
+            if ram.hist_fallback.is_empty() {
+                None
+            } else {
+                Some(ram.hist_fallback.as_str())
+            },
         )
     };
     let n_threads = threads.clamp(1, 16);
-    let chunk_size = if queries.is_empty() { 1 } else { queries.len().div_ceil(n_threads) };
+    let chunk_size = if queries.is_empty() {
+        1
+    } else {
+        queries.len().div_ceil(n_threads)
+    };
     let results: Vec<Vec<String>> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for chunk in queries.chunks(chunk_size) {
@@ -113,13 +177,20 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
                 for (q, n, coarse) in chunk {
                     let t0 = Instant::now();
                     let resp = match super::catch_panic(|| {
-                        tools::cmd_loc_ram(q, fg, inv, ninv_opt, hist_opt, &mut sc, *n, *coarse, false)
+                        tools::cmd_loc_ram(
+                            q, fg, inv, ninv_opt, hist_opt, &mut sc, *n, *coarse, false,
+                        )
                     }) {
                         Ok(Ok(out)) => {
                             let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                            format!("{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}", json_esc_local(&out))
+                            format!(
+                                "{{\"ok\":true,\"ms\":{ms:.3},\"out\":\"{}\"}}",
+                                json_esc_local(&out)
+                            )
                         }
-                        Ok(Err(e)) => format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
+                        Ok(Err(e)) => {
+                            format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e))
+                        }
                         Err(e) => format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
                     };
                     local.push(resp);
@@ -127,7 +198,10 @@ pub fn serve_batch_file(idx_path: &Path, batch_path: &Path, threads: usize) -> R
                 local
             }));
         }
-        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_default())
+            .collect()
     });
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -149,7 +223,9 @@ pub fn serve_unix(idx_path: &Path, sock_path: &Path, idle_sec: u64) -> Result<()
         let _ = fs::create_dir_all(parent);
     }
     let listener = UnixListener::bind(sock_path).map_err(|e| format!("bind:{e}"))?;
-    listener.set_nonblocking(true).map_err(|e| format!("nonblock:{e}"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("nonblock:{e}"))?;
     let mut last_active = Instant::now();
     let mut buf = String::new();
     loop {
@@ -158,11 +234,15 @@ pub fn serve_unix(idx_path: &Path, sock_path: &Path, idle_sec: u64) -> Result<()
                 last_active = Instant::now();
                 let _ = stream.set_nonblocking(false);
                 buf.clear();
-                let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("clone:{e}"))?);
+                let mut reader =
+                    BufReader::new(stream.try_clone().map_err(|e| format!("clone:{e}"))?);
                 if reader.read_line(&mut buf).is_ok() && !buf.is_empty() {
                     let (resp, quit) = match super::catch_panic(|| handle_line(&mut ram, &buf)) {
                         Ok(v) => v,
-                        Err(e) => (format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)), false),
+                        Err(e) => (
+                            format!("{{\"ok\":false,\"err\":\"{}\"}}", json_esc_local(&e)),
+                            false,
+                        ),
                     };
                     let _ = writeln!(stream, "{resp}");
                     let _ = stream.flush();
@@ -186,7 +266,13 @@ pub fn serve_unix(idx_path: &Path, sock_path: &Path, idle_sec: u64) -> Result<()
 
 /// Optional fast client path: send one JSONL `loc` request to a live Unix socket.
 #[cfg(unix)]
-pub fn try_query_daemon(idx_path: &Path, goal: &str, limit: usize, coarse: bool, conf: bool) -> Option<String> {
+pub fn try_query_daemon(
+    idx_path: &Path,
+    goal: &str,
+    limit: usize,
+    coarse: bool,
+    conf: bool,
+) -> Option<String> {
     use std::os::unix::net::UnixStream;
     let sp = sock_path_for(idx_path);
     if !sp.exists() {
@@ -203,9 +289,10 @@ pub fn try_query_daemon(idx_path: &Path, goal: &str, limit: usize, coarse: bool,
     stream.read_to_string(&mut resp).ok()?;
     let val = crate::json::parse(&resp).ok()?;
     if val.get("ok").and_then(crate::json::Value::as_bool) == Some(true) {
-        val.get("out").and_then(crate::json::Value::as_str).map(String::from)
+        val.get("out")
+            .and_then(crate::json::Value::as_str)
+            .map(String::from)
     } else {
         None
     }
 }
-

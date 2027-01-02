@@ -1,7 +1,7 @@
 use super::bundle::{bundle_path_for, write_bundle};
 use super::daemon::json_esc_local;
-use crate::session::{file_mtime_ns, SessionId, SessionManager, SessionState};
 use super::mcp_envelope::resolve_repo_path;
+use crate::session::{file_mtime_ns, SessionId, SessionManager, SessionState};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,10 @@ pub(super) fn ensure_mcp_idx(idx_path: &Path) -> Result<(), String> {
 
 pub(super) fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
     let Some(root) = infer_repo_root(idx_path) else {
-        return Err(format!("Index not ready at {}. Run `zincos b .` first.", idx_path.display()));
+        return Err(format!(
+            "Index not ready at {}. Run `zincos b .` first.",
+            idx_path.display()
+        ));
     };
     if !root.join(".git").exists() {
         return Err(format!(
@@ -70,7 +73,9 @@ pub(super) fn rebuild_mcp_idx(idx_path: &Path) -> Result<(), String> {
 
 /// Validate explicit `repo` argument if supplied.
 /// Returns `Ok(None)` when absent/null, `Ok(Some(canon_dir))` when valid, or `Err((is_invalid_param, msg))`.
-pub(super) fn parse_explicit_repo_arg(args: &crate::json::Value) -> Result<Option<PathBuf>, (bool, String)> {
+pub(super) fn parse_explicit_repo_arg(
+    args: &crate::json::Value,
+) -> Result<Option<PathBuf>, (bool, String)> {
     match args.get("repo") {
         None | Some(crate::json::Value::Null) => Ok(None),
         Some(crate::json::Value::Str(s)) if !s.trim().is_empty() => {
@@ -78,12 +83,18 @@ pub(super) fn parse_explicit_repo_arg(args: &crate::json::Value) -> Result<Optio
             let canon = crate::security::canonicalize_clean(&p)
                 .map_err(|_| (false, format!("repo root not found: {}", p.display())))?;
             if !canon.is_dir() {
-                return Err((false, format!("repo root is not a directory: {}", p.display())));
+                return Err((
+                    false,
+                    format!("repo root is not a directory: {}", p.display()),
+                ));
             }
             validate_mcp_repo_dir(&canon).map_err(|e| (false, e))?;
             Ok(Some(canon))
         }
-        Some(_) => Err((true, "invalid param 'repo': expected non-empty string".to_string())),
+        Some(_) => Err((
+            true,
+            "invalid param 'repo': expected non-empty string".to_string(),
+        )),
     }
 }
 
@@ -189,21 +200,36 @@ pub(super) fn req_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<&'a
     }
 }
 
-pub(super) fn opt_usize(args: &crate::json::Value, key: &str, default: usize) -> Result<usize, String> {
+pub(super) fn opt_usize(
+    args: &crate::json::Value,
+    key: &str,
+    default: usize,
+) -> Result<usize, String> {
     match args.get(key) {
         None | Some(crate::json::Value::Null) => Ok(default),
-        Some(v) => v.as_usize().ok_or_else(|| format!("invalid param '{key}': expected non-negative integer")),
+        Some(v) => v
+            .as_usize()
+            .ok_or_else(|| format!("invalid param '{key}': expected non-negative integer")),
     }
 }
 
-pub(super) fn opt_bool(args: &crate::json::Value, key: &str, default: bool) -> Result<bool, String> {
+pub(super) fn opt_bool(
+    args: &crate::json::Value,
+    key: &str,
+    default: bool,
+) -> Result<bool, String> {
     match args.get(key) {
         None | Some(crate::json::Value::Null) => Ok(default),
-        Some(v) => v.as_bool().ok_or_else(|| format!("invalid param '{key}': expected boolean")),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("invalid param '{key}': expected boolean")),
     }
 }
 
-pub(super) fn opt_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<Option<&'a str>, String> {
+pub(super) fn opt_str<'a>(
+    args: &'a crate::json::Value,
+    key: &str,
+) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None | Some(crate::json::Value::Null) => Ok(None),
         Some(crate::json::Value::Str(s)) => Ok(Some(s.as_str())),
@@ -213,10 +239,9 @@ pub(super) fn opt_str<'a>(args: &'a crate::json::Value, key: &str) -> Result<Opt
 
 pub(super) fn opt_exact(args: &crate::json::Value, q: &str) -> Result<bool, String> {
     match args.get("exact") {
-        None | Some(crate::json::Value::Null) => Ok(
-            crate::planner::plan_retrieval(q, 0, false).strategy
-                == crate::planner::QueryStrategy::ExactSymbol,
-        ),
+        None | Some(crate::json::Value::Null) => Ok(crate::planner::plan_retrieval(q, 0, false)
+            .strategy
+            == crate::planner::QueryStrategy::ExactSymbol),
         Some(v) => v
             .as_bool()
             .ok_or_else(|| "invalid param 'exact': expected boolean".to_string()),
@@ -309,14 +334,16 @@ pub(super) fn collect_output_paths(tool: &str, out: &str) -> Vec<String> {
             for line in out.lines() {
                 if line == "LOC:" {
                     in_loc = true;
-                } else if let Some(inner) =
-                    line.strip_prefix("SLICE (").and_then(|s| s.strip_suffix("):"))
+                } else if let Some(inner) = line
+                    .strip_prefix("SLICE (")
+                    .and_then(|s| s.strip_suffix("):"))
                 {
                     in_loc = false;
                     let file_s = inner.rsplit_once(':').map(|(f, _)| f).unwrap_or(inner);
                     push_unique(file_s);
-                } else if let Some(file_s) =
-                    line.strip_prefix("SIG (").and_then(|s| s.strip_suffix("):"))
+                } else if let Some(file_s) = line
+                    .strip_prefix("SIG (")
+                    .and_then(|s| s.strip_suffix("):"))
                 {
                     in_loc = false;
                     push_unique(file_s);
@@ -359,7 +386,11 @@ pub(super) fn collect_output_paths(tool: &str, out: &str) -> Vec<String> {
     seen
 }
 
-pub(super) fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> Vec<(String, Option<u128>)> {
+pub(super) fn collect_output_mtimes(
+    tool: &str,
+    out: &str,
+    repo_root: &Path,
+) -> Vec<(String, Option<u128>)> {
     collect_output_paths(tool, out)
         .into_iter()
         .map(|p| {
@@ -368,4 +399,3 @@ pub(super) fn collect_output_mtimes(tool: &str, out: &str, repo_root: &Path) -> 
         })
         .collect()
 }
-

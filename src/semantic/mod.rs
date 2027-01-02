@@ -662,14 +662,16 @@ fn build_graph_from_entries(repo_key: &str, entries: Vec<FileGraphEntry>) -> Sem
                 global_struct_vars: m.c_global_struct_vars,
             });
         } else if let Some(gf) = m.generic {
-            graph.cached_generic_meta.push(edges::CachedGenericFileMeta {
-                rel_path: m.rel_path,
-                lang: gf.lang,
-                imports: gf.imports,
-                inherits: gf.inherits,
-                type_bindings: gf.type_bindings,
-                calls: gf.calls,
-            });
+            graph
+                .cached_generic_meta
+                .push(edges::CachedGenericFileMeta {
+                    rel_path: m.rel_path,
+                    lang: gf.lang,
+                    imports: gf.imports,
+                    inherits: gf.inherits,
+                    type_bindings: gf.type_bindings,
+                    calls: gf.calls,
+                });
         } else {
             graph.cached_rust_meta.push(edges::CachedRustFileMeta {
                 rel_path: m.rel_path,
@@ -819,7 +821,11 @@ pub fn update_graph_incremental(
         let file_len = bytes.len() as u64;
         let content_hash = fnv1a_64(&bytes);
         let is_c = is_c_rel_path(&rel_path);
-        let glang = if is_c { None } else { detect_generic_lang(&rel_path) };
+        let glang = if is_c {
+            None
+        } else {
+            detect_generic_lang(&rel_path)
+        };
 
         if let Some((prev_key, prev_rec)) = prev_files.get_key_value(rel_path.as_str()) {
             seen_prev.insert(*prev_key);

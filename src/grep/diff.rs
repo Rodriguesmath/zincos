@@ -10,7 +10,11 @@ pub fn cmd_diff(extra_args: &[String]) -> Result<String, String> {
     let raw_str = String::from_utf8_lossy(&raw_out.stdout);
 
     let mut cmp_cmd = Command::new("git");
-    cmp_cmd.arg("diff").arg("-U1").arg("--no-color").args(extra_args);
+    cmp_cmd
+        .arg("diff")
+        .arg("-U1")
+        .arg("--no-color")
+        .args(extra_args);
     let cmp_out = cmp_cmd.output().map_err(|e| format!("git:{e}"))?;
     let cmp_str = String::from_utf8_lossy(&cmp_out.stdout);
 
@@ -57,4 +61,3 @@ pub fn cmd_diff(extra_args: &[String]) -> Result<String, String> {
     log_gain("d", raw_str.len(), out.len());
     Ok(out)
 }
-

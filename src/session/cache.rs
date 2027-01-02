@@ -124,4 +124,3 @@ impl CompositionalCache {
         (self.entries.len(), self.total_bytes, self.cache_hits)
     }
 }
-

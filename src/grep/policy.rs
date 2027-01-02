@@ -77,10 +77,7 @@ impl SkipStats {
         let plural = |n: usize| if n == 1 { "file" } else { "files" };
         match (self.unsearchable, self.secret) {
             (0, 0) => None,
-            (u, 0) => Some(format!(
-                "{u} {} skipped (unsupported extension)",
-                plural(u)
-            )),
+            (u, 0) => Some(format!("{u} {} skipped (unsupported extension)", plural(u))),
             (0, s) => Some(format!("{s} secret {} excluded", plural(s))),
             (u, s) => Some(format!(
                 "{u} {} skipped (unsupported extension); {s} secret {} excluded",

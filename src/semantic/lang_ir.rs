@@ -251,7 +251,11 @@ pub(crate) fn scan_calls_and_refs(
                 while prev > 0 && (bytes[prev - 1] == b' ' || bytes[prev - 1] == b'\t') {
                     prev -= 1;
                 }
-                let prev_ch = if prev > 0 { Some(bytes[prev - 1]) } else { None };
+                let prev_ch = if prev > 0 {
+                    Some(bytes[prev - 1])
+                } else {
+                    None
+                };
                 if matches!(prev_ch, Some(b'=' | b',' | b'('))
                     && bytes
                         .get(next)

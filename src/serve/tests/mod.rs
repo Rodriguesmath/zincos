@@ -1,12 +1,12 @@
 use super::*;
 
 mod bundle;
-mod tools_basic;
-mod tools_cache;
-mod sessions_managed;
-mod sessions_invalidation;
 mod lifecycle;
 mod security;
+mod sessions_invalidation;
+mod sessions_managed;
+mod tools_basic;
+mod tools_cache;
 
 pub(super) fn fresh_canon_dir(p: PathBuf) -> PathBuf {
     let _ = fs::remove_dir_all(&p);
@@ -36,7 +36,6 @@ pub(super) fn parse_envelope_from_mcp(resp: &str) -> crate::json::Value {
     crate::json::parse(text).expect("valid envelope json")
 }
 
-
 #[test]
 fn catch_panic_turns_handler_panics_into_error_text() {
     let ok = catch_panic(|| 7u8);
@@ -48,7 +47,10 @@ fn catch_panic_turns_handler_panics_into_error_text() {
 
 #[test]
 fn panic_response_keeps_the_request_id_so_the_client_does_not_hang() {
-    let resp = mcp::panic_response(r#"{"jsonrpc":"2.0","id":42,"method":"tools/call"}"#, "internal panic: x");
+    let resp = mcp::panic_response(
+        r#"{"jsonrpc":"2.0","id":42,"method":"tools/call"}"#,
+        "internal panic: x",
+    );
     assert!(resp.contains(r#""id":42"#), "lost request id: {resp}");
     assert!(resp.contains("-32603"), "wrong code: {resp}");
     assert!(resp.contains("internal panic: x"), "wrong message: {resp}");

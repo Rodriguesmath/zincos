@@ -1,4 +1,6 @@
-use super::{from_b36, read_varint, write_varint, Edge, FxHashMap, FxHashSet, Graph, Kind, Node, Op};
+use super::{
+    from_b36, read_varint, write_varint, Edge, FxHashMap, FxHashSet, Graph, Kind, Node, Op,
+};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -99,15 +101,29 @@ impl Graph {
             out.extend_from_slice(&pb[..pl]);
         }
         out.extend_from_slice(&kinds);
-        for &v in &path_ids { out.extend_from_slice(&v.to_le_bytes()); }
-        for &v in &lines { out.extend_from_slice(&v.to_le_bytes()); }
-        for &v in &name_offs { out.extend_from_slice(&v.to_le_bytes()); }
+        for &v in &path_ids {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &lines {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &name_offs {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         out.extend_from_slice(&name_bytes);
-        for &v in &out_off { out.extend_from_slice(&v.to_le_bytes()); }
-        for &v in &out_dst { out.extend_from_slice(&v.to_le_bytes()); }
+        for &v in &out_off {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &out_dst {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         out.extend_from_slice(&out_ops);
-        for &v in &in_off { out.extend_from_slice(&v.to_le_bytes()); }
-        for &v in &in_dst { out.extend_from_slice(&v.to_le_bytes()); }
+        for &v in &in_off {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for &v in &in_dst {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         atomic_write(path, &out)?;
 
         // Write compact node-level inverted index (`{idx}.ninv`) in ZINV2 format
@@ -134,15 +150,18 @@ impl Graph {
                 *tf_map.entry(exact_name.clone()).or_insert(0) += 4;
                 dl += 4;
             }
-            if is_file
-                && (exact_name == "__init__" || exact_name == "index" || exact_name == "mod") {
-                    if let Some((parent, _)) = node.path.rsplit_once('/') {
-                        let dir_name = parent.rsplit('/').next().unwrap_or(parent);
-                        toks.extend(crate::dsl::split_ident_tokens(dir_name));
-                    }
+            if is_file && (exact_name == "__init__" || exact_name == "index" || exact_name == "mod")
+            {
+                if let Some((parent, _)) = node.path.rsplit_once('/') {
+                    let dir_name = parent.rsplit('/').next().unwrap_or(parent);
+                    toks.extend(crate::dsl::split_ident_tokens(dir_name));
                 }
+            }
             for t in toks.iter() {
-                if t.len() >= 2 && !crate::dsl::is_q_stop(t.as_str()) && t.as_str() != exact_name.as_str() {
+                if t.len() >= 2
+                    && !crate::dsl::is_q_stop(t.as_str())
+                    && t.as_str() != exact_name.as_str()
+                {
                     *tf_map.entry(t.clone()).or_insert(0) += 1;
                     dl += 1;
                 }
@@ -163,7 +182,11 @@ impl Graph {
             }
         }
 
-        let avgdl = if n > 0 { total_dl as f32 / n as f32 } else { 1.0 };
+        let avgdl = if n > 0 {
+            total_dl as f32 / n as f32
+        } else {
+            1.0
+        };
         let mut terms: Vec<(&str, &Vec<(u32, u16)>)> = postings
             .iter()
             .filter(|(_, ps)| !ps.is_empty())
@@ -176,7 +199,9 @@ impl Graph {
         let mut post_buf = Vec::with_capacity(terms.len() * 10);
         for (term, ps) in &terms {
             let tb = term.as_bytes();
-            if tb.len() > 255 { continue; }
+            if tb.len() > 255 {
+                continue;
+            }
             term_offs.push(terms_buf.len() as u32);
             let p_off = post_buf.len() as u32;
             let mut prev = 0u32;
@@ -207,8 +232,12 @@ impl Graph {
         out.extend_from_slice(&dls_off.to_le_bytes());
         out.extend_from_slice(&tdir_off.to_le_bytes());
         out.extend_from_slice(&terms_off.to_le_bytes());
-        for &dl in &dls { out.extend_from_slice(&dl.to_le_bytes()); }
-        for &off in &term_offs { out.extend_from_slice(&off.to_le_bytes()); }
+        for &dl in &dls {
+            out.extend_from_slice(&dl.to_le_bytes());
+        }
+        for &off in &term_offs {
+            out.extend_from_slice(&off.to_le_bytes());
+        }
         out.extend_from_slice(&terms_buf);
         out.extend_from_slice(&post_buf);
         atomic_write(inv_path, &out)
@@ -254,7 +283,9 @@ impl Graph {
         }
         // Also match exact compound identifiers (e.g. BaseQueryCompiler -> basequerycompiler)
         for raw in goal.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-            if raw.len() >= 4 && (raw.contains('_') || raw.chars().skip(1).any(|c| c.is_ascii_uppercase())) {
+            if raw.len() >= 4
+                && (raw.contains('_') || raw.chars().skip(1).any(|c| c.is_ascii_uppercase()))
+            {
                 let low = raw.to_ascii_lowercase();
                 if !crate::dsl::is_q_stop(low.as_str()) {
                     *q_counts.entry(low).or_insert(0.0) += 1.25;
@@ -285,7 +316,9 @@ impl Graph {
                     }
                 }
             }
-            let Some((df_u, p_rel, p_len)) = found else { continue };
+            let Some((df_u, p_rel, p_len)) = found else {
+                continue;
+            };
             let df = df_u as f32;
             let idf = ((n_f - df + 0.5) / (df + 0.5) + 1.0).ln();
             let mut pos = postings_base + p_rel as usize;
@@ -293,16 +326,25 @@ impl Graph {
             let mut prev = 0u32;
             let mut first = true;
             while pos < end {
-                let Some(delta) = read_varint(data, &mut pos) else { break };
-                let Some(tf_u) = read_varint(data, &mut pos) else { break };
-                let nid = if first { first = false; delta } else { prev + delta };
+                let Some(delta) = read_varint(data, &mut pos) else {
+                    break;
+                };
+                let Some(tf_u) = read_varint(data, &mut pos) else {
+                    break;
+                };
+                let nid = if first {
+                    first = false;
+                    delta
+                } else {
+                    prev + delta
+                };
                 prev = nid;
                 let ni = nid as usize;
                 if ni < n {
                     let dl = u32_at(dls_off + ni * 4) as f32;
                     let tf = tf_u as f32;
-                    scores[ni] += q_mult * idf * (tf * (k1 + 1.0))
-                        / (tf + k1 * (1.0 - b + b * dl / avgdl));
+                    scores[ni] +=
+                        q_mult * idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avgdl));
                 }
             }
         }
@@ -317,7 +359,9 @@ impl Graph {
         if data.starts_with(b"Z2C\0") {
             let bad = || io::Error::new(io::ErrorKind::InvalidData, "corrupt Z2C index");
             let u32_at = |o: usize| -> io::Result<u32> {
-                Ok(u32::from_le_bytes(data.get(o..o + 4).ok_or_else(bad)?.try_into().unwrap()))
+                Ok(u32::from_le_bytes(
+                    data.get(o..o + 4).ok_or_else(bad)?.try_into().unwrap(),
+                ))
             };
             let n_nodes = u32_at(4)? as usize;
             let n_edges = u32_at(8)? as usize;
@@ -328,9 +372,12 @@ impl Graph {
             pos += n_paths.div_ceil(8); // noise bitset
             let mut paths = Vec::with_capacity(n_paths);
             for _ in 0..n_paths {
-                let pl = u16::from_le_bytes(data.get(pos..pos + 2).ok_or_else(bad)?.try_into().unwrap()) as usize;
+                let pl =
+                    u16::from_le_bytes(data.get(pos..pos + 2).ok_or_else(bad)?.try_into().unwrap())
+                        as usize;
                 pos += 2;
-                let s = std::str::from_utf8(data.get(pos..pos + pl).ok_or_else(bad)?).map_err(|_| bad())?;
+                let s = std::str::from_utf8(data.get(pos..pos + pl).ok_or_else(bad)?)
+                    .map_err(|_| bad())?;
                 pos += pl;
                 paths.push(s.to_string());
             }
@@ -346,16 +393,25 @@ impl Graph {
 
             let mut nodes = Vec::with_capacity(n_nodes);
             for i in 0..n_nodes {
-                let kind = Kind::from_char(*data.get(kinds_off + i).ok_or_else(bad)? as char).ok_or_else(bad)?;
+                let kind = Kind::from_char(*data.get(kinds_off + i).ok_or_else(bad)? as char)
+                    .ok_or_else(bad)?;
                 let pid = u32_at(pids_off + i * 4)? as usize;
                 let line = u32_at(lines_off + i * 4)?;
                 let ns = u32_at(noffs_off + i * 4)? as usize;
                 let ne = u32_at(noffs_off + (i + 1) * 4)? as usize;
-                let name = std::str::from_utf8(data.get(nbytes_off + ns..nbytes_off + ne).ok_or_else(bad)?)
-                    .map_err(|_| bad())?
-                    .to_string();
+                let name = std::str::from_utf8(
+                    data.get(nbytes_off + ns..nbytes_off + ne).ok_or_else(bad)?,
+                )
+                .map_err(|_| bad())?
+                .to_string();
                 let p = paths.get(pid).cloned().unwrap_or_default();
-                nodes.push(Node { id: i as u32, kind, name, path: p, line });
+                nodes.push(Node {
+                    id: i as u32,
+                    kind,
+                    name,
+                    path: p,
+                    line,
+                });
             }
             let mut edges = Vec::with_capacity(n_edges);
             let mut out_adj = Vec::with_capacity(n_nodes);
@@ -367,10 +423,17 @@ impl Graph {
                 let mut adj = Vec::with_capacity(oe - os);
                 for k in os..oe {
                     let dst = u32_at(out_dst_pos + k * 4)?;
-                    let op = Op::from_char(*data.get(out_ops_pos + k).ok_or_else(bad)? as char).ok_or_else(bad)?;
+                    let op = Op::from_char(*data.get(out_ops_pos + k).ok_or_else(bad)? as char)
+                        .ok_or_else(bad)?;
                     adj.push((op, dst));
-                    edges.push(Edge { src: i as u32, op, dst });
-                    if (dst as usize) < n_nodes { in_deg[dst as usize] += 1; }
+                    edges.push(Edge {
+                        src: i as u32,
+                        op,
+                        dst,
+                    });
+                    if (dst as usize) < n_nodes {
+                        in_deg[dst as usize] += 1;
+                    }
                 }
                 out_adj.push(adj);
             }
@@ -429,7 +492,13 @@ impl Graph {
                 let pid = read_varint(data, &mut pos).ok_or_else(bad)? as usize;
                 let line = read_varint(data, &mut pos).ok_or_else(bad)?;
                 let p = paths.get(pid).cloned().unwrap_or_default();
-                g.nodes.push(Node { id: id as u32, kind, name, path: p, line });
+                g.nodes.push(Node {
+                    id: id as u32,
+                    kind,
+                    name,
+                    path: p,
+                    line,
+                });
             }
             // Two-pass exact-capacity edge load (zero reallocs across 60k+ edges)
             let edges_start = pos;
@@ -473,7 +542,10 @@ impl Graph {
             .next()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "empty index"))?;
         if !header.starts_with("Z2 ") {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad index header (rebuild with zincos b)"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "bad index header (rebuild with zincos b)",
+            ));
         }
         let mut g = Graph::default();
         let mut in_edges = false;
@@ -484,7 +556,10 @@ impl Graph {
             }
             if !in_edges {
                 let mut parts = line.splitn(4, '\t');
-                let k = parts.next().and_then(|s| s.chars().next()).and_then(Kind::from_char);
+                let k = parts
+                    .next()
+                    .and_then(|s| s.chars().next())
+                    .and_then(Kind::from_char);
                 let name = parts.next();
                 let p = parts.next();
                 let ln = parts.next().and_then(|s| s.parse::<u32>().ok());
@@ -494,7 +569,10 @@ impl Graph {
             } else {
                 let mut parts = line.splitn(3, '\t');
                 let src = parts.next().and_then(from_b36);
-                let op = parts.next().and_then(|s| s.chars().next()).and_then(Op::from_char);
+                let op = parts
+                    .next()
+                    .and_then(|s| s.chars().next())
+                    .and_then(Op::from_char);
                 let dst = parts.next().and_then(from_b36);
                 if let (Some(s), Some(o), Some(d)) = (src, op, dst) {
                     g.add_edge(s, o, d);
@@ -503,7 +581,6 @@ impl Graph {
         }
         Ok(g)
     }
-
 }
 
 fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {

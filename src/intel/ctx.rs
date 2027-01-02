@@ -59,7 +59,8 @@ pub(super) fn decision_notes(path: &Path) -> Vec<String> {
     let mut notes = Vec::new();
     for (idx, line) in raw.lines().enumerate() {
         let t = line.trim();
-        if t.contains("TODO") || t.contains("FIXME") || t.contains("SAFETY") || t.contains("NOTE:") {
+        if t.contains("TODO") || t.contains("FIXME") || t.contains("SAFETY") || t.contains("NOTE:")
+        {
             let snip: String = t.chars().take(90).collect();
             notes.push(format!("L{}:{snip}", idx + 1));
             if notes.len() >= 2 {
@@ -86,14 +87,62 @@ pub(super) fn save_seen(path: &Path, seen: &HashSet<String>) {
 }
 
 const GENERIC_STDLIB_METHODS: &[&str] = &[
-    "new", "default", "clone", "fmt", "from", "into", "drop",
-    "get", "set", "insert", "remove", "delete", "clear", "push", "pop",
-    "len", "is_empty", "contains", "contains_key", "entry", "extend", "append",
-    "iter", "into_iter", "next", "map", "filter", "collect", "fold",
-    "keys", "values", "items", "sort", "sort_by", "retain", "truncate",
-    "read", "write", "flush", "open", "close", "seek",
-    "parse", "format", "to_string", "as_str", "as_ref", "as_mut",
-    "split", "join", "trim", "replace", "find", "count", "add", "update",
+    "new",
+    "default",
+    "clone",
+    "fmt",
+    "from",
+    "into",
+    "drop",
+    "get",
+    "set",
+    "insert",
+    "remove",
+    "delete",
+    "clear",
+    "push",
+    "pop",
+    "len",
+    "is_empty",
+    "contains",
+    "contains_key",
+    "entry",
+    "extend",
+    "append",
+    "iter",
+    "into_iter",
+    "next",
+    "map",
+    "filter",
+    "collect",
+    "fold",
+    "keys",
+    "values",
+    "items",
+    "sort",
+    "sort_by",
+    "retain",
+    "truncate",
+    "read",
+    "write",
+    "flush",
+    "open",
+    "close",
+    "seek",
+    "parse",
+    "format",
+    "to_string",
+    "as_str",
+    "as_ref",
+    "as_mut",
+    "split",
+    "join",
+    "trim",
+    "replace",
+    "find",
+    "count",
+    "add",
+    "update",
 ];
 
 fn snippet_calls_ident_kind(snippet: &str, ident: &str) -> (bool, bool) {
@@ -106,8 +155,8 @@ fn snippet_calls_ident_kind(snippet: &str, ident: &str) -> (bool, bool) {
     let mut any_call = false;
     while let Some(pos) = snippet[start..].find(ident) {
         let abs = start + pos;
-        let prev_ok = abs == 0
-            || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        let prev_ok =
+            abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
         let end = abs + pat.len();
         if prev_ok {
             // Skip declaration headers (`def ident(`, `fn ident(`, `function ident(`, `class ident(`).
@@ -162,10 +211,10 @@ pub(super) fn snippet_mentions_ident(snippet: &str, ident: &str) -> bool {
     while let Some(pos) = snippet[start..].find(ident) {
         let abs = start + pos;
         let end = abs + pat.len();
-        let prev_ok = abs == 0
-            || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
-        let next_ok = end >= bytes.len()
-            || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        let prev_ok =
+            abs == 0 || !(bytes[abs - 1].is_ascii_alphanumeric() || bytes[abs - 1] == b'_');
+        let next_ok =
+            end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
         if prev_ok && next_ok {
             return true;
         }
@@ -186,15 +235,21 @@ pub fn deps_for_snippet(
     let g = Graph::load(idx_path).ok()?;
     let norm_owned = file_path.to_string_lossy().replace('\\', "/");
     let norm = norm_owned.trim_start_matches("./");
-    let fnode = g
-        .nodes
-        .iter()
-        .find(|n| n.kind == Kind::File && (norm == n.path || norm.ends_with(&format!("/{}", n.path))))?;
+    let fnode = g.nodes.iter().find(|n| {
+        n.kind == Kind::File && (norm == n.path || norm.ends_with(&format!("/{}", n.path)))
+    })?;
     let repo_root = crate::security::infer_repo_root(idx_path);
     let snip_range = snippet.and_then(snippet_line_range);
     let snip_body = snippet.map(|s| s.split_once('\n').map(|(_, rest)| rest).unwrap_or(s));
-    let seen_path = idx_path.parent().unwrap_or(Path::new(".zincos")).join("seen.txt");
-    let mut session_seen = if use_seen { load_seen(&seen_path) } else { HashSet::new() };
+    let seen_path = idx_path
+        .parent()
+        .unwrap_or(Path::new(".zincos"))
+        .join("seen.txt");
+    let mut session_seen = if use_seen {
+        load_seen(&seen_path)
+    } else {
+        HashSet::new()
+    };
     let imported_paths: HashSet<&str> = g.out_adj[fnode.id as usize]
         .iter()
         .filter(|&&(op, _)| op == Op::Import)
@@ -282,7 +337,12 @@ pub fn deps_for_snippet(
 
 /// CoCoMIC-style cross-file callee signatures for an extracted file.
 #[allow(dead_code)]
-pub fn deps_for_file(file_path: &Path, idx_path: &Path, limit: usize, use_seen: bool) -> Option<String> {
+pub fn deps_for_file(
+    file_path: &Path,
+    idx_path: &Path,
+    limit: usize,
+    use_seen: bool,
+) -> Option<String> {
     deps_for_snippet(file_path, None, idx_path, limit, use_seen)
 }
 
@@ -307,7 +367,16 @@ pub fn project_targets(root: &Path) -> Vec<String> {
         for line in mk.lines() {
             if let Some((name, _)) = line.split_once(':') {
                 let t = name.trim();
-                if matches!(t, "test" | "check" | "lint" | "build" | "format" | "frontend-test" | "backend-test") {
+                if matches!(
+                    t,
+                    "test"
+                        | "check"
+                        | "lint"
+                        | "build"
+                        | "format"
+                        | "frontend-test"
+                        | "backend-test"
+                ) {
                     tgts.push(format!("make {t}"));
                 }
             }
@@ -347,9 +416,10 @@ pub fn project_targets(root: &Path) -> Vec<String> {
         tgts.push("cargo test".to_string());
     }
     if (root.join("pyproject.toml").is_file() || root.join("backend/pyproject.toml").is_file())
-        && !tgts.iter().any(|x| x.contains("test")) {
-            tgts.push("pytest".to_string());
-        }
+        && !tgts.iter().any(|x| x.contains("test"))
+    {
+        tgts.push("pytest".to_string());
+    }
     tgts.truncate(4);
     tgts
 }
@@ -357,7 +427,9 @@ pub fn project_targets(root: &Path) -> Vec<String> {
 /// Extract query terms from a free-form draft/plan on stdin (Draft-Driven Recall).
 pub fn draft_query_from_stdin() -> Result<String, String> {
     let mut buf = String::new();
-    io::stdin().read_to_string(&mut buf).map_err(|e| format!("stdin:{e}"))?;
+    io::stdin()
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("stdin:{e}"))?;
     let mut toks = Vec::new();
     let mut seen = HashSet::new();
     for raw_tok in split_ident_tokens(&buf) {
@@ -408,14 +480,20 @@ pub fn cmd_ctx_from_bytes(
         if node.kind == Kind::File {
             file_id_map.insert(node.path.clone(), node.id);
         } else {
-            file_syms
-                .entry(node.path.clone())
-                .or_default()
-                .push((node.id, node.line, node.kind.as_char(), node.name.clone()));
+            file_syms.entry(node.path.clone()).or_default().push((
+                node.id,
+                node.line,
+                node.kind.as_char(),
+                node.name.clone(),
+            ));
         }
     }
     let mut ranked: Vec<(String, f32)> = file_score.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
     ranked.truncate(6);
     let ordered = u_shape_order(ranked);
 
@@ -496,7 +574,11 @@ pub fn cmd_ctx_from_bytes(
         out.push_str(&format!("TGT:{}\n", tgts.join(" | ")));
     }
     // REPOREASON aggregation summary line
-    out.push_str(&format!("AGG: {}f {}c {}t\n", shown_files, caller_set.len(), test_set.len()));
+    out.push_str(&format!(
+        "AGG: {}f {}c {}t\n",
+        shown_files,
+        caller_set.len(),
+        test_set.len()
+    ));
     Ok(out)
 }
-

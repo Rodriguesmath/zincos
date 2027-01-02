@@ -38,7 +38,11 @@ Prefer `zincos` to cut token usage:\n\
 pub(crate) fn extract_json_str(line: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     let pos = line.find(&needle)?;
-    let rest = line[pos + needle.len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let rest = line[pos + needle.len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
     let mut out = String::new();
     let mut chars = rest.chars();
     while let Some(c) = chars.next() {
@@ -62,9 +66,19 @@ pub(crate) fn extract_json_str(line: &str, key: &str) -> Option<String> {
 
 pub(crate) fn extract_json_arr(line: &str, key: &str) -> Vec<String> {
     let needle = format!("\"{key}\"");
-    let Some(pos) = line.find(&needle) else { return Vec::new() };
-    let Some(rest) = line[pos + needle.len()..].trim_start().strip_prefix(':').map(str::trim_start) else { return Vec::new() };
-    let Some(inner) = rest.strip_prefix('[').and_then(|s| s.split(']').next()) else { return Vec::new() };
+    let Some(pos) = line.find(&needle) else {
+        return Vec::new();
+    };
+    let Some(rest) = line[pos + needle.len()..]
+        .trim_start()
+        .strip_prefix(':')
+        .map(str::trim_start)
+    else {
+        return Vec::new();
+    };
+    let Some(inner) = rest.strip_prefix('[').and_then(|s| s.split(']').next()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     let mut cur = inner;
     while let Some(s) = cur.find('"') {
@@ -77,7 +91,8 @@ pub(crate) fn extract_json_arr(line: &str, key: &str) -> Vec<String> {
 }
 
 pub(crate) fn cmd_eval(cases_path: &Path, idx_path: &Path) -> Result<String, String> {
-    let raw = fs::read_to_string(cases_path).map_err(|e| format!("read {}: {e}", cases_path.display()))?;
+    let raw = fs::read_to_string(cases_path)
+        .map_err(|e| format!("read {}: {e}", cases_path.display()))?;
     let opts = tools::LocOpts::default();
     let (mut n, mut a1, mut a5, mut a10) = (0usize, 0usize, 0usize, 0usize);
     let (mut mrr, mut tot_ms) = (0.0f64, 0.0f64);
@@ -86,7 +101,9 @@ pub(crate) fn cmd_eval(cases_path: &Path, idx_path: &Path) -> Result<String, Str
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        let Some(q) = extract_json_str(t, "q") else { continue };
+        let Some(q) = extract_json_str(t, "q") else {
+            continue;
+        };
         let gold = extract_json_arr(t, "gold");
         if gold.is_empty() {
             continue;
@@ -94,13 +111,23 @@ pub(crate) fn cmd_eval(cases_path: &Path, idx_path: &Path) -> Result<String, Str
         let t0 = Instant::now();
         let out = tools::cmd_loc(&q, idx_path, 10, true, &opts)?;
         tot_ms += t0.elapsed().as_secs_f64() * 1000.0;
-        let preds: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty() && *l != "0hit").collect();
+        let preds: Vec<&str> = out
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && *l != "0hit")
+            .collect();
         n += 1;
         if let Some(pos) = preds.iter().position(|p| gold.iter().any(|g| g == p)) {
             let rank = pos + 1;
-            if rank <= 1 { a1 += 1; }
-            if rank <= 5 { a5 += 1; }
-            if rank <= 10 { a10 += 1; }
+            if rank <= 1 {
+                a1 += 1;
+            }
+            if rank <= 5 {
+                a5 += 1;
+            }
+            if rank <= 10 {
+                a10 += 1;
+            }
             mrr += 1.0 / rank as f64;
         }
     }
@@ -317,4 +344,3 @@ pub(crate) fn print_help() {
          zincos s [-i idx] [--json] | gain                      stats / token savings"
     );
 }
-

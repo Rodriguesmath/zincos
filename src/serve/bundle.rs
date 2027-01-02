@@ -113,7 +113,10 @@ pub fn parse_bundle_spans(data: &[u8]) -> Option<BundleSpans> {
 /// Nível 3: zero-dependency read-only Unix `mmap` with safe `Vec<u8>` fallback.
 pub enum MappedBuf {
     #[cfg(unix)]
-    Mmap { ptr: *mut u8, len: usize },
+    Mmap {
+        ptr: *mut u8,
+        len: usize,
+    },
     Owned(Vec<u8>),
 }
 
@@ -309,8 +312,10 @@ impl RamIndex {
             self.mtime = mtime;
             return Ok(());
         }
-        let ninv_fallback = fs::read(format!("{}.ninv", self.idx_path.display())).unwrap_or_default();
-        let hist_fallback = fs::read_to_string(format!("{}.hist", self.idx_path.display())).unwrap_or_default();
+        let ninv_fallback =
+            fs::read(format!("{}.ninv", self.idx_path.display())).unwrap_or_default();
+        let hist_fallback =
+            fs::read_to_string(format!("{}.hist", self.idx_path.display())).unwrap_or_default();
         let scratch = tools::RamScratch::new(fg.n_nodes(), fg.paths.len(), inv.n_files);
         self.ram_scratch = Some(scratch);
         self.bundle = None;
@@ -328,12 +333,27 @@ impl RamIndex {
         Ok(())
     }
 
-    pub fn loc(&mut self, goal: &str, limit: usize, coarse: bool, conf: bool) -> Result<String, String> {
-        let opts = LocOpts { conf, ..Default::default() };
+    pub fn loc(
+        &mut self,
+        goal: &str,
+        limit: usize,
+        coarse: bool,
+        conf: bool,
+    ) -> Result<String, String> {
+        let opts = LocOpts {
+            conf,
+            ..Default::default()
+        };
         self.loc_with_opts(goal, limit, coarse, &opts)
     }
 
-    pub fn loc_with_opts(&mut self, goal: &str, limit: usize, coarse: bool, opts: &LocOpts) -> Result<String, String> {
+    pub fn loc_with_opts(
+        &mut self,
+        goal: &str,
+        limit: usize,
+        coarse: bool,
+        opts: &LocOpts,
+    ) -> Result<String, String> {
         self.check_reload()?;
         self.queries += 1;
         let conf = opts.conf;
@@ -343,16 +363,29 @@ impl RamIndex {
             return Ok(hit.clone());
         }
         let res = if !opts.exact {
-            if let (Some(ref fg), Some(ref inv), Some(ref mut sc)) = (&self.ram_fg, &self.ram_inv, &mut self.ram_scratch) {
+            if let (Some(ref fg), Some(ref inv), Some(ref mut sc)) =
+                (&self.ram_fg, &self.ram_inv, &mut self.ram_scratch)
+            {
                 let (ninv_opt, hist_opt) = if let Some((ref mb, sp)) = self.bundle {
                     let all = mb.as_slice();
                     let n = &all[sp.ninv.0..sp.ninv.1];
                     let h = std::str::from_utf8(&all[sp.hist.0..sp.hist.1]).unwrap_or("");
-                    (if n.is_empty() { None } else { Some(n) }, if h.is_empty() { None } else { Some(h) })
+                    (
+                        if n.is_empty() { None } else { Some(n) },
+                        if h.is_empty() { None } else { Some(h) },
+                    )
                 } else {
                     (
-                        if self.ninv_fallback.is_empty() { None } else { Some(self.ninv_fallback.as_slice()) },
-                        if self.hist_fallback.is_empty() { None } else { Some(self.hist_fallback.as_str()) },
+                        if self.ninv_fallback.is_empty() {
+                            None
+                        } else {
+                            Some(self.ninv_fallback.as_slice())
+                        },
+                        if self.hist_fallback.is_empty() {
+                            None
+                        } else {
+                            Some(self.hist_fallback.as_str())
+                        },
                     )
                 };
                 tools::cmd_loc_ram(goal, fg, inv, ninv_opt, hist_opt, sc, limit, coarse, conf)?
@@ -367,7 +400,11 @@ impl RamIndex {
                     raw_idx,
                     if inv.is_empty() { None } else { Some(inv) },
                     if ninv.is_empty() { None } else { Some(ninv) },
-                    if hist_s.is_empty() { None } else { Some(hist_s) },
+                    if hist_s.is_empty() {
+                        None
+                    } else {
+                        Some(hist_s)
+                    },
                     limit,
                     coarse,
                     opts,
@@ -376,9 +413,21 @@ impl RamIndex {
                 tools::cmd_loc_mem(
                     goal,
                     &self.idx_fallback,
-                    if self.inv_fallback.is_empty() { None } else { Some(self.inv_fallback.as_slice()) },
-                    if self.ninv_fallback.is_empty() { None } else { Some(self.ninv_fallback.as_slice()) },
-                    if self.hist_fallback.is_empty() { None } else { Some(self.hist_fallback.as_str()) },
+                    if self.inv_fallback.is_empty() {
+                        None
+                    } else {
+                        Some(self.inv_fallback.as_slice())
+                    },
+                    if self.ninv_fallback.is_empty() {
+                        None
+                    } else {
+                        Some(self.ninv_fallback.as_slice())
+                    },
+                    if self.hist_fallback.is_empty() {
+                        None
+                    } else {
+                        Some(self.hist_fallback.as_str())
+                    },
                     limit,
                     coarse,
                     opts,
@@ -395,7 +444,11 @@ impl RamIndex {
                 raw_idx,
                 if inv.is_empty() { None } else { Some(inv) },
                 if ninv.is_empty() { None } else { Some(ninv) },
-                if hist_s.is_empty() { None } else { Some(hist_s) },
+                if hist_s.is_empty() {
+                    None
+                } else {
+                    Some(hist_s)
+                },
                 limit,
                 coarse,
                 opts,
@@ -404,9 +457,21 @@ impl RamIndex {
             tools::cmd_loc_mem(
                 goal,
                 &self.idx_fallback,
-                if self.inv_fallback.is_empty() { None } else { Some(self.inv_fallback.as_slice()) },
-                if self.ninv_fallback.is_empty() { None } else { Some(self.ninv_fallback.as_slice()) },
-                if self.hist_fallback.is_empty() { None } else { Some(self.hist_fallback.as_str()) },
+                if self.inv_fallback.is_empty() {
+                    None
+                } else {
+                    Some(self.inv_fallback.as_slice())
+                },
+                if self.ninv_fallback.is_empty() {
+                    None
+                } else {
+                    Some(self.ninv_fallback.as_slice())
+                },
+                if self.hist_fallback.is_empty() {
+                    None
+                } else {
+                    Some(self.hist_fallback.as_str())
+                },
                 limit,
                 coarse,
                 opts,
@@ -426,7 +491,11 @@ impl RamIndex {
     pub(crate) fn idx_bytes(&self) -> Option<&[u8]> {
         if let Some((ref mb, sp)) = self.bundle {
             let s = &mb.as_slice()[sp.idx.0..sp.idx.1];
-            if s.is_empty() { None } else { Some(s) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
         } else if self.idx_fallback.is_empty() {
             None
         } else {
@@ -437,7 +506,11 @@ impl RamIndex {
     pub(crate) fn hist_str(&self) -> Option<&str> {
         if let Some((ref mb, sp)) = self.bundle {
             let h = std::str::from_utf8(&mb.as_slice()[sp.hist.0..sp.hist.1]).unwrap_or("");
-            if h.is_empty() { None } else { Some(h) }
+            if h.is_empty() {
+                None
+            } else {
+                Some(h)
+            }
         } else if self.hist_fallback.is_empty() {
             None
         } else {
@@ -446,10 +519,19 @@ impl RamIndex {
     }
 
     pub fn stats_json(&self) -> String {
-        let mode = if self.bundle.is_some() { "zbnd1_mmap" } else { "ram_sidecars" };
+        let mode = if self.bundle.is_some() {
+            "zbnd1_mmap"
+        } else {
+            "ram_sidecars"
+        };
         let bytes = match &self.bundle {
             Some((mb, _)) => mb.as_slice().len(),
-            None => self.idx_fallback.len() + self.inv_fallback.len() + self.ninv_fallback.len() + self.hist_fallback.len(),
+            None => {
+                self.idx_fallback.len()
+                    + self.inv_fallback.len()
+                    + self.ninv_fallback.len()
+                    + self.hist_fallback.len()
+            }
         };
         format!(
             "{{\"ok\":true,\"mode\":\"{mode}\",\"bytes\":{bytes},\"queries\":{},\"cache_hits\":{},\"reloads\":{},\"generation\":{}}}",
@@ -457,7 +539,6 @@ impl RamIndex {
         )
     }
 }
-
 
 pub(super) struct RamPool {
     pub(super) slots: Vec<RamIndex>,
@@ -479,7 +560,11 @@ impl RamPool {
         self.slots.iter_mut().find(|r| r.idx_path == key)
     }
 
-    pub(super) fn get_or_load(&mut self, idx_path: &Path, initial_gen: u64) -> Result<&mut RamIndex, String> {
+    pub(super) fn get_or_load(
+        &mut self,
+        idx_path: &Path,
+        initial_gen: u64,
+    ) -> Result<&mut RamIndex, String> {
         let key = crate::security::normalize_path_key(idx_path);
         if let Some(pos) = self.slots.iter().position(|r| r.idx_path == key) {
             if pos + 1 < self.slots.len() {
@@ -565,4 +650,3 @@ impl RamStore for RamPool {
         self.slots.len()
     }
 }
-

@@ -161,7 +161,6 @@ impl Graph {
             in_dst,
         })
     }
-
 }
 
 /// Reusable scratch arena for zero-alloc Forward Push PPR with touched-set clearing (FORA+/SpeedPPR style).
@@ -268,7 +267,11 @@ impl OwnedFastLoc {
 
     #[inline]
     pub fn is_noise(&self, i: usize) -> bool {
-        self.kinds[i] == b'm' || *self.path_noise.get(self.path_ids[i] as usize).unwrap_or(&false)
+        self.kinds[i] == b'm'
+            || *self
+                .path_noise
+                .get(self.path_ids[i] as usize)
+                .unwrap_or(&false)
     }
 
     #[inline]
@@ -370,7 +373,11 @@ impl<'a> FastLocGraph<'a> {
 
     #[inline]
     pub fn is_noise(&self, i: usize) -> bool {
-        self.kinds[i] == b'm' || *self.path_noise.get(self.path_ids[i] as usize).unwrap_or(&false)
+        self.kinds[i] == b'm'
+            || *self
+                .path_noise
+                .get(self.path_ids[i] as usize)
+                .unwrap_or(&false)
     }
 
     #[inline]
@@ -469,4 +476,3 @@ pub fn from_b36(s: &str) -> Option<u32> {
     }
     u32::from_str_radix(s, 36).ok()
 }
-

@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
-
     let base = fresh_canon_dir(std::env::temp_dir().join(format!(
         "zincos_mcp_context_delta_envelope_{}",
         std::process::id()
@@ -180,7 +179,10 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
     .unwrap();
     let brief_env = parse_envelope_from_mcp(&brief_resp);
     assert_eq!(brief_env.get("mode").and_then(|v| v.as_str()), Some("full"));
-    assert_eq!(brief_env.get("sequence").and_then(|v| v.as_usize()), Some(1));
+    assert_eq!(
+        brief_env.get("sequence").and_then(|v| v.as_usize()),
+        Some(1)
+    );
     assert_eq!(
         brief_env.get("scope").and_then(|v| v.as_str()),
         Some("task1")
@@ -240,8 +242,7 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
         ext_repeat_env.get("sequence").and_then(|v| v.as_usize()),
         Some(4)
     );
-    let crate::json::Value::Arr(ext_repeat_added) =
-        ext_repeat_env.get("added").expect("added")
+    let crate::json::Value::Arr(ext_repeat_added) = ext_repeat_env.get("added").expect("added")
     else {
         panic!("expected added array");
     };
@@ -258,10 +259,9 @@ fn mcp_context_delta_envelope_turns_resync_and_failed_extract() {
 
 #[test]
 fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
-        "zincos_mcp_reload_resync_{}",
-        std::process::id()
-    )));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_reload_resync_{}", std::process::id())),
+    );
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -365,10 +365,9 @@ fn mcp_reload_generation_bump_forces_full_resync_even_with_valid_ack_seq() {
 
 #[test]
 fn mcp_corrupt_bundle_reload_marks_resync_without_advancing_seq_and_recovers() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
-        "zincos_mcp_corrupt_resync_{}",
-        std::process::id()
-    )));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_corrupt_resync_{}", std::process::id())),
+    );
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -613,7 +612,10 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         ),
     )
     .unwrap();
-    assert!(text_cached.contains("0 new, 1 cached, 0 stale"), "got: {text_cached}");
+    assert!(
+        text_cached.contains("0 new, 1 cached, 0 stale"),
+        "got: {text_cached}"
+    );
 
     fs::remove_file(&alpha_path).unwrap();
     let text_deleted = mcp_handle_line(
@@ -626,8 +628,10 @@ fn mcp_file_modification_and_deletion_invalidates_cached_evidence_deterministica
         ),
     )
     .unwrap();
-    assert!(text_deleted.contains("0 cached, 1 stale"), "got: {text_deleted}");
+    assert!(
+        text_deleted.contains("0 cached, 1 stale"),
+        "got: {text_deleted}"
+    );
 
     let _ = fs::remove_dir_all(&base);
 }
-

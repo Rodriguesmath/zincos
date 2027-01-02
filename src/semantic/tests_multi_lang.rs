@@ -72,10 +72,7 @@ fn multi_lang_semantic_graph_covers_ten_languages_and_incremental_equals_full() 
     );
 
     // Kotlin: class + fun
-    dir.write(
-        "kt/Auth.kt",
-        "class AuthService {\n  fun login() {}\n}\n",
-    );
+    dir.write("kt/Auth.kt", "class AuthService {\n  fun login() {}\n}\n");
 
     // PHP: class + method
     dir.write(
@@ -102,20 +99,28 @@ fn multi_lang_semantic_graph_covers_ten_languages_and_incremental_equals_full() 
     );
 
     let full = build_graph_full(&dir.0, "ml_repo").expect("build full");
-    assert!(full.validate().is_ok(), "validate failed: {:?}", full.validate().err());
+    assert!(
+        full.validate().is_ok(),
+        "validate failed: {:?}",
+        full.validate().err()
+    );
     full.table.verify_no_collisions().expect("zero collisions");
 
     // Verify Python typed method call resolved
     let py_impact = query_sem_impact(&full, "SafetyGate.audit", &SemImpactOpts::default())
         .expect("SafetyGate.audit");
     assert!(
-        py_impact.edges.iter().any(|e| e.relation == "method_call" && e.source.contains("run_all")),
+        py_impact
+            .edges
+            .iter()
+            .any(|e| e.relation == "method_call" && e.source.contains("run_all")),
         "expected run_all -> SafetyGate.audit, got: {:?}",
         py_impact.edges
     );
 
     // Verify TS interface implements + call
-    let ts_rel = query_relations(&full, "WebGreeter", &RelationsOpts::default()).expect("WebGreeter");
+    let ts_rel =
+        query_relations(&full, "WebGreeter", &RelationsOpts::default()).expect("WebGreeter");
     assert!(
         ts_rel.edges.iter().any(|e| e.relation == "implements"),
         "expected WebGreeter implements Greeter: {:?}",
@@ -131,15 +136,28 @@ fn multi_lang_semantic_graph_covers_ten_languages_and_incremental_equals_full() 
 
     // Verify all other 8 languages indexed their key symbols and relations
     for sym in [
-        "Server", "Handle", "SqlStore", "Worker", "AuthService", "OrderService",
-        "MailWorker", "LiveClient", "AudioEngine",
+        "Server",
+        "Handle",
+        "SqlStore",
+        "Worker",
+        "AuthService",
+        "OrderService",
+        "MailWorker",
+        "LiveClient",
+        "AudioEngine",
     ] {
         assert!(
-            full.table.symbols.iter().any(|s| full.table.str(s.name) == sym),
+            full.table
+                .symbols
+                .iter()
+                .any(|s| full.table.str(s.name) == sym),
             "missing symbol {sym}"
         );
     }
-    assert!(full.edges.iter().any(|e| e.relation == EdgeKind::Implements));
+    assert!(full
+        .edges
+        .iter()
+        .any(|e| e.relation == EdgeKind::Implements));
 
     // Verify determinism & incremental == full byte-for-byte
     let b1 = encode_graph(&full);
@@ -167,21 +185,35 @@ fn purist_regressions_py_docstring_go_struct_lit_cpp_out_of_line() {
     );
     let g = build_graph_full(&dir.0, "purist").expect("build full");
     assert!(
-        !g.table.symbols.iter().any(|s| g.table.str(s.name) == "fake_in_docstring"),
+        !g.table
+            .symbols
+            .iter()
+            .any(|s| g.table.str(s.name) == "fake_in_docstring"),
         "docstring fake def leaked into symbols"
     );
-    assert!(g.table.symbols.iter().any(|s| g.table.str(s.name) == "real_fn"));
+    assert!(g
+        .table
+        .symbols
+        .iter()
+        .any(|s| g.table.str(s.name) == "real_fn"));
 
     let go_imp = query_sem_impact(&g, "Srv.Run", &SemImpactOpts::default()).expect("Srv.Run");
     assert!(
-        go_imp.edges.iter().any(|e| e.source.contains("Start") && e.relation == "method_call"),
+        go_imp
+            .edges
+            .iter()
+            .any(|e| e.source.contains("Start") && e.relation == "method_call"),
         "expected Start -> Srv.Run, got: {:?}",
         go_imp.edges
     );
 
     let cpp_imp = query_sem_impact(&g, "helper", &SemImpactOpts::default()).expect("helper");
     assert!(
-        cpp_imp.edges.iter().any(|e| e.source.contains("Engine::fn::init") || e.source.contains("Engine::impl_method::init")),
+        cpp_imp
+            .edges
+            .iter()
+            .any(|e| e.source.contains("Engine::fn::init")
+                || e.source.contains("Engine::impl_method::init")),
         "expected Engine::init -> helper, got: {:?}",
         cpp_imp.edges
     );

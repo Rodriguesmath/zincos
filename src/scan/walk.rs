@@ -16,11 +16,17 @@ pub(super) fn collect_scan_candidates(
     ignored: &[String],
     out: &mut Vec<(String, String, std::path::PathBuf, Lang)>,
 ) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     let local_ignored: Vec<String>;
     let eff_ignored: &[String] = if dir != root && dir.join(".gitignore").is_file() {
         let mut merged = ignored.to_vec();
-        let dir_rel = dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().replace('\\', "/");
+        let dir_rel = dir
+            .strip_prefix(root)
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .replace('\\', "/");
         for pat in load_simple_gitignore(dir) {
             if pat.contains('/') {
                 merged.push(format!("{dir_rel}/{pat}"));
@@ -38,25 +44,41 @@ pub(super) fn collect_scan_candidates(
     for entry in entries.flatten() {
         let Ok(ft) = entry.file_type() else { continue };
         let p = entry.path();
-        let Some(name) = p.file_name().and_then(|s| s.to_str()) else { continue };
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
         if ft.is_dir() {
             if SKIP_DIRS.contains(&name) || name.starts_with('.') || is_venv_dir(&p) {
                 continue;
             }
             if has_ig {
-                let rel_s = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                let rel_s = p
+                    .strip_prefix(root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 if is_gitignored(eff_ignored, name, &rel_s) {
                     continue;
                 }
             }
             subdirs.push(p);
         } else if ft.is_file() {
-            let Some(lang) = detect_lang(&p) else { continue };
-            let rel_s = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            let Some(lang) = detect_lang(&p) else {
+                continue;
+            };
+            let rel_s = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
             if has_ig && is_gitignored(eff_ignored, name, &rel_s) {
                 continue;
             }
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
             out.push((rel_s, stem, p, lang));
         }
     }
@@ -167,13 +189,19 @@ pub(super) fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Opt
                 continue;
             }
             if eff_trim.starts_with("typedef ")
-                && (eff_trim.contains("struct") || eff_trim.contains("enum") || eff_trim.contains("union"))
+                && (eff_trim.contains("struct")
+                    || eff_trim.contains("enum")
+                    || eff_trim.contains("union"))
                 && !eff_trim.ends_with(';')
             {
                 let mut opens = 0usize;
                 let mut closes = 0usize;
                 for b in eff_trim.bytes() {
-                    if b == b'{' { opens += 1; } else if b == b'}' { closes += 1; }
+                    if b == b'{' {
+                        opens += 1;
+                    } else if b == b'}' {
+                        closes += 1;
+                    }
                 }
                 c_typedef_depth = opens.saturating_sub(closes);
                 c_typedef_start = line_no;
@@ -205,7 +233,9 @@ pub(super) fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Opt
             if depth_before == 0 {
                 if let Some((kind, name, is_export)) = extract_def(eff_line, lang) {
                     defs.push((line_no, kind, name.clone(), is_export));
-                    if kind == Kind::Class && (eff_trim.starts_with("class ") || eff_trim.starts_with("struct ")) {
+                    if kind == Kind::Class
+                        && (eff_trim.starts_with("class ") || eff_trim.starts_with("struct "))
+                    {
                         if eff_trim.contains('{') {
                             cur_cpp_class = Some((name, depth_before));
                         } else if !eff_trim.ends_with(';') {
@@ -226,13 +256,20 @@ pub(super) fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Opt
                 skip_next_rs_fn = true;
                 continue;
             }
-            if rs_cfg_test_pending && !lt.is_empty() && !lt.starts_with("//") && !lt.starts_with("#[") {
+            if rs_cfg_test_pending
+                && !lt.is_empty()
+                && !lt.starts_with("//")
+                && !lt.starts_with("#[")
+            {
                 rs_cfg_test_pending = false;
                 if lt.starts_with("mod ") || lt.starts_with("pub mod ") {
                     break;
                 }
             }
-            if lt.starts_with("#[test]") || lt.starts_with("#[tokio::test") || lt.starts_with("#[async_std::test") {
+            if lt.starts_with("#[test]")
+                || lt.starts_with("#[tokio::test")
+                || lt.starts_with("#[async_std::test")
+            {
                 skip_next_rs_fn = true;
                 continue;
             }
@@ -241,7 +278,11 @@ pub(super) fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Opt
             if in_go_type_block {
                 if lt == ")" || lt.starts_with(')') {
                     in_go_type_block = false;
-                } else if !lt.is_empty() && !lt.starts_with("//") && !line.starts_with("\t\t") && !line.starts_with("        ") {
+                } else if !lt.is_empty()
+                    && !lt.starts_with("//")
+                    && !line.starts_with("\t\t")
+                    && !line.starts_with("        ")
+                {
                     if let Some(n) = take_ident(lt) {
                         let k = if lt.contains("struct") || lt.contains("interface") {
                             Kind::Class
@@ -352,4 +393,3 @@ pub(super) fn walk(
         });
     }
 }
-

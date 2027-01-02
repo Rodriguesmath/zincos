@@ -38,13 +38,7 @@ pub(crate) fn is_sensitive_secret_file(name: &str) -> bool {
     }
     if matches!(
         low.as_str(),
-        ".npmrc"
-            | ".pypirc"
-            | ".netrc"
-            | "id_rsa"
-            | "id_ed25519"
-            | "id_ecdsa"
-            | "credentials.json"
+        ".npmrc" | ".pypirc" | ".netrc" | "id_rsa" | "id_ed25519" | "id_ecdsa" | "credentials.json"
     ) {
         return true;
     }
@@ -276,7 +270,8 @@ pub(crate) fn validate_mcp_repo_dir(canon: &Path) -> Result<(), String> {
             canon.display()
         ));
     }
-    let tmp = canonicalize_clean(std::env::temp_dir().as_path()).unwrap_or_else(|_| std::env::temp_dir());
+    let tmp =
+        canonicalize_clean(std::env::temp_dir().as_path()).unwrap_or_else(|_| std::env::temp_dir());
     if canon != tmp && canon.starts_with(&tmp) {
         return Ok(());
     }
@@ -308,7 +303,10 @@ pub(crate) fn resolve_contained_target(
     base_dir: &Path,
     raw_target: &Path,
 ) -> Result<(PathBuf, String), String> {
-    let raw_fname = raw_target.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let raw_fname = raw_target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
     if is_sensitive_secret_file(raw_fname) {
         return Err(format!(
             "access to sensitive secret file is excluded: {}",
@@ -375,8 +373,8 @@ pub fn resolve_search_repo_root(
     targets: &[PathBuf],
 ) -> Result<PathBuf, String> {
     let resolved = if let Some(repo) = explicit_repo {
-        let canon = canonicalize_clean(repo)
-            .map_err(|_| format!("path not found: {}", repo.display()))?;
+        let canon =
+            canonicalize_clean(repo).map_err(|_| format!("path not found: {}", repo.display()))?;
         if is_forbidden_system_path(&canon) {
             return Err(format!(
                 "access to system directory is excluded: {}",
@@ -444,7 +442,8 @@ pub fn resolve_search_repo_root(
     } else if let Some(found) = find_repo_root_ancestry(base_dir) {
         canonicalize_clean(&found).unwrap_or(found)
     } else {
-        canonicalize_clean(base_dir).map_err(|_| format!("path not found: {}", base_dir.display()))?
+        canonicalize_clean(base_dir)
+            .map_err(|_| format!("path not found: {}", base_dir.display()))?
     };
 
     if is_forbidden_system_path(&resolved) {
@@ -464,7 +463,10 @@ pub fn resolve_search_repo_root(
 ///   absolute paths belonging to another repository).
 /// - Outside any repository, permits ordinary user directories (e.g. `~/scratch`, `/tmp/...`).
 pub fn validate_cli_path(cwd: &Path, raw_target: &Path) -> Result<PathBuf, String> {
-    let fname = raw_target.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let fname = raw_target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
     if is_sensitive_secret_file(fname) {
         return Err(format!(
             "access to sensitive secret file is excluded: {}",
@@ -531,10 +533,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "zincos_sec_{tag}_{}_{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("zincos_sec_{tag}_{}_{nanos}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -654,7 +654,10 @@ mod tests {
         fs::write(&mt_path, manifest).unwrap();
 
         let canon_repo = canonicalize_clean(&repo).unwrap();
-        assert_eq!(infer_repo_root(&ext_idx).as_deref(), Some(canon_repo.as_path()));
+        assert_eq!(
+            infer_repo_root(&ext_idx).as_deref(),
+            Some(canon_repo.as_path())
+        );
 
         let brief = crate::tools::cmd_brief(
             "real_repo_marker_fn",
@@ -685,7 +688,11 @@ mod tests {
         fs::create_dir_all(repo.join(".git/hooks")).unwrap();
         fs::create_dir_all(repo.join(".git/zincos")).unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
-        fs::write(repo.join(".git/hooks/pre-commit"), "#!/bin/sh\nSECRET_HOOK_TOKEN\n").unwrap();
+        fs::write(
+            repo.join(".git/hooks/pre-commit"),
+            "#!/bin/sh\nSECRET_HOOK_TOKEN\n",
+        )
+        .unwrap();
         fs::write(repo.join("src/ok.rs"), "pub fn ok() {}\n").unwrap();
 
         // 1. Symlink to `.git/hooks` inside repo MUST NOT be traversed by grep, find, or map.
@@ -700,23 +707,42 @@ mod tests {
                 &crate::grep::GrepOpts::default(),
             )
             .unwrap();
-            assert_eq!(g_res.hits, 0, "grep traversed symlink into .git/hooks: {}", g_res.out);
+            assert_eq!(
+                g_res.hits, 0,
+                "grep traversed symlink into .git/hooks: {}",
+                g_res.out
+            );
 
             let f_res = crate::grep::cmd_find_in_repo_with_opts(
                 &repo,
                 &repo,
                 "pre-commit",
                 &[PathBuf::from(".")],
-                &crate::grep::FindOpts { hidden: true, ..Default::default() },
+                &crate::grep::FindOpts {
+                    hidden: true,
+                    ..Default::default()
+                },
             )
             .unwrap();
-            assert_eq!(f_res.hits, 0, "find traversed symlink into .git/hooks: {}", f_res.out);
+            assert_eq!(
+                f_res.hits, 0,
+                "find traversed symlink into .git/hooks: {}",
+                f_res.out
+            );
         }
 
         // 2. Crafted `#zincos-root=/etc` in external `.mtimes` MUST be ignored; in-repo `.git/zincos/idx` cannot be hijacked.
         let ext_idx = base.join("evil.idx");
-        fs::write(base.join("evil.idx.mtimes"), "#zincos-schema=v1.6.2\n#zincos-root=/etc\n").unwrap();
-        assert_eq!(infer_repo_root(&ext_idx), None, "#zincos-root=/etc must be rejected");
+        fs::write(
+            base.join("evil.idx.mtimes"),
+            "#zincos-schema=v1.6.2\n#zincos-root=/etc\n",
+        )
+        .unwrap();
+        assert_eq!(
+            infer_repo_root(&ext_idx),
+            None,
+            "#zincos-root=/etc must be rejected"
+        );
 
         let in_repo_idx = repo.join(".git/zincos/idx");
         fs::write(
@@ -732,7 +758,10 @@ mod tests {
 
         // 3. Bare /tmp and /tmp/<multi_repo_ws> MUST be rejected by validate_mcp_repo_dir.
         let canon_tmp = canonicalize_clean(std::env::temp_dir().as_path()).unwrap();
-        assert!(validate_mcp_repo_dir(&canon_tmp).is_err(), "bare /tmp must be rejected");
+        assert!(
+            validate_mcp_repo_dir(&canon_tmp).is_err(),
+            "bare /tmp must be rejected"
+        );
         let canon_base = canonicalize_clean(&base).unwrap();
         assert!(
             validate_mcp_repo_dir(&canon_base).is_err(),
@@ -748,4 +777,3 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 }
-

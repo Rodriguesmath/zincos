@@ -146,12 +146,16 @@ fn session_state_index_identity_isolation_between_repos() {
     session.set_repo_identity("repo_a", 5, fp_a2);
     assert_eq!(session.repo_generation("repo_a"), 5);
     assert_eq!(
-        session.repo_identity("repo_a").map(|id| id.content_fingerprint),
+        session
+            .repo_identity("repo_a")
+            .map(|id| id.content_fingerprint),
         Some(fp_a2)
     );
     assert_eq!(session.repo_generation("repo_b"), 9);
     assert_eq!(
-        session.repo_identity("repo_b").map(|id| id.content_fingerprint),
+        session
+            .repo_identity("repo_b")
+            .map(|id| id.content_fingerprint),
         Some(fp_b)
     );
 }
@@ -208,7 +212,10 @@ fn session_manager_monotonic_ids_never_reuse_closed_or_expired() {
 
     // Close s2 and expire s1; subsequent opens must strictly advance past s3.
     mgr.close(s2).unwrap();
-    assert_eq!(mgr.get_mut(s1, 111).unwrap_err(), SessionLookupError::Expired(1));
+    assert_eq!(
+        mgr.get_mut(s1, 111).unwrap_err(),
+        SessionLookupError::Expired(1)
+    );
 
     let s4 = mgr.open(Some(10), 111);
     let s5 = mgr.open(Some(10), 111);
@@ -228,7 +235,10 @@ fn session_manager_unknown_expired_and_eviction() {
         mgr.get_mut(SessionId(99), 10).unwrap_err(),
         SessionLookupError::Unknown(99)
     );
-    assert_eq!(mgr.close(SessionId(99)), Err(SessionLookupError::Unknown(99)));
+    assert_eq!(
+        mgr.close(SessionId(99)),
+        Err(SessionLookupError::Unknown(99))
+    );
     assert_eq!(
         SessionLookupError::Unknown(99).to_string(),
         "unknown session: 99"
@@ -566,4 +576,3 @@ fn session_manager_concurrent_threads_isolation_and_bounds() {
     );
     assert!(m2.total_evicted > 0);
 }
-

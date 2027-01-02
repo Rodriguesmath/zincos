@@ -81,7 +81,11 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
         Err(e) => return Some(mcp_error("null", -32700, &format!("Parse error: {e}"))),
     };
     if val.as_obj().is_none() {
-        return Some(mcp_error("null", -32600, "Invalid Request: expected JSON object"));
+        return Some(mcp_error(
+            "null",
+            -32600,
+            "Invalid Request: expected JSON object",
+        ));
     }
     if val.get("id").is_none() && val.get("method").is_none() {
         return Some(mcp_error("null", -32600, "Invalid Request: missing method"));
@@ -91,7 +95,11 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
         return Some(mcp_error("null", -32600, "Invalid Request: bad id type"));
     };
     let Some(method) = val.get("method").and_then(crate::json::Value::as_str) else {
-        return Some(mcp_error(&id, -32600, "Invalid Request: missing method string"));
+        return Some(mcp_error(
+            &id,
+            -32600,
+            "Invalid Request: missing method string",
+        ));
     };
 
     match method {
@@ -100,10 +108,17 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
             env!("CARGO_PKG_VERSION")
         )),
         "ping" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)),
-        "tools/list" => Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{}}}"#, mcp_tools_list_json())),
+        "tools/list" => Some(format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{}}}"#,
+            mcp_tools_list_json()
+        )),
         "tools/call" => {
             let Some(params) = val.get("params") else {
-                return Some(mcp_error(&id, -32602, "Invalid params: missing params object"));
+                return Some(mcp_error(
+                    &id,
+                    -32602,
+                    "Invalid params: missing params object",
+                ));
             };
             let Some(tool) = params.get("name").and_then(crate::json::Value::as_str) else {
                 return Some(mcp_error(&id, -32602, "Invalid params: missing tool name"));
@@ -112,11 +127,22 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
             let args = match params.get("arguments") {
                 None | Some(crate::json::Value::Null) => &empty_obj,
                 Some(a) if a.as_obj().is_some() => a,
-                Some(_) => return Some(mcp_error(&id, -32602, "Invalid params: arguments must be an object")),
+                Some(_) => {
+                    return Some(mcp_error(
+                        &id,
+                        -32602,
+                        "Invalid params: arguments must be an object",
+                    ))
+                }
             };
             if tool == "zincos_session" {
                 return session_cmd::handle_session_tool(
-                    &id, args, ram, mgr, default_session, idx_path,
+                    &id,
+                    args,
+                    ram,
+                    mgr,
+                    default_session,
+                    idx_path,
                 );
             }
             let mut target_idx = idx_path.to_path_buf();
@@ -174,11 +200,15 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                     extract_chunks: &mut extract_chunks,
                 };
                 match tool {
-                    "zincos_brief" | "zincos_loc" | "zincos_ctx" | "zincos_impact"
-                    | "zincos_counterfactual" | "zincos_temporal" | "zincos_relations"
-                    | "zincos_explain" | "zincos_sem_impact" => {
-                        tools_graph::handle_graph_tool(tool, &mut ctx)
-                    }
+                    "zincos_brief"
+                    | "zincos_loc"
+                    | "zincos_ctx"
+                    | "zincos_impact"
+                    | "zincos_counterfactual"
+                    | "zincos_temporal"
+                    | "zincos_relations"
+                    | "zincos_explain"
+                    | "zincos_sem_impact" => tools_graph::handle_graph_tool(tool, &mut ctx),
                     "zincos_sig" | "zincos_extract" | "zincos_anchor" => {
                         tools_files::handle_file_tool(tool, &mut ctx)
                     }
@@ -214,7 +244,11 @@ pub(super) fn mcp_handle_line_store<S: RamStore>(
                 Err(e) => mcp_tool_result(&id, &e, true),
             })
         }
-        _ => Some(mcp_error(&id, -32601, &format!("Method not found: {method}"))),
+        _ => Some(mcp_error(
+            &id,
+            -32601,
+            &format!("Method not found: {method}"),
+        )),
     }
 }
 
@@ -255,4 +289,3 @@ pub fn serve_mcp(idx_path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-

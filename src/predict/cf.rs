@@ -1,6 +1,6 @@
 use super::{
-    is_test_path, normalize_rel, parse_hist_cochanges, path_matches_suffix,
-    CounterfactualReport, RiskLevel, MAX_BFS_VISITED,
+    is_test_path, normalize_rel, parse_hist_cochanges, path_matches_suffix, CounterfactualReport,
+    RiskLevel, MAX_BFS_VISITED,
 };
 use crate::graph::{FxHashMap, FxHashSet, Kind, OwnedFastLoc};
 use std::collections::VecDeque;
@@ -89,7 +89,8 @@ fn match_target_nodes(fg: &OwnedFastLoc, target: &str) -> (Vec<usize>, FxHashSet
         if !matched_pids.is_empty() {
             let mut nodes = Vec::new();
             for u in 0..fg.n_nodes() {
-                if fg.kinds[u] != heading_kind && matched_pids.contains(&(fg.path_ids[u] as usize)) {
+                if fg.kinds[u] != heading_kind && matched_pids.contains(&(fg.path_ids[u] as usize))
+                {
                     nodes.push(u);
                 }
             }
@@ -101,7 +102,14 @@ fn match_target_nodes(fg: &OwnedFastLoc, target: &str) -> (Vec<usize>, FxHashSet
     let raw_sym = sym_part_from_file_spec.unwrap_or(t);
     let (qual_opt, sym_query) = if let Some((q, s)) = raw_sym.rsplit_once("::") {
         let q_last = q.rsplit("::").next().unwrap_or(q).trim();
-        (if q_last.is_empty() { None } else { Some(q_last) }, s.trim())
+        (
+            if q_last.is_empty() {
+                None
+            } else {
+                Some(q_last)
+            },
+            s.trim(),
+        )
     } else if !raw_sym.contains('/') {
         if let Some((q, s)) = raw_sym.rsplit_once('.') {
             let q_last = q.rsplit('.').next().unwrap_or(q).trim();
@@ -454,7 +462,8 @@ impl CounterfactualReport {
     pub fn format_report_with_hint(&self, has_sem_index: bool) -> String {
         let mut out = self.format_report();
         if self.has_sem_lang_target
-            && (has_sem_index || (self.direct_callers.is_empty() && self.transitive_callers.is_empty()))
+            && (has_sem_index
+                || (self.direct_callers.is_empty() && self.transitive_callers.is_empty()))
         {
             out.push_str(&format!(
                 "\nSEMANTIC_HINT: run `zincos sem-impact {}` for dyn Trait / C fn-ptr edges",
@@ -464,4 +473,3 @@ impl CounterfactualReport {
         out
     }
 }
-

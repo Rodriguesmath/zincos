@@ -128,7 +128,10 @@ fn has_code_file_extension(query: &str) -> bool {
     const EXTS: [&str; 4] = [".rs", ".go", ".ts", ".py"];
     for raw in query.split_whitespace() {
         let trimmed = raw.trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\'' | '`')
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '"' | '\'' | '`'
+            )
         });
         let path_part = trimmed.split(':').next().unwrap_or(trimmed);
         let lower = path_part.to_ascii_lowercase();
@@ -164,8 +167,7 @@ fn is_camel_case_ident(tok: &str) -> bool {
 
 /// Evaluates retrieval confidence from tool output and an optional `zconf=...` header line.
 pub fn assess_uncertainty(output: &str, zconf_line: Option<&str>) -> UncertaintyReport {
-    let has_zero_hit =
-        output.trim().is_empty() || output.lines().any(|line| line.trim() == "0hit");
+    let has_zero_hit = output.trim().is_empty() || output.lines().any(|line| line.trim() == "0hit");
 
     let parsed_zconf = zconf_line
         .and_then(parse_zconf_line)
@@ -208,8 +210,7 @@ pub fn assess_uncertainty(output: &str, zconf_line: Option<&str>) -> Uncertainty
         gaps.push("no_exact_term_match");
     }
 
-    let low_bm25 = (has_zconf && top_score < 0.96)
-        || (has_low_conf_marker && !has_zero_term_match);
+    let low_bm25 = (has_zconf && top_score < 0.96) || (has_low_conf_marker && !has_zero_term_match);
     if low_bm25 {
         gaps.push("low_bm25_score");
     }
@@ -280,7 +281,10 @@ fn parse_low_conf_top(line: &str) -> Option<f32> {
     if num_end == 0 {
         return None;
     }
-    rest[..num_end].parse::<f32>().ok().filter(|v| v.is_finite())
+    rest[..num_end]
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
 }
 
 #[cfg(test)]

@@ -4,7 +4,9 @@ use super::*;
 fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
     let mut ram = None;
     let mut session = SessionState::new("mcp-test");
-    let work_dir = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_proto_dir_{}", std::process::id())));
+    let work_dir = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_proto_dir_{}", std::process::id())),
+    );
     fs::create_dir_all(&work_dir).unwrap();
     let fake_idx_buf = work_dir.join(".zincos/idx");
     let fake_idx = fake_idx_buf.as_path();
@@ -13,17 +15,58 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
         &mut session,
         fake_idx,
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
-    ).unwrap();
-    assert!(init.contains("\"protocolVersion\":\"2024-11-05\"") && init.contains("\"statefulContext\"") && init.contains("\"id\":1"));
-    assert!(mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
-    let list = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"#).unwrap();
-    assert!(list.contains("zincos_loc") && list.contains("zincos_sig") && list.contains("zincos_extract") && list.contains("\"delta\"") && list.contains("\"id\":\"abc\""));
-    let ping = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#).unwrap();
+    )
+    .unwrap();
+    assert!(
+        init.contains("\"protocolVersion\":\"2024-11-05\"")
+            && init.contains("\"statefulContext\"")
+            && init.contains("\"id\":1")
+    );
+    assert!(mcp_handle_line(
+        &mut ram,
+        &mut session,
+        fake_idx,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#
+    )
+    .is_none());
+    let list = mcp_handle_line(
+        &mut ram,
+        &mut session,
+        fake_idx,
+        r#"{"jsonrpc":"2.0","id":"abc","method":"tools/list"}"#,
+    )
+    .unwrap();
+    assert!(
+        list.contains("zincos_loc")
+            && list.contains("zincos_sig")
+            && list.contains("zincos_extract")
+            && list.contains("\"delta\"")
+            && list.contains("\"id\":\"abc\"")
+    );
+    let ping = mcp_handle_line(
+        &mut ram,
+        &mut session,
+        fake_idx,
+        r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+    )
+    .unwrap();
     assert!(ping.contains("\"result\":{}"));
-    let unkn = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#).unwrap();
+    let unkn = mcp_handle_line(
+        &mut ram,
+        &mut session,
+        fake_idx,
+        r#"{"jsonrpc":"2.0","id":3,"method":"bogus"}"#,
+    )
+    .unwrap();
     assert!(unkn.contains("-32601"));
     // Parse error (-32700)
-    let perr = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"{"jsonrpc":"2.0", broken"#).unwrap();
+    let perr = mcp_handle_line(
+        &mut ram,
+        &mut session,
+        fake_idx,
+        r#"{"jsonrpc":"2.0", broken"#,
+    )
+    .unwrap();
     assert!(perr.contains("-32700"), "got: {perr}");
     // Invalid request (-32600)
     let ireq = mcp_handle_line(&mut ram, &mut session, fake_idx, r#"[1, 2, 3]"#).unwrap();
@@ -51,7 +94,10 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
         fake_idx,
         r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"arguments":{"query":"{\"name\":\"fake\"} \u00e9","n":5},"name":"zincos_loc"}}"#,
     ).unwrap();
-    assert!(nested.contains("\"isError\":true") && nested.contains("zincos b "), "got: {nested}");
+    assert!(
+        nested.contains("\"isError\":true") && nested.contains("zincos b "),
+        "got: {nested}"
+    );
 
     // zincos_extract: missing spec (-32602) and valid file:symbol + file:a-b extraction
     let ex_missing = mcp_handle_line(
@@ -62,7 +108,11 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
     ).unwrap();
     assert!(ex_missing.contains("-32602"), "got: {ex_missing}");
     let ex_tmp = work_dir.join(format!("zincos_mcp_ex_{}.py", std::process::id()));
-    fs::write(&ex_tmp, "def alpha():\n    return 1\n\ndef beta(x):\n    y = x + 2\n    return y\n").unwrap();
+    fs::write(
+        &ex_tmp,
+        "def alpha():\n    return 1\n\ndef beta(x):\n    y = x + 2\n    return y\n",
+    )
+    .unwrap();
     let ex_sym = mcp_handle_line(
         &mut ram,
         &mut session,
@@ -72,7 +122,12 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
             jpath(&ex_tmp)
         ),
     ).unwrap();
-    assert!(ex_sym.contains("\"isError\":false") && ex_sym.contains("def beta") && !ex_sym.contains("def alpha"), "got: {ex_sym}");
+    assert!(
+        ex_sym.contains("\"isError\":false")
+            && ex_sym.contains("def beta")
+            && !ex_sym.contains("def alpha"),
+        "got: {ex_sym}"
+    );
     let ex_batch = mcp_handle_line(
         &mut ram,
         &mut session,
@@ -82,7 +137,12 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
             jpath(&ex_tmp)
         ),
     ).unwrap();
-    assert!(ex_batch.contains("\"isError\":false") && ex_batch.contains("def alpha") && ex_batch.contains("def beta"), "got: {ex_batch}");
+    assert!(
+        ex_batch.contains("\"isError\":false")
+            && ex_batch.contains("def alpha")
+            && ex_batch.contains("def beta"),
+        "got: {ex_batch}"
+    );
     // Partial success in batch specs: valid symbol still returned alongside error line
     let ex_partial = mcp_handle_line(
         &mut ram,
@@ -93,11 +153,18 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
             jpath(&ex_tmp)
         ),
     ).unwrap();
-    assert!(ex_partial.contains("\"isError\":false") && ex_partial.contains("def beta") && ex_partial.contains("E:"), "got: {ex_partial}");
+    assert!(
+        ex_partial.contains("\"isError\":false")
+            && ex_partial.contains("def beta")
+            && ex_partial.contains("E:"),
+        "got: {ex_partial}"
+    );
     let _ = fs::remove_file(&ex_tmp);
 
     // Stale RamIndex auto-rebuild in zincos_loc when a brand-new symbol is added to a git repo
-    let stale_tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_stale_{}", std::process::id())));
+    let stale_tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_stale_{}", std::process::id())),
+    );
     fs::create_dir_all(stale_tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(stale_tmp.join("src")).unwrap();
     fs::write(stale_tmp.join("src/old.rs"), "pub fn old_marker() {}\n").unwrap();
@@ -105,7 +172,11 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
     rebuild_mcp_idx(&stale_idx).unwrap();
     let mut live_ram = Some(RamIndex::load(&stale_idx).unwrap());
     let mut stale_session = SessionState::new("stale-test");
-    fs::write(stale_tmp.join("src/new.rs"), "pub fn brand_new_mcp_symbol() -> u32 { 7 }\n").unwrap();
+    fs::write(
+        stale_tmp.join("src/new.rs"),
+        "pub fn brand_new_mcp_symbol() -> u32 { 7 }\n",
+    )
+    .unwrap();
     let loc_fresh = mcp_handle_line(
         &mut live_ram,
         &mut stale_session,
@@ -115,13 +186,18 @@ fn mcp_jsonrpc_protocol_and_fuzz_cases_work() {
             jpath(&stale_tmp)
         ),
     ).unwrap();
-    assert!(loc_fresh.contains("\"isError\":false") && loc_fresh.contains("src/new.rs"), "got: {loc_fresh}");
+    assert!(
+        loc_fresh.contains("\"isError\":false") && loc_fresh.contains("src/new.rs"),
+        "got: {loc_fresh}"
+    );
     let _ = fs::remove_dir_all(&stale_tmp);
 }
 
 #[test]
 fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_delta_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_delta_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     let auth_file = tmp.join("src/auth.rs");
@@ -130,8 +206,16 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         "pub fn verify_session_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
     )
     .unwrap();
-    fs::write(tmp.join("src/db.rs"), "pub fn query_rows(sql: &str) -> usize { sql.len() }\n").unwrap();
-    fs::write(tmp.join("src/router.rs"), "pub fn dispatch_route(path: &str) -> bool { !path.is_empty() }\n").unwrap();
+    fs::write(
+        tmp.join("src/db.rs"),
+        "pub fn query_rows(sql: &str) -> usize { sql.len() }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/router.rs"),
+        "pub fn dispatch_route(path: &str) -> bool { !path.is_empty() }\n",
+    )
+    .unwrap();
     let idx = tmp.join(".git/zincos/idx");
     rebuild_mcp_idx(&idx).unwrap();
 
@@ -149,7 +233,10 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(loc_raw.contains("src/auth.rs") && !loc_raw.contains("[delta:"), "got: {loc_raw}");
+    assert!(
+        loc_raw.contains("src/auth.rs") && !loc_raw.contains("[delta:"),
+        "got: {loc_raw}"
+    );
     assert_eq!(session.ledger.summary().queries_count, 1);
 
     // Turn 1: zincos_loc delta=true -> new > 0, cached = 0
@@ -163,7 +250,11 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(loc_t1.contains("src/auth.rs") && loc_t1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"), "got: {loc_t1}");
+    assert!(
+        loc_t1.contains("src/auth.rs")
+            && loc_t1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"),
+        "got: {loc_t1}"
+    );
 
     // Turn 2: zincos_loc delta=true -> new = 0, cached > 0, file line omitted
     let loc_t2 = mcp_handle_line(
@@ -176,7 +267,11 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(!loc_t2.contains("src/auth.rs") && loc_t2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 | saved="), "got: {loc_t2}");
+    assert!(
+        !loc_t2.contains("src/auth.rs")
+            && loc_t2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 | saved="),
+        "got: {loc_t2}"
+    );
     assert!(loc_t2.len() < loc_t1.len());
 
     // Turn 1: zincos_extract delta=true -> new > 0, cached = 0
@@ -190,7 +285,12 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(ex_t1.contains("verify_session_token") && ex_t1.contains("!tok.is_empty()") && ex_t1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"), "got: {ex_t1}");
+    assert!(
+        ex_t1.contains("verify_session_token")
+            && ex_t1.contains("!tok.is_empty()")
+            && ex_t1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"),
+        "got: {ex_t1}"
+    );
 
     // Turn 2: zincos_extract delta=true -> new = 0, cached > 0, body omitted
     let ex_t2 = mcp_handle_line(
@@ -203,7 +303,11 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(!ex_t2.contains("!tok.is_empty()") && ex_t2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 | saved="), "got: {ex_t2}");
+    assert!(
+        !ex_t2.contains("!tok.is_empty()")
+            && ex_t2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 | saved="),
+        "got: {ex_t2}"
+    );
     assert!(ex_t2.len() < ex_t1.len());
 
     // Modify file on disk -> invalidates both zincos_loc and zincos_extract (stale > 0) and delivers new content
@@ -224,7 +328,11 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(loc_t3.contains("src/auth.rs") && loc_t3.contains("[delta: 0 new, 0 cached, 1 stale | gen="), "got: {loc_t3}");
+    assert!(
+        loc_t3.contains("src/auth.rs")
+            && loc_t3.contains("[delta: 0 new, 0 cached, 1 stale | gen="),
+        "got: {loc_t3}"
+    );
 
     let ex_t3 = mcp_handle_line(
         &mut ram,
@@ -236,7 +344,11 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(ex_t3.contains("tok.len() > 4") && ex_t3.contains("[delta: 0 new, 0 cached, 1 stale | gen="), "got: {ex_t3}");
+    assert!(
+        ex_t3.contains("tok.len() > 4")
+            && ex_t3.contains("[delta: 0 new, 0 cached, 1 stale | gen="),
+        "got: {ex_t3}"
+    );
 
     // Brief and ctx delta multi-turn check
     let br_t1 = mcp_handle_line(
@@ -249,7 +361,10 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(br_t1.contains("LOC:") && br_t1.contains("cached, 0 stale | gen="), "got: {br_t1}");
+    assert!(
+        br_t1.contains("LOC:") && br_t1.contains("cached, 0 stale | gen="),
+        "got: {br_t1}"
+    );
     let br_t2 = mcp_handle_line(
         &mut ram,
         &mut session,
@@ -260,7 +375,10 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(!br_t2.contains("LOC:") && br_t2.contains("[delta: 0 new,") && br_t2.len() < br_t1.len(), "got: {br_t2}");
+    assert!(
+        !br_t2.contains("LOC:") && br_t2.contains("[delta: 0 new,") && br_t2.len() < br_t1.len(),
+        "got: {br_t2}"
+    );
 
     let ctx_t1 = mcp_handle_line(
         &mut ram,
@@ -272,7 +390,10 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(ctx_t1.contains("@ src/auth.rs") && ctx_t1.contains("[delta: 3 new, 0 cached, 0 stale"), "got: {ctx_t1}");
+    assert!(
+        ctx_t1.contains("@ src/auth.rs") && ctx_t1.contains("[delta: 3 new, 0 cached, 0 stale"),
+        "got: {ctx_t1}"
+    );
     let ctx_t2 = mcp_handle_line(
         &mut ram,
         &mut session,
@@ -283,19 +404,36 @@ fn mcp_delta_loc_and_extract_multiturn_and_invalidation() {
         ),
     )
     .unwrap();
-    assert!(!ctx_t2.contains("@ src/auth.rs") && ctx_t2.contains("[delta: 0 new, 3 cached, 0 stale"), "got: {ctx_t2}");
+    assert!(
+        !ctx_t2.contains("@ src/auth.rs") && ctx_t2.contains("[delta: 0 new, 3 cached, 0 stale"),
+        "got: {ctx_t2}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn mcp_delta_loc_rebuild_bumps_generation_and_invalidates_cached() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_delta_gen_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_delta_gen_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
-    fs::write(tmp.join("src/a.rs"), "pub fn stable_alpha_fn() -> u32 { 1 }\n").unwrap();
-    fs::write(tmp.join("src/db.rs"), "pub fn db_connect_pool() -> u32 { 2 }\n").unwrap();
-    fs::write(tmp.join("src/net.rs"), "pub fn net_listen_tcp() -> u32 { 3 }\n").unwrap();
+    fs::write(
+        tmp.join("src/a.rs"),
+        "pub fn stable_alpha_fn() -> u32 { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/db.rs"),
+        "pub fn db_connect_pool() -> u32 { 2 }\n",
+    )
+    .unwrap();
+    fs::write(
+        tmp.join("src/net.rs"),
+        "pub fn net_listen_tcp() -> u32 { 3 }\n",
+    )
+    .unwrap();
     let idx = tmp.join(".git/zincos/idx");
     rebuild_mcp_idx(&idx).unwrap();
 
@@ -315,7 +453,11 @@ fn mcp_delta_loc_rebuild_bumps_generation_and_invalidates_cached() {
         ),
     )
     .unwrap();
-    assert!(r1.contains("src/a.rs") && r1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"), "got: {r1}");
+    assert!(
+        r1.contains("src/a.rs")
+            && r1.contains("[delta: 1 new, 0 cached, 0 stale | gen=1 | saved=0B]"),
+        "got: {r1}"
+    );
 
     // Turn 2: cached at gen=1
     let r2 = mcp_handle_line(
@@ -328,10 +470,17 @@ fn mcp_delta_loc_rebuild_bumps_generation_and_invalidates_cached() {
         ),
     )
     .unwrap();
-    assert!(!r2.contains("src/a.rs") && r2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 |"), "got: {r2}");
+    assert!(
+        !r2.contains("src/a.rs") && r2.contains("[delta: 0 new, 1 cached, 0 stale | gen=1 |"),
+        "got: {r2}"
+    );
 
     // Add new file to repo and trigger auto-rebuild via 0hit query -> generation bumps to 2
-    fs::write(tmp.join("src/b.rs"), "pub fn brand_new_delta_rebuild_sym() -> u32 { 2 }\n").unwrap();
+    fs::write(
+        tmp.join("src/b.rs"),
+        "pub fn brand_new_delta_rebuild_sym() -> u32 { 2 }\n",
+    )
+    .unwrap();
     let r3 = mcp_handle_line(
         &mut ram,
         &mut session,
@@ -357,14 +506,20 @@ fn mcp_delta_loc_rebuild_bumps_generation_and_invalidates_cached() {
         ),
     )
     .unwrap();
-    assert!(r4.contains("src/a.rs") && r4.contains("[delta: 0 new, 0 cached, 1 stale | gen=2 | saved=0B]"), "got: {r4}");
+    assert!(
+        r4.contains("src/a.rs")
+            && r4.contains("[delta: 0 new, 0 cached, 1 stale | gen=2 | saved=0B]"),
+        "got: {r4}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_mem_{}", std::process::id())));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_mem_{}", std::process::id())),
+    );
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     fs::create_dir_all(repo_a.join(".git/zincos")).unwrap();
@@ -382,7 +537,10 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
     )
     .unwrap();
-    assert!(list.contains("zincos_memory") && list.contains("\"plan\""), "got: {list}");
+    assert!(
+        list.contains("zincos_memory") && list.contains("\"plan\""),
+        "got: {list}"
+    );
 
     // Validation errors (-32602).
     let bad_action = mcp_handle_line(
@@ -413,7 +571,10 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
         ),
     )
     .unwrap();
-    assert!(add_a.contains("\"isError\":false") && add_a.contains("MEM+"), "got: {add_a}");
+    assert!(
+        add_a.contains("\"isError\":false") && add_a.contains("MEM+"),
+        "got: {add_a}"
+    );
     assert!(repo_a.join(".git/zincos/task_mem.tsv").is_file());
 
     let add_b = mcp_handle_line(
@@ -426,7 +587,10 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
         ),
     )
     .unwrap();
-    assert!(add_b.contains("\"isError\":false") && add_b.contains("MEM+"), "got: {add_b}");
+    assert!(
+        add_b.contains("\"isError\":false") && add_b.contains("MEM+"),
+        "got: {add_b}"
+    );
     assert!(repo_b.join(".git/zincos/task_mem.tsv").is_file());
 
     // Recall on repo_a returns only repo_a's note.
@@ -441,7 +605,10 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
     )
     .unwrap();
     assert!(recall_a.contains("alpha_secret_jwt_fix"), "got: {recall_a}");
-    assert!(!recall_a.contains("beta_secret_oauth_fix"), "cross-repo leak: {recall_a}");
+    assert!(
+        !recall_a.contains("beta_secret_oauth_fix"),
+        "cross-repo leak: {recall_a}"
+    );
 
     // Recall on repo_b (using goal fallback when query is omitted) returns only repo_b's note.
     let recall_b = mcp_handle_line(
@@ -454,8 +621,14 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
         ),
     )
     .unwrap();
-    assert!(recall_b.contains("beta_secret_oauth_fix"), "got: {recall_b}");
-    assert!(!recall_b.contains("alpha_secret_jwt_fix"), "cross-repo leak: {recall_b}");
+    assert!(
+        recall_b.contains("beta_secret_oauth_fix"),
+        "got: {recall_b}"
+    );
+    assert!(
+        !recall_b.contains("alpha_secret_jwt_fix"),
+        "cross-repo leak: {recall_b}"
+    );
 
     // Clear repo_a -> repo_a returns 0mem while repo_b remains intact.
     let clear_a = mcp_handle_line(
@@ -468,7 +641,10 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
         ),
     )
     .unwrap();
-    assert!(clear_a.contains("\"isError\":false") && clear_a.contains("MEM cleared"), "got: {clear_a}");
+    assert!(
+        clear_a.contains("\"isError\":false") && clear_a.contains("MEM cleared"),
+        "got: {clear_a}"
+    );
 
     let recall_a_after = mcp_handle_line(
         &mut ram,
@@ -480,7 +656,10 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
         ),
     )
     .unwrap();
-    assert!(recall_a_after.contains("0mem"), "expected empty after clear: {recall_a_after}");
+    assert!(
+        recall_a_after.contains("0mem"),
+        "expected empty after clear: {recall_a_after}"
+    );
 
     let recall_b_after = mcp_handle_line(
         &mut ram,
@@ -492,14 +671,19 @@ fn mcp_memory_add_recall_clear_and_cross_repo_isolation() {
         ),
     )
     .unwrap();
-    assert!(recall_b_after.contains("beta_secret_oauth_fix"), "repo_b should remain intact: {recall_b_after}");
+    assert!(
+        recall_b_after.contains("beta_secret_oauth_fix"),
+        "repo_b should remain intact: {recall_b_after}"
+    );
 
     let _ = fs::remove_dir_all(&base);
 }
 
 #[test]
 fn mcp_counterfactual_and_temporal_via_handle_line() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_cf_temp_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_cf_temp_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::create_dir_all(tmp.join("tests")).unwrap();
     fs::write(
@@ -599,9 +783,18 @@ fn mcp_counterfactual_and_temporal_via_handle_line() {
     )
     .unwrap();
     assert!(cf_resp.contains("\"isError\":false"), "got: {cf_resp}");
-    assert!(cf_resp.contains("CF_TARGET: cf_target_fn"), "got: {cf_resp}");
-    assert!(cf_resp.contains("src/api.rs"), "expected direct caller: {cf_resp}");
-    assert!(cf_resp.contains("tests/core_test.rs"), "expected test caller: {cf_resp}");
+    assert!(
+        cf_resp.contains("CF_TARGET: cf_target_fn"),
+        "got: {cf_resp}"
+    );
+    assert!(
+        cf_resp.contains("src/api.rs"),
+        "expected direct caller: {cf_resp}"
+    );
+    assert!(
+        cf_resp.contains("tests/core_test.rs"),
+        "expected test caller: {cf_resp}"
+    );
     assert!(cf_resp.contains("RISK:"), "got: {cf_resp}");
 
     // Valid zincos_temporal call
@@ -616,18 +809,35 @@ fn mcp_counterfactual_and_temporal_via_handle_line() {
     )
     .unwrap();
     assert!(temp_resp.contains("\"isError\":false"), "got: {temp_resp}");
-    assert!(temp_resp.contains("TEMPORAL: src/core.rs"), "got: {temp_resp}");
-    assert!(temp_resp.contains("src/api.rs:1.50"), "expected cochange peer: {temp_resp}");
-    assert!(temp_resp.contains("HIST_TOKENS (2): core target"), "got: {temp_resp}");
-    assert!(temp_resp.contains("RECENT_COMMITS (1):"), "expected git log commit: {temp_resp}");
-    assert!(temp_resp.contains("feat: add cf_target_fn core module"), "got: {temp_resp}");
+    assert!(
+        temp_resp.contains("TEMPORAL: src/core.rs"),
+        "got: {temp_resp}"
+    );
+    assert!(
+        temp_resp.contains("src/api.rs:1.50"),
+        "expected cochange peer: {temp_resp}"
+    );
+    assert!(
+        temp_resp.contains("HIST_TOKENS (2): core target"),
+        "got: {temp_resp}"
+    );
+    assert!(
+        temp_resp.contains("RECENT_COMMITS (1):"),
+        "expected git log commit: {temp_resp}"
+    );
+    assert!(
+        temp_resp.contains("feat: add cf_target_fn core module"),
+        "got: {temp_resp}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn mcp_session_status_and_reset_work() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_session_{}", std::process::id())));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_session_{}", std::process::id())),
+    );
     let repo_a = base.join("repo_a");
     let repo_b = base.join("repo_b");
     fs::create_dir_all(repo_a.join(".git/zincos")).unwrap();
@@ -724,7 +934,10 @@ fn mcp_session_status_and_reset_work() {
         r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"zincos_session","arguments":{}}}"#,
     )
     .unwrap();
-    assert!(status_default.contains("\"isError\":false"), "got: {status_default}");
+    assert!(
+        status_default.contains("\"isError\":false"),
+        "got: {status_default}"
+    );
     assert!(
         status_default.contains(&format!("runtime_version={}", env!("CARGO_PKG_VERSION")))
             && status_default.contains("protocol_version=2024-11-05")
@@ -762,23 +975,34 @@ fn mcp_session_status_and_reset_work() {
         ),
     )
     .unwrap();
-    assert!(reset_a.contains("\"isError\":false") && reset_a.contains("SESSION reset repo="), "got: {reset_a}");
+    assert!(
+        reset_a.contains("\"isError\":false") && reset_a.contains("SESSION reset repo="),
+        "got: {reset_a}"
+    );
     assert!(!session.ledger.has_path(&key_a, "src/alpha.rs"));
     assert!(session.ledger.has_path(&key_b, "src/beta.rs"));
     let gen_a = session.repo_generation(&key_a);
     let gen_b = session.repo_generation(&key_b);
-    assert!(
-        session
-            .comp_cache
-            .get_if_fresh(&key_a, "brief", "3:1500:exact:alpha_session_fn", gen_a, &repo_a)
-            .is_none()
-    );
-    assert!(
-        session
-            .comp_cache
-            .get_if_fresh(&key_b, "brief", "3:1500:exact:beta_session_fn", gen_b, &repo_b)
-            .is_some()
-    );
+    assert!(session
+        .comp_cache
+        .get_if_fresh(
+            &key_a,
+            "brief",
+            "3:1500:exact:alpha_session_fn",
+            gen_a,
+            &repo_a
+        )
+        .is_none());
+    assert!(session
+        .comp_cache
+        .get_if_fresh(
+            &key_b,
+            "brief",
+            "3:1500:exact:beta_session_fn",
+            gen_b,
+            &repo_b
+        )
+        .is_some());
     assert_eq!(session.low_conf_streak, 1);
 
     // Full reset (no repo) clears ledger, comp_cache, and low_conf_streak.
@@ -789,7 +1013,10 @@ fn mcp_session_status_and_reset_work() {
         r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"reset"}}}"#,
     )
     .unwrap();
-    assert!(reset_all.contains("\"isError\":false") && reset_all.contains("SESSION reset all"), "got: {reset_all}");
+    assert!(
+        reset_all.contains("\"isError\":false") && reset_all.contains("SESSION reset all"),
+        "got: {reset_all}"
+    );
     let ledger_after = session.ledger.summary();
     assert_eq!(ledger_after.entries, 0);
     assert_eq!(ledger_after.bytes_delivered, 0);
@@ -817,7 +1044,10 @@ fn mcp_session_status_and_reset_work() {
 
 #[test]
 fn mcp_zincos_session_save_and_load_roundtrip() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_session_save_load_{}", std::process::id())));
+    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!(
+        "zincos_mcp_session_save_load_{}",
+        std::process::id()
+    )));
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -843,7 +1073,10 @@ fn mcp_zincos_session_save_and_load_roundtrip() {
         ),
     )
     .unwrap();
-    assert!(loc1.contains("src/alpha.rs") && loc1.contains("[delta: 1 new"), "got: {loc1}");
+    assert!(
+        loc1.contains("src/alpha.rs") && loc1.contains("[delta: 1 new"),
+        "got: {loc1}"
+    );
     assert_eq!(session1.ledger.summary().entries, 1);
 
     // Save with unsanitized session_id -> sanitized to `run_01.tsv` under `<idx_dir>/sessions/`.
@@ -854,9 +1087,16 @@ fn mcp_zincos_session_save_and_load_roundtrip() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"save","session_id":"../run_01!"}}}"#,
     )
     .unwrap();
-    assert!(save_resp.contains("\"isError\":false") && save_resp.contains("SESSION saved id=run_01"), "got: {save_resp}");
+    assert!(
+        save_resp.contains("\"isError\":false") && save_resp.contains("SESSION saved id=run_01"),
+        "got: {save_resp}"
+    );
     let expected_tsv = tmp.join(".git/zincos/sessions/run_01.tsv");
-    assert!(expected_tsv.is_file(), "expected TSV at {}", expected_tsv.display());
+    assert!(
+        expected_tsv.is_file(),
+        "expected TSV at {}",
+        expected_tsv.display()
+    );
 
     // Load into a brand-new session2 and verify ledger entries & delta cache hit.
     let mut ram2 = None;
@@ -870,7 +1110,11 @@ fn mcp_zincos_session_save_and_load_roundtrip() {
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zincos_session","arguments":{"action":"load","session_id":"../run_01!"}}}"#,
     )
     .unwrap();
-    assert!(load_resp.contains("\"isError\":false") && load_resp.contains("SESSION loaded id=run_01 loaded=1 entries=1"), "got: {load_resp}");
+    assert!(
+        load_resp.contains("\"isError\":false")
+            && load_resp.contains("SESSION loaded id=run_01 loaded=1 entries=1"),
+        "got: {load_resp}"
+    );
     assert!(session2.ledger.has_path(&repo_key, "src/alpha.rs"));
 
     let loc2 = mcp_handle_line(
@@ -890,4 +1134,3 @@ fn mcp_zincos_session_save_and_load_roundtrip() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
-

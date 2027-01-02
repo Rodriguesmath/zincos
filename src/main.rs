@@ -96,7 +96,12 @@ fn main() -> ExitCode {
                 security::format_mtimes_header(&root, INDEX_SCHEMA_VER),
                 intel::compute_manifest(&root)
             );
-            if !force && out_path.is_file() && mt_path.is_file() && inv_path.is_file() && bnd_path.is_file() {
+            if !force
+                && out_path.is_file()
+                && mt_path.is_file()
+                && inv_path.is_file()
+                && bnd_path.is_file()
+            {
                 if let Ok(prev) = fs::read_to_string(&mt_path) {
                     if prev == cur_manifest {
                         if let Ok(g) = Graph::load(&out_path) {
@@ -197,13 +202,14 @@ fn main() -> ExitCode {
             }
         }
         "x" | "extract" => {
-            let (specs, idx, lean, want_deps, use_seen, slice_var, hint) = match parse_extract_args(&args[1..]) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("E:{e}");
-                    return ExitCode::FAILURE;
-                }
-            };
+            let (specs, idx, lean, want_deps, use_seen, slice_var, hint) =
+                match parse_extract_args(&args[1..]) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("E:{e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let mut failed = false;
             for (k, spec) in specs.iter().enumerate() {
@@ -222,7 +228,13 @@ fn main() -> ExitCode {
                                 .as_ref()
                                 .map(|p| p.path.as_str())
                                 .unwrap_or(spec);
-                            if let Some(d) = intel::deps_for_snippet(Path::new(file_part), Some(&out), &idx, 8, use_seen) {
+                            if let Some(d) = intel::deps_for_snippet(
+                                Path::new(file_part),
+                                Some(&out),
+                                &idx,
+                                8,
+                                use_seen,
+                            ) {
                                 out.push_str(&d);
                             }
                         }
@@ -237,7 +249,11 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+            if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         "ctx" => {
             let from_stdin = args[1..].iter().any(|a| a == "--from-stdin");
@@ -267,7 +283,10 @@ fn main() -> ExitCode {
                 .unwrap_or(3);
             let seen_path = find_flag(&args[1..], "--seen").map(PathBuf::from);
             if depth == 1 {
-                let opts = tools::LocOpts { seen_path, ..Default::default() };
+                let opts = tools::LocOpts {
+                    seen_path,
+                    ..Default::default()
+                };
                 match tools::cmd_loc(&task, &idx, 10, true, &opts) {
                     Ok(out) => {
                         print!("{out}");
@@ -284,7 +303,11 @@ fn main() -> ExitCode {
                 Ok(out) => {
                     if let Some(ref sp) = seen_path {
                         let existing = fs::read_to_string(sp).unwrap_or_default();
-                        let seen: std::collections::HashSet<&str> = existing.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                        let seen: std::collections::HashSet<&str> = existing
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .collect();
                         for l in out.lines() {
                             let head = l.split(':').next().unwrap_or("").trim();
                             if !head.is_empty() && seen.contains(head) {
@@ -329,7 +352,10 @@ fn main() -> ExitCode {
             let idx = find_flag(&args[1..], "-i")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_read_idx);
-            let input_file = args[1..].iter().find(|a| !a.starts_with('-') && Some(a.as_str()) != find_flag(&args[1..], "-i")).map(String::as_str);
+            let input_file = args[1..]
+                .iter()
+                .find(|a| !a.starts_with('-') && Some(a.as_str()) != find_flag(&args[1..], "-i"))
+                .map(String::as_str);
             match intel::cmd_trace(input_file, &idx) {
                 Ok(out) => {
                     print!("{out}");
@@ -345,7 +371,10 @@ fn main() -> ExitCode {
             let max_lines = find_flag(&args[1..], "-n")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(80);
-            let input_file = args[1..].iter().find(|a| !a.starts_with('-') && Some(a.as_str()) != find_flag(&args[1..], "-n")).map(String::as_str);
+            let input_file = args[1..]
+                .iter()
+                .find(|a| !a.starts_with('-') && Some(a.as_str()) != find_flag(&args[1..], "-n"))
+                .map(String::as_str);
             match intel::cmd_log(input_file, max_lines) {
                 Ok(out) => {
                     print!("{out}");
@@ -415,7 +444,11 @@ fn main() -> ExitCode {
             if skipped > 0 {
                 println!("...[+{skipped}f over -b budget]");
             }
-            if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+            if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         "loc" => {
             if args.len() < 2 {
@@ -457,7 +490,8 @@ fn main() -> ExitCode {
             let loc_opts = tools::LocOpts {
                 conf: args[1..].iter().any(|a| a == "--conf"),
                 cascade: find_flag(&args[1..], "--cascade").and_then(|s| s.parse::<usize>().ok()),
-                casc_thresh: find_flag(&args[1..], "--casc-thresh").and_then(|s| s.parse::<f32>().ok()),
+                casc_thresh: find_flag(&args[1..], "--casc-thresh")
+                    .and_then(|s| s.parse::<f32>().ok()),
                 seen_path: find_flag(&args[1..], "--seen").map(PathBuf::from),
                 exact: args[1..].iter().any(|a| a == "--exact"),
             };
@@ -467,11 +501,20 @@ fn main() -> ExitCode {
                         let items: Vec<String> = out
                             .lines()
                             .map(str::trim)
-                            .filter(|l| !l.is_empty() && *l != "0hit" && !l.starts_with("zconf=") && !l.starts_with("-- "))
+                            .filter(|l| {
+                                !l.is_empty()
+                                    && *l != "0hit"
+                                    && !l.starts_with("zconf=")
+                                    && !l.starts_with("-- ")
+                            })
                             .map(|l| format!("\"{}\"", json_esc(l)))
                             .collect();
                         let low = out.contains("-- low conf");
-                        println!("{{\"query\":\"{}\",\"results\":[{}],\"low_conf\":{low}}}", json_esc(&args[1]), items.join(","));
+                        println!(
+                            "{{\"query\":\"{}\",\"results\":[{}],\"low_conf\":{low}}}",
+                            json_esc(&args[1]),
+                            items.join(",")
+                        );
                     } else {
                         print!("{out}");
                         if out.trim() == "0hit" {
@@ -557,7 +600,10 @@ fn main() -> ExitCode {
             } else if pos.len() == 1 && !opts.globs.is_empty() && cwd.join(pos[0]).is_dir() {
                 ("", vec![PathBuf::from(pos[0])])
             } else if pos.len() > 1 {
-                (pos[0].as_str(), pos[1..].iter().map(|p| PathBuf::from(*p)).collect())
+                (
+                    pos[0].as_str(),
+                    pos[1..].iter().map(|p| PathBuf::from(*p)).collect(),
+                )
             } else {
                 (pos[0].as_str(), vec![PathBuf::from(".")])
             };
@@ -580,7 +626,11 @@ fn main() -> ExitCode {
                     } else {
                         print!("{}", r.out);
                     }
-                    if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                    if r.hits > 0 {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
                 }
                 Err(e) => {
                     eprintln!("ERR: {e}");
@@ -591,7 +641,11 @@ fn main() -> ExitCode {
         "g" | "grep" => {
             // rc: 0 = hits, 1 = no hits, 2 = error (bad usage / flag / path).
             let json = args[1..].iter().any(|a| a == "--json");
-            let filtered: Vec<String> = args[1..].iter().filter(|a| *a != "--json").cloned().collect();
+            let filtered: Vec<String> = args[1..]
+                .iter()
+                .filter(|a| *a != "--json")
+                .cloned()
+                .collect();
             match parse_grep_args(&filtered) {
                 Err(e) => {
                     eprintln!("ERR: {e}");
@@ -631,7 +685,11 @@ fn main() -> ExitCode {
                             } else {
                                 print!("{}", r.out);
                             }
-                            if r.hits > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                            if r.hits > 0 {
+                                ExitCode::SUCCESS
+                            } else {
+                                ExitCode::from(1)
+                            }
                         }
                         Err(e) => {
                             eprintln!("ERR: {e}");
@@ -711,7 +769,11 @@ fn main() -> ExitCode {
             match intel::cmd_check(&idx, argv) {
                 Ok((ok, out)) => {
                     print!("{out}");
-                    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+                    if ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
                 }
                 Err(e) => {
                     eprintln!("E:{e}");
@@ -735,7 +797,13 @@ fn main() -> ExitCode {
                             g.files
                         );
                     } else {
-                        println!("N{} E{} F{} {}B", g.nodes.len(), g.edges.len(), g.files, bytes);
+                        println!(
+                            "N{} E{} F{} {}B",
+                            g.nodes.len(),
+                            g.edges.len(),
+                            g.files,
+                            bytes
+                        );
                     }
                     ExitCode::SUCCESS
                 }
@@ -937,7 +1005,8 @@ fn main() -> ExitCode {
                 eprintln!("E:path not found: {target_path}");
                 return ExitCode::FAILURE;
             }
-            let profile = predict::temporal_profile(&repo_root, hist.as_deref(), target_path, limit);
+            let profile =
+                predict::temporal_profile(&repo_root, hist.as_deref(), target_path, limit);
             println!("{}", profile.format_profile());
             ExitCode::SUCCESS
         }
@@ -971,7 +1040,9 @@ fn main() -> ExitCode {
                                 break;
                             }
                             None => {
-                                parse_err = Some("ERR:invalid_input:--format requires text|json".to_string());
+                                parse_err = Some(
+                                    "ERR:invalid_input:--format requires text|json".to_string(),
+                                );
                                 break;
                             }
                         }
@@ -981,7 +1052,8 @@ fn main() -> ExitCode {
                         match args.get(i).map(String::as_str) {
                             Some(v) => kind = Some(v),
                             None => {
-                                parse_err = Some("ERR:invalid_input:--kind requires a value".to_string());
+                                parse_err =
+                                    Some("ERR:invalid_input:--kind requires a value".to_string());
                                 break;
                             }
                         }
@@ -991,7 +1063,8 @@ fn main() -> ExitCode {
                         match args.get(i).map(String::as_str) {
                             Some(v) => target = Some(v),
                             None => {
-                                parse_err = Some("ERR:invalid_input:--target requires a value".to_string());
+                                parse_err =
+                                    Some("ERR:invalid_input:--target requires a value".to_string());
                                 break;
                             }
                         }
@@ -1001,7 +1074,10 @@ fn main() -> ExitCode {
                         match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                             Some(v) => depth = v,
                             None => {
-                                parse_err = Some("ERR:invalid_input:--depth requires a positive integer".to_string());
+                                parse_err = Some(
+                                    "ERR:invalid_input:--depth requires a positive integer"
+                                        .to_string(),
+                                );
                                 break;
                             }
                         }
@@ -1011,7 +1087,10 @@ fn main() -> ExitCode {
                         match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                             Some(v) => limit = v,
                             None => {
-                                parse_err = Some("ERR:invalid_input:--limit requires a positive integer".to_string());
+                                parse_err = Some(
+                                    "ERR:invalid_input:--limit requires a positive integer"
+                                        .to_string(),
+                                );
                                 break;
                             }
                         }
@@ -1021,7 +1100,9 @@ fn main() -> ExitCode {
                         match args.get(i).map(String::as_str) {
                             Some(v) => repo_arg = Some(v),
                             None => {
-                                parse_err = Some("ERR:invalid_input:--repo requires a directory".to_string());
+                                parse_err = Some(
+                                    "ERR:invalid_input:--repo requires a directory".to_string(),
+                                );
                                 break;
                             }
                         }
@@ -1031,7 +1112,8 @@ fn main() -> ExitCode {
                         match args.get(i).map(String::as_str) {
                             Some(v) => idx_arg = Some(v),
                             None => {
-                                parse_err = Some("ERR:invalid_input:-i requires an index path".to_string());
+                                parse_err =
+                                    Some("ERR:invalid_input:-i requires an index path".to_string());
                                 break;
                             }
                         }
@@ -1044,7 +1126,8 @@ fn main() -> ExitCode {
                         if symbol.is_none() {
                             symbol = Some(pos);
                         } else {
-                            parse_err = Some(format!("ERR:invalid_input:unexpected argument '{pos}'"));
+                            parse_err =
+                                Some(format!("ERR:invalid_input:unexpected argument '{pos}'"));
                             break;
                         }
                     }
@@ -1068,7 +1151,9 @@ fn main() -> ExitCode {
                 return emit_err(
                     format,
                     &query::QueryError::InvalidInput {
-                        message: format!("ERR:invalid_input:missing required <symbol> for zincos {cmd}"),
+                        message: format!(
+                            "ERR:invalid_input:missing required <symbol> for zincos {cmd}"
+                        ),
                     },
                 );
             };
@@ -1094,11 +1179,15 @@ fn main() -> ExitCode {
 
             let idx_path = if let Some(idx_s) = idx_arg {
                 let p = Path::new(idx_s);
-                if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+                if p.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
                     return emit_err(
                         format,
                         &query::QueryError::InvalidInput {
-                            message: format!("ERR:invalid_input:path traversal rejected in -i '{idx_s}'"),
+                            message: format!(
+                                "ERR:invalid_input:path traversal rejected in -i '{idx_s}'"
+                            ),
                         },
                     );
                 }
@@ -1136,10 +1225,11 @@ fn main() -> ExitCode {
             };
 
             let repo_key = query::repo_key_for(&repo_root);
-            let graph = match query::load_or_build_sem_graph(&repo_root, &idx_path, &repo_key, rebuild) {
-                Ok(g) => g,
-                Err(e) => return emit_err(format, &e),
-            };
+            let graph =
+                match query::load_or_build_sem_graph(&repo_root, &idx_path, &repo_key, rebuild) {
+                    Ok(g) => g,
+                    Err(e) => return emit_err(format, &e),
+                };
             let qres = match cmd {
                 "relations" => query::query_relations(
                     &graph,
@@ -1191,4 +1281,3 @@ fn main() -> ExitCode {
         }
     }
 }
-

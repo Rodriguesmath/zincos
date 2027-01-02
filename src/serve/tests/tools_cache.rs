@@ -2,7 +2,9 @@ use super::*;
 
 #[test]
 fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_comp_plan_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_comp_plan_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     let auth_file = tmp.join("src/auth.rs");
@@ -89,7 +91,10 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         ),
     )
     .unwrap();
-    assert!(br_3.contains("min_token_len"), "expected refreshed signature/slice: {br_3}");
+    assert!(
+        br_3.contains("min_token_len"),
+        "expected refreshed signature/slice: {br_3}"
+    );
     assert_eq!(session.comp_cache.stats().2, 1);
 
     // zincos_loc and zincos_ctx with plan=true emit [plan=...] and [conf=...] (and ctx caches on reordered task).
@@ -105,7 +110,10 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
     .unwrap();
     assert!(loc_plan.contains("\"isError\":false"), "got: {loc_plan}");
     assert!(loc_plan.contains("zconf="), "got: {loc_plan}");
-    assert!(loc_plan.contains("[plan=ExactSymbol next=zincos_loc delta=false]"), "got: {loc_plan}");
+    assert!(
+        loc_plan.contains("[plan=ExactSymbol next=zincos_loc delta=false]"),
+        "got: {loc_plan}"
+    );
     assert!(loc_plan.contains("[conf="), "got: {loc_plan}");
 
     let ctx_1 = mcp_handle_line(
@@ -118,7 +126,10 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         ),
     )
     .unwrap();
-    assert!(ctx_1.contains("\"isError\":false") && ctx_1.contains("[plan=") && ctx_1.contains("[conf="), "got: {ctx_1}");
+    assert!(
+        ctx_1.contains("\"isError\":false") && ctx_1.contains("[plan=") && ctx_1.contains("[conf="),
+        "got: {ctx_1}"
+    );
     let ctx_2 = mcp_handle_line(
         &mut ram,
         &mut session,
@@ -129,7 +140,10 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
         ),
     )
     .unwrap();
-    assert!(ctx_2.contains("\"isError\":false") && ctx_2.contains("[plan=") && ctx_2.contains("[conf="), "got: {ctx_2}");
+    assert!(
+        ctx_2.contains("\"isError\":false") && ctx_2.contains("[plan=") && ctx_2.contains("[conf="),
+        "got: {ctx_2}"
+    );
     assert_eq!(session.comp_cache.stats().2, 2);
 
     let _ = fs::remove_dir_all(&tmp);
@@ -137,7 +151,9 @@ fn mcp_comp_cache_brief_reordered_recased_and_plan_diagnostics() {
 
 #[test]
 fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_prefetch_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_prefetch_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -187,14 +203,23 @@ fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
     )
     .unwrap();
     assert!(loc_resp.contains("\"isError\":false"), "got: {loc_resp}");
-    assert!(loc_resp.contains("[prefetch: "), "missing [prefetch: ...]: {loc_resp}");
-    assert!(loc_resp.contains("src/peer.rs"), "expected hist cochange peer: {loc_resp}");
-    let cur_gen = session.repo_generation(&repo_key);
-    let warmed_sig = session
-        .comp_cache
-        .get_if_fresh(&repo_key, "sig", "src/peer.rs", cur_gen, &tmp);
     assert!(
-        warmed_sig.as_deref().is_some_and(|s| s.contains("peer_cochange_fn")),
+        loc_resp.contains("[prefetch: "),
+        "missing [prefetch: ...]: {loc_resp}"
+    );
+    assert!(
+        loc_resp.contains("src/peer.rs"),
+        "expected hist cochange peer: {loc_resp}"
+    );
+    let cur_gen = session.repo_generation(&repo_key);
+    let warmed_sig =
+        session
+            .comp_cache
+            .get_if_fresh(&repo_key, "sig", "src/peer.rs", cur_gen, &tmp);
+    assert!(
+        warmed_sig
+            .as_deref()
+            .is_some_and(|s| s.contains("peer_cochange_fn")),
         "expected pre-warmed sig in comp_cache, got: {:?}",
         warmed_sig
     );
@@ -212,16 +237,31 @@ fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
         ),
     )
     .unwrap();
-    assert!(brief_resp.contains("\"isError\":false"), "got: {brief_resp}");
-    assert!(brief_resp.contains("[prefetch: "), "missing [prefetch: ...]: {brief_resp}");
-    assert!(brief_resp.contains("src/peer.rs"), "expected cochange peer in brief prefetch: {brief_resp}");
-    assert!(ram_b.is_some(), "expected RamIndex loaded for brief prefetch");
-    let cur_gen_b = session_b.repo_generation(&repo_key);
-    let warmed_brief_sig = session_b
-        .comp_cache
-        .get_if_fresh(&repo_key, "sig", "src/peer.rs", cur_gen_b, &tmp);
     assert!(
-        warmed_brief_sig.as_deref().is_some_and(|s| s.contains("peer_cochange_fn")),
+        brief_resp.contains("\"isError\":false"),
+        "got: {brief_resp}"
+    );
+    assert!(
+        brief_resp.contains("[prefetch: "),
+        "missing [prefetch: ...]: {brief_resp}"
+    );
+    assert!(
+        brief_resp.contains("src/peer.rs"),
+        "expected cochange peer in brief prefetch: {brief_resp}"
+    );
+    assert!(
+        ram_b.is_some(),
+        "expected RamIndex loaded for brief prefetch"
+    );
+    let cur_gen_b = session_b.repo_generation(&repo_key);
+    let warmed_brief_sig =
+        session_b
+            .comp_cache
+            .get_if_fresh(&repo_key, "sig", "src/peer.rs", cur_gen_b, &tmp);
+    assert!(
+        warmed_brief_sig
+            .as_deref()
+            .is_some_and(|s| s.contains("peer_cochange_fn")),
         "expected brief prefetch to warm sig in comp_cache, got: {:?}",
         warmed_brief_sig
     );
@@ -231,7 +271,9 @@ fn mcp_prefetch_on_loc_and_brief_emits_line_and_warms_comp_cache() {
 
 #[test]
 fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_streak_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_streak_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -267,7 +309,10 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
         ),
     )
     .unwrap();
-    assert!(t1.contains("\"isError\":false") && t1.contains("[conf=EMPTY"), "got: {t1}");
+    assert!(
+        t1.contains("\"isError\":false") && t1.contains("[conf=EMPTY"),
+        "got: {t1}"
+    );
     assert_eq!(session.low_conf_streak, 1);
 
     // Turn 2: second 0hit query -> streak increments to 2 and plan reflects FallbackGrep
@@ -281,7 +326,10 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
         ),
     )
     .unwrap();
-    assert!(t2.contains("[plan=FallbackGrep next=zincos_grep delta=false]"), "got: {t2}");
+    assert!(
+        t2.contains("[plan=FallbackGrep next=zincos_grep delta=false]"),
+        "got: {t2}"
+    );
     assert_eq!(session.low_conf_streak, 2);
 
     // Turn 3: exact-symbol query while low_conf_streak == 2 -> shifted to FallbackGrep, then resets streak to 0 on High conf!
@@ -299,7 +347,10 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
         t3.contains("[plan=FallbackGrep next=zincos_grep delta=false]"),
         "expected adaptive FallbackGrep on streak>=2, got: {t3}"
     );
-    assert!(t3.contains("[conf=HIGH"), "expected High conf on valid symbol: {t3}");
+    assert!(
+        t3.contains("[conf=HIGH"),
+        "expected High conf on valid symbol: {t3}"
+    );
     assert_eq!(session.low_conf_streak, 0);
 
     // Turn 4: streak is now 0 -> exact-symbol query returns to ExactSymbol
@@ -323,7 +374,9 @@ fn mcp_adaptive_low_conf_streak_shifts_plan_to_fallback_grep() {
 
 #[test]
 fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_sig_cache_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_sig_cache_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     let peer_file = tmp.join("src/peer.rs");
@@ -361,7 +414,10 @@ fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
         ),
     )
     .unwrap();
-    assert!(loc_resp.contains("src/peer.rs"), "expected prefetch peer: {loc_resp}");
+    assert!(
+        loc_resp.contains("src/peer.rs"),
+        "expected prefetch peer: {loc_resp}"
+    );
     assert_eq!(session.comp_cache.stats().2, 0);
 
     // Relative path hits the pre-warmed CompositionalCache entry
@@ -431,7 +487,9 @@ fn mcp_zincos_sig_hits_compositional_cache_from_prefetch() {
 
 #[test]
 fn mcp_zincos_brief_executes_via_ram_index() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_brief_ram_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_brief_ram_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -456,8 +514,14 @@ fn mcp_zincos_brief_executes_via_ram_index() {
     )
     .unwrap();
     assert!(resp.contains("\"isError\":false"), "got: {resp}");
-    assert!(resp.contains("LOC:") && resp.contains("src/auth.rs") && resp.contains("brief_ram_verify"), "got: {resp}");
-    assert!(ram.as_ref().is_some_and(|r| r.queries > 0), "expected RamIndex queries > 0 after zincos_brief");
+    assert!(
+        resp.contains("LOC:") && resp.contains("src/auth.rs") && resp.contains("brief_ram_verify"),
+        "got: {resp}"
+    );
+    assert!(
+        ram.as_ref().is_some_and(|r| r.queries > 0),
+        "expected RamIndex queries > 0 after zincos_brief"
+    );
 
     // Adding a new symbol triggers rebuild + RamIndex reload + retry in zincos_brief
     fs::write(
@@ -475,7 +539,10 @@ fn mcp_zincos_brief_executes_via_ram_index() {
         ),
     )
     .unwrap();
-    assert!(resp_new.contains("src/extra.rs") && resp_new.contains("brief_ram_brand_new_sym"), "got: {resp_new}");
+    assert!(
+        resp_new.contains("src/extra.rs") && resp_new.contains("brief_ram_brand_new_sym"),
+        "got: {resp_new}"
+    );
     assert_eq!(ram.as_ref().unwrap().generation, 2);
     assert!(ram.as_ref().unwrap().queries > 0);
 
@@ -484,7 +551,9 @@ fn mcp_zincos_brief_executes_via_ram_index() {
 
 #[test]
 fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_brief_concise_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_brief_concise_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::write(
@@ -549,7 +618,10 @@ fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
     )
     .unwrap();
     assert!(full_resp.contains("\"isError\":false"), "got: {full_resp}");
-    assert!(full_resp.contains("SLICE (") && full_resp.contains("SIG ("), "expected full slice+sig: {full_resp}");
+    assert!(
+        full_resp.contains("SLICE (") && full_resp.contains("SIG ("),
+        "expected full slice+sig: {full_resp}"
+    );
 
     let concise_resp = mcp_handle_line(
         &mut ram,
@@ -561,31 +633,50 @@ fn mcp_zincos_brief_concise_vs_full_and_cache_isolation() {
         ),
     )
     .unwrap();
-    assert!(concise_resp.contains("\"isError\":false"), "got: {concise_resp}");
-    assert!(concise_resp.contains("SLICE (") && !concise_resp.contains("SIG ("), "concise must skip SIG when slice emitted: {concise_resp}");
-    assert!(concise_resp.len() < full_resp.len(), "expected concise < full");
+    assert!(
+        concise_resp.contains("\"isError\":false"),
+        "got: {concise_resp}"
+    );
+    assert!(
+        concise_resp.contains("SLICE (") && !concise_resp.contains("SIG ("),
+        "concise must skip SIG when slice emitted: {concise_resp}"
+    );
+    assert!(
+        concise_resp.len() < full_resp.len(),
+        "expected concise < full"
+    );
 
     let key = repo_key_str(&tmp);
     let gen_now = session.repo_generation(&key);
-    assert!(
-        session
-            .comp_cache
-            .get_if_fresh(&key, "brief", "3:1500:exact:concise_target_dispatch", gen_now, &tmp)
-            .is_some()
-    );
-    assert!(
-        session
-            .comp_cache
-            .get_if_fresh(&key, "brief", "3:1500:exact:concise:concise_target_dispatch", gen_now, &tmp)
-            .is_some()
-    );
+    assert!(session
+        .comp_cache
+        .get_if_fresh(
+            &key,
+            "brief",
+            "3:1500:exact:concise_target_dispatch",
+            gen_now,
+            &tmp
+        )
+        .is_some());
+    assert!(session
+        .comp_cache
+        .get_if_fresh(
+            &key,
+            "brief",
+            "3:1500:exact:concise:concise_target_dispatch",
+            gen_now,
+            &tmp
+        )
+        .is_some());
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
 fn mcp_auto_exact_activates_on_exact_symbol_query() {
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_auto_exact_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_auto_exact_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join(".git/zincos")).unwrap();
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::create_dir_all(tmp.join("tests")).unwrap();
@@ -628,7 +719,10 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
         ),
     )
     .unwrap();
-    assert!(loc_null.contains("tests/probe_suite.rs"), "null exact should auto-enable: {loc_null}");
+    assert!(
+        loc_null.contains("tests/probe_suite.rs"),
+        "null exact should auto-enable: {loc_null}"
+    );
 
     // Explicit `exact: false` overrides Planner and keeps default test-file filtering.
     let loc_false = mcp_handle_line(
@@ -658,7 +752,8 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
     )
     .unwrap();
     assert!(
-        brief_auto.contains("tests/probe_suite.rs") && brief_auto.contains("obscure_auto_exact_probe"),
+        brief_auto.contains("tests/probe_suite.rs")
+            && brief_auto.contains("obscure_auto_exact_probe"),
         "brief auto-exact should surface test file: {brief_auto}"
     );
 
@@ -669,14 +764,27 @@ fn mcp_auto_exact_activates_on_exact_symbol_query() {
 fn mcp_ctx_and_impact_execute_via_ram_index() {
     use std::process::Command;
 
-    let tmp = fresh_canon_dir(std::env::temp_dir().join(format!("zincos_mcp_ctx_impact_ram_{}", std::process::id())));
+    let tmp = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_ctx_impact_ram_{}", std::process::id())),
+    );
     fs::create_dir_all(tmp.join("src")).unwrap();
     fs::create_dir_all(tmp.join("tests")).unwrap();
 
-    let git_ok = Command::new("git").arg("init").current_dir(&tmp).status().map(|s| s.success()).unwrap_or(false);
+    let git_ok = Command::new("git")
+        .arg("init")
+        .current_dir(&tmp)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
     assert!(git_ok, "git init failed");
-    let _ = Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&tmp).status();
-    let _ = Command::new("git").args(["config", "user.name", "Test User"]).current_dir(&tmp).status();
+    let _ = Command::new("git")
+        .args(["config", "user.email", "test@example.com"])
+        .current_dir(&tmp)
+        .status();
+    let _ = Command::new("git")
+        .args(["config", "user.name", "Test User"])
+        .current_dir(&tmp)
+        .status();
 
     fs::write(
         tmp.join("src/core_auth.rs"),
@@ -693,7 +801,10 @@ fn mcp_ctx_and_impact_execute_via_ram_index() {
         "fn test_run() { let _ = run_check(\"ok\"); }\n",
     )
     .unwrap();
-    let _ = Command::new("git").args(["add", "."]).current_dir(&tmp).status();
+    let _ = Command::new("git")
+        .args(["add", "."])
+        .current_dir(&tmp)
+        .status();
     let committed = Command::new("git")
         .args(["commit", "-m", "init auth"])
         .current_dir(&tmp)
@@ -726,8 +837,15 @@ fn mcp_ctx_and_impact_execute_via_ram_index() {
         ),
     )
     .unwrap();
-    assert!(ctx_resp.contains("\"isError\":false") && ctx_resp.contains("src/core_auth.rs"), "got: {ctx_resp}");
-    assert!(ram.as_ref().is_some_and(|r| r.idx_bytes().is_some() && r.queries == 1), "expected RamIndex loaded with queries=1 after zincos_ctx");
+    assert!(
+        ctx_resp.contains("\"isError\":false") && ctx_resp.contains("src/core_auth.rs"),
+        "got: {ctx_resp}"
+    );
+    assert!(
+        ram.as_ref()
+            .is_some_and(|r| r.idx_bytes().is_some() && r.queries == 1),
+        "expected RamIndex loaded with queries=1 after zincos_ctx"
+    );
 
     let imp_resp = mcp_handle_line(
         &mut ram,
@@ -739,10 +857,15 @@ fn mcp_ctx_and_impact_execute_via_ram_index() {
         ),
     )
     .unwrap();
-    assert!(imp_resp.contains("\"isError\":false") && imp_resp.contains("CHG:1 MATCH:1"), "got: {imp_resp}");
-    assert!(imp_resp.contains("IMP[topo]:src/caller.rs"), "got: {imp_resp}");
+    assert!(
+        imp_resp.contains("\"isError\":false") && imp_resp.contains("CHG:1 MATCH:1"),
+        "got: {imp_resp}"
+    );
+    assert!(
+        imp_resp.contains("IMP[topo]:src/caller.rs"),
+        "got: {imp_resp}"
+    );
     assert_eq!(ram.as_ref().unwrap().queries, 2);
 
     let _ = fs::remove_dir_all(&tmp);
 }
-

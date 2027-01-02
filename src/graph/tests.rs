@@ -80,7 +80,10 @@ fn graph_save_atomic_no_tmp_leftover_and_cleans_on_error() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(entries.iter().any(|n| n == "idx"));
-    assert!(!entries.iter().any(|n| n.contains(".tmp.")), "leftover tmp files: {entries:?}");
+    assert!(
+        !entries.iter().any(|n| n.contains(".tmp.")),
+        "leftover tmp files: {entries:?}"
+    );
     let loaded = Graph::load(&idx).unwrap();
     assert_eq!(loaded.nodes.len(), g.nodes.len());
 
@@ -93,7 +96,10 @@ fn graph_save_atomic_no_tmp_leftover_and_cleans_on_error() {
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    assert!(!root_entries.iter().any(|n| n.contains(".tmp.")), "leftover tmp on err: {root_entries:?}");
+    assert!(
+        !root_entries.iter().any(|n| n.contains(".tmp.")),
+        "leftover tmp on err: {root_entries:?}"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

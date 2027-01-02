@@ -2,10 +2,9 @@ use super::*;
 
 #[test]
 fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
-        "zincos_secret_metrics_repo_{}",
-        std::process::id()
-    )));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_secret_metrics_repo_{}", std::process::id())),
+    );
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     let secret_file = "src/confidential_vault.rs";
@@ -63,15 +62,27 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
     )
     .unwrap();
     let m0 = parse_metrics(&m0_resp);
-    assert_eq!(m0.get("active_sessions").and_then(|v| v.as_usize()), Some(0));
+    assert_eq!(
+        m0.get("active_sessions").and_then(|v| v.as_usize()),
+        Some(0)
+    );
     assert_eq!(m0.get("total_opened").and_then(|v| v.as_usize()), Some(0));
     assert_eq!(m0.get("total_closed").and_then(|v| v.as_usize()), Some(0));
     assert_eq!(m0.get("total_queries").and_then(|v| v.as_usize()), Some(0));
     assert_eq!(m0.get("ram_pool_slots").and_then(|v| v.as_usize()), Some(0));
     assert_eq!(m0.get("max_sessions").and_then(|v| v.as_usize()), Some(2));
-    assert_eq!(m0.get("max_ledger_entries").and_then(|v| v.as_usize()), Some(1));
-    assert_eq!(m0.get("max_ledger_bytes").and_then(|v| v.as_usize()), Some(16 * 1024));
-    assert_eq!(m0.get("default_ttl_secs").and_then(|v| v.as_usize()), Some(300));
+    assert_eq!(
+        m0.get("max_ledger_entries").and_then(|v| v.as_usize()),
+        Some(1)
+    );
+    assert_eq!(
+        m0.get("max_ledger_bytes").and_then(|v| v.as_usize()),
+        Some(16 * 1024)
+    );
+    assert_eq!(
+        m0.get("default_ttl_secs").and_then(|v| v.as_usize()),
+        Some(300)
+    );
 
     // Open sid=1 and sid=2.
     for (req_id, expected_active) in [(3, 1usize), (4, 2usize)] {
@@ -142,7 +153,10 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
     )
     .unwrap();
     let m1 = parse_metrics(&m1_resp);
-    assert_eq!(m1.get("active_sessions").and_then(|v| v.as_usize()), Some(2));
+    assert_eq!(
+        m1.get("active_sessions").and_then(|v| v.as_usize()),
+        Some(2)
+    );
     assert_eq!(m1.get("total_opened").and_then(|v| v.as_usize()), Some(2));
     assert_eq!(m1.get("total_closed").and_then(|v| v.as_usize()), Some(0));
     assert_eq!(m1.get("total_queries").and_then(|v| v.as_usize()), Some(3));
@@ -203,7 +217,10 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
     )
     .unwrap();
     let m2 = parse_metrics(&m2_resp);
-    assert_eq!(m2.get("active_sessions").and_then(|v| v.as_usize()), Some(1));
+    assert_eq!(
+        m2.get("active_sessions").and_then(|v| v.as_usize()),
+        Some(1)
+    );
     assert_eq!(m2.get("total_opened").and_then(|v| v.as_usize()), Some(3));
     assert_eq!(m2.get("total_closed").and_then(|v| v.as_usize()), Some(1));
     assert_eq!(m2.get("total_evicted").and_then(|v| v.as_usize()), Some(1));
@@ -213,10 +230,9 @@ fn mcp_session_metrics_are_aggregate_only_and_track_saturation() {
 
 #[test]
 fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
-        "zincos_mcp_e2e_lifecycle_{}",
-        std::process::id()
-    )));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_mcp_e2e_lifecycle_{}", std::process::id())),
+    );
     fs::create_dir_all(base.join(".git/zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -266,10 +282,16 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
     )
     .unwrap();
     let env1 = parse_envelope_from_mcp(&brief_full);
-    assert_eq!(env1.get("protocol_version").and_then(|v| v.as_usize()), Some(1));
+    assert_eq!(
+        env1.get("protocol_version").and_then(|v| v.as_usize()),
+        Some(1)
+    );
     assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
     assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
-    assert_eq!(env1.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        env1.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(false)
+    );
     let crate::json::Value::Arr(added1) = env1.get("added").expect("added") else {
         panic!("expected added array");
     };
@@ -290,11 +312,17 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
     let env2 = parse_envelope_from_mcp(&brief_delta);
     assert_eq!(env2.get("mode").and_then(|v| v.as_str()), Some("delta"));
     assert_eq!(env2.get("sequence").and_then(|v| v.as_usize()), Some(2));
-    assert_eq!(env2.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        env2.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(false)
+    );
     let crate::json::Value::Arr(added2) = env2.get("added").expect("added") else {
         panic!("expected added array");
     };
-    assert!(added2.is_empty(), "expected empty added on delta repeat: {env2:?}");
+    assert!(
+        added2.is_empty(),
+        "expected empty added on delta repeat: {env2:?}"
+    );
     assert!(
         env2.get("unchanged_count")
             .and_then(|v| v.as_usize())
@@ -315,13 +343,19 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
     )
     .unwrap();
     let env3 = parse_envelope_from_mcp(&brief_resync);
-    assert_eq!(env3.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        env3.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(true)
+    );
     assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("full"));
     assert_eq!(env3.get("sequence").and_then(|v| v.as_usize()), Some(3));
     let crate::json::Value::Arr(added3) = env3.get("added").expect("added") else {
         panic!("expected added array");
     };
-    assert!(!added3.is_empty(), "expected full payload on resync in {env3:?}");
+    assert!(
+        !added3.is_empty(),
+        "expected full payload on resync in {env3:?}"
+    );
 
     // 5. Concurrent stateless call (no sid, no envelope) succeeds unchanged.
     let stateless_before = mcp_handle_line_managed(
@@ -353,11 +387,26 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
     )
     .unwrap();
     let metrics = parse_envelope_from_mcp(&metrics_resp);
-    assert_eq!(metrics.get("active_sessions").and_then(|v| v.as_usize()), Some(1));
-    assert_eq!(metrics.get("total_opened").and_then(|v| v.as_usize()), Some(1));
-    assert_eq!(metrics.get("total_closed").and_then(|v| v.as_usize()), Some(0));
-    assert_eq!(metrics.get("total_queries").and_then(|v| v.as_usize()), Some(3));
-    assert_eq!(metrics.get("ram_pool_slots").and_then(|v| v.as_usize()), Some(1));
+    assert_eq!(
+        metrics.get("active_sessions").and_then(|v| v.as_usize()),
+        Some(1)
+    );
+    assert_eq!(
+        metrics.get("total_opened").and_then(|v| v.as_usize()),
+        Some(1)
+    );
+    assert_eq!(
+        metrics.get("total_closed").and_then(|v| v.as_usize()),
+        Some(0)
+    );
+    assert_eq!(
+        metrics.get("total_queries").and_then(|v| v.as_usize()),
+        Some(3)
+    );
+    assert_eq!(
+        metrics.get("ram_pool_slots").and_then(|v| v.as_usize()),
+        Some(1)
+    );
 
     // 7. Close sid=1 -> subsequent call with sid=1 returns "unknown session".
     let close_resp = mcp_handle_line_managed(
@@ -413,10 +462,9 @@ fn mcp_stateful_end_to_end_lifecycle_and_stateless_compat() {
 
 #[test]
 fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
-    let base = fresh_canon_dir(std::env::temp_dir().join(format!(
-        "zincos_gate2_adv_{}",
-        std::process::id()
-    )));
+    let base = fresh_canon_dir(
+        std::env::temp_dir().join(format!("zincos_gate2_adv_{}", std::process::id())),
+    );
     fs::create_dir_all(base.join(".zincos")).unwrap();
     fs::create_dir_all(base.join("src")).unwrap();
     fs::write(
@@ -530,7 +578,10 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
     let env1 = parse_envelope_from_mcp(&turn1);
     assert_eq!(env1.get("sequence").and_then(|v| v.as_usize()), Some(1));
     assert_eq!(env1.get("mode").and_then(|v| v.as_str()), Some("full"));
-    assert_eq!(env1.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        env1.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(false)
+    );
 
     // Turn 2: valid ack_seq: 1 -> sequence: 2, mode: "delta"
     let turn2 = mcp_handle_line_managed(
@@ -547,7 +598,10 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
     let env2 = parse_envelope_from_mcp(&turn2);
     assert_eq!(env2.get("sequence").and_then(|v| v.as_usize()), Some(2));
     assert_eq!(env2.get("mode").and_then(|v| v.as_str()), Some("delta"));
-    assert_eq!(env2.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        env2.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(false)
+    );
 
     // Turn 3: absent ack_seq -> requires_resync: true, mode: "full", sequence: 3
     let turn3 = mcp_handle_line_managed(
@@ -562,7 +616,10 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
     )
     .unwrap();
     let env3 = parse_envelope_from_mcp(&turn3);
-    assert_eq!(env3.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        env3.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(true)
+    );
     assert_eq!(env3.get("mode").and_then(|v| v.as_str()), Some("full"));
     assert_eq!(env3.get("sequence").and_then(|v| v.as_usize()), Some(3));
 
@@ -579,7 +636,10 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
     )
     .unwrap();
     let env4 = parse_envelope_from_mcp(&turn4);
-    assert_eq!(env4.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        env4.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(true)
+    );
     assert_eq!(env4.get("mode").and_then(|v| v.as_str()), Some("full"));
     assert_eq!(env4.get("sequence").and_then(|v| v.as_usize()), Some(4));
 
@@ -596,7 +656,10 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
     )
     .unwrap();
     let env5 = parse_envelope_from_mcp(&turn5);
-    assert_eq!(env5.get("requires_resync").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        env5.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(true)
+    );
     assert_eq!(env5.get("mode").and_then(|v| v.as_str()), Some("full"));
     assert_eq!(env5.get("sequence").and_then(|v| v.as_usize()), Some(5));
 
@@ -613,10 +676,12 @@ fn gate2_adversarial_auto_rebuild_failure_and_ack_variants() {
     )
     .unwrap();
     let env6 = parse_envelope_from_mcp(&turn6);
-    assert_eq!(env6.get("requires_resync").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(
+        env6.get("requires_resync").and_then(|v| v.as_bool()),
+        Some(false)
+    );
     assert_eq!(env6.get("mode").and_then(|v| v.as_str()), Some("delta"));
     assert_eq!(env6.get("sequence").and_then(|v| v.as_usize()), Some(6));
 
     let _ = fs::remove_dir_all(&base);
 }
-

@@ -38,11 +38,12 @@ const STOPWORDS: &[&str] = &[
     "num", "min", "max", "all", "any", "sum", "fmt", "use", "pub", "mod", "box", "vec", "opt",
     "arg", "cmd", "url", "dir", "pos", "end", "top", "row", "col", "img", "src", "dst", "buf",
     "data", "item", "list", "dict", "name", "type", "code", "line", "path", "file", "test", "init",
-    "self", "this", "none", "null", "true", "false", "main", "open", "read", "next", "push", "sort",
-    "join", "find", "trim", "from", "into", "with", "then", "else", "elif", "case", "loop", "send",
-    "recv", "drop", "copy", "move", "size", "keys", "vals", "text", "info", "warn", "note", "args",
-    "props", "state", "style", "class", "value", "error", "index", "count", "start", "close", "write",
-    "print", "parse", "match", "check", "apply", "clone", "strip", "split", "range", "items",
+    "self", "this", "none", "null", "true", "false", "main", "open", "read", "next", "push",
+    "sort", "join", "find", "trim", "from", "into", "with", "then", "else", "elif", "case", "loop",
+    "send", "recv", "drop", "copy", "move", "size", "keys", "vals", "text", "info", "warn", "note",
+    "args", "props", "state", "style", "class", "value", "error", "index", "count", "start",
+    "close", "write", "print", "parse", "match", "check", "apply", "clone", "strip", "split",
+    "range", "items",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,21 +127,22 @@ pub fn extract_def_pub(line: &str, lang: Lang) -> Option<(Kind, String, bool)> {
     extract_def(line, lang)
 }
 
-
 mod comments;
 mod imports;
 mod langs;
-mod walk;
 #[cfg(test)]
 mod tests;
+mod walk;
 
 pub use comments::{strip_comments_keep_strings, strip_comments_line};
 #[cfg(test)]
 use imports::is_binary_or_minified;
-use imports::{extract_extend, extract_imports, extract_js_spec, extract_relative_import, for_each_call};
+use imports::{
+    extract_extend, extract_imports, extract_js_spec, extract_relative_import, for_each_call,
+};
+use langs::{detect_lang, extract_def, is_comment};
 #[allow(unused_imports)]
 pub use langs::{extract_c_typedef_closing, extract_cpp_member_def, is_valid_c_prefix};
-use langs::{detect_lang, extract_def, is_comment};
 use walk::walk;
 
 pub struct FileData {
@@ -177,7 +179,13 @@ fn resolve_rel_spec(from_rel: &str, spec: &str, by_path: &FxHashMap<String, u32>
             return Some(id);
         }
     }
-    for idx in ["/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/__init__.py"] {
+    for idx in [
+        "/index.ts",
+        "/index.tsx",
+        "/index.js",
+        "/index.jsx",
+        "/__init__.py",
+    ] {
         if let Some(&id) = by_path.get(&format!("{base}{idx}")) {
             return Some(id);
         }
@@ -197,7 +205,10 @@ pub fn load_simple_gitignore(root: &Path) -> Vec<String> {
                 Some(r) => ("!", r),
                 None => ("", l),
             };
-            format!("{neg}{}", body.trim_start_matches('/').trim_end_matches('/'))
+            format!(
+                "{neg}{}",
+                body.trim_start_matches('/').trim_end_matches('/')
+            )
         })
         .filter(|l| !l.is_empty() && l != "!")
         .take(128)
@@ -207,7 +218,9 @@ pub fn load_simple_gitignore(root: &Path) -> Vec<String> {
 fn load_ts_aliases(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for cfg in ["tsconfig.json", "frontend/tsconfig.json", "jsconfig.json"] {
-        let Ok(raw) = fs::read_to_string(root.join(cfg)) else { continue };
+        let Ok(raw) = fs::read_to_string(root.join(cfg)) else {
+            continue;
+        };
         let prefix = if cfg.contains('/') {
             format!("{}/", cfg.rsplit_once('/').unwrap().0)
         } else {
@@ -281,7 +294,11 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
             let mut matched_rel = false;
             if let Some(rel_spec) = extract_relative_import(trimmed, fd.lang) {
                 if let Some(tid) = resolve_rel_spec(&fd.rel, &rel_spec, &file_by_rel) {
-                    let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
+                    let op = if trimmed.starts_with("export ") {
+                        Op::Export
+                    } else {
+                        Op::Import
+                    };
                     g.add_edge(fd.file_id, op, tid);
                     imported_file_ids.insert(tid);
                     matched_rel = true;
@@ -292,7 +309,11 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                         if let Some(rest) = spec.strip_prefix(ak.as_str()) {
                             let target = format!("{av}{rest}");
                             if let Some(tid) = resolve_rel_spec("", &target, &file_by_rel) {
-                                let op = if trimmed.starts_with("export ") { Op::Export } else { Op::Import };
+                                let op = if trimmed.starts_with("export ") {
+                                    Op::Export
+                                } else {
+                                    Op::Import
+                                };
                                 g.add_edge(fd.file_id, op, tid);
                                 imported_file_ids.insert(tid);
                                 matched_rel = true;
@@ -326,7 +347,9 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                     } else if let Some(ids) = sym_by_name.get(&imp) {
                         if ids.len() == 1 {
                             g.add_edge(fd.file_id, Op::Import, ids[0]);
-                            if let Some(&fid) = file_by_rel.get(g.nodes[ids[0] as usize].path.as_str()) {
+                            if let Some(&fid) =
+                                file_by_rel.get(g.nodes[ids[0] as usize].path.as_str())
+                            {
                                 imported_file_ids.insert(fid);
                             }
                         }
@@ -346,7 +369,8 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
             // Calls: ident followed by '(' (zero-alloc)
             if emitted < MAX_CALLS_PER_FILE {
                 for_each_call(trimmed, |ident| {
-                    if emitted >= MAX_CALLS_PER_FILE || ident.len() < 4 || stopwords.contains(ident) {
+                    if emitted >= MAX_CALLS_PER_FILE || ident.len() < 4 || stopwords.contains(ident)
+                    {
                         return;
                     }
                     if let Some(ids) = sym_by_name.get(ident) {
@@ -428,7 +452,11 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
                             while prev_i > 0 && (b[prev_i - 1] == b' ' || b[prev_i - 1] == b'\t') {
                                 prev_i -= 1;
                             }
-                            let prev_ch = if prev_i > 0 { Some(b[prev_i - 1]) } else { None };
+                            let prev_ch = if prev_i > 0 {
+                                Some(b[prev_i - 1])
+                            } else {
+                                None
+                            };
                             let mut next_i = k;
                             while next_i < b.len() && (b[next_i] == b' ' || b[next_i] == b'\t') {
                                 next_i += 1;
@@ -501,4 +529,3 @@ pub fn scan_dir_with_inv(root: &Path, inv_path: Option<&Path>) -> Graph {
 
     g.reorder_by_pagerank()
 }
-

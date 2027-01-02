@@ -1,6 +1,4 @@
-use super::query::{
-    abbrev_expand, light_en_stem, query_inv_bm25f_zinv3, weighted_query_tokens,
-};
+use super::query::{abbrev_expand, light_en_stem, query_inv_bm25f_zinv3, weighted_query_tokens};
 
 /// Flat uncompressed posting entry for zero-varint RAM-resident BM25F (Seismic/PISA style).
 #[derive(Clone, Copy)]
@@ -56,7 +54,9 @@ impl FlatInv3 {
         let mut f_inv_np = Vec::with_capacity(n_files);
         let mut cur = files_off;
         for _ in 0..n_files {
-            if cur + 10 > data.len() { break; }
+            if cur + 10 > data.len() {
+                break;
+            }
             let db = u32_at(cur) as f32;
             let ds = u16::from_le_bytes(data[cur + 4..cur + 6].try_into().unwrap()) as f32;
             let dp = u16::from_le_bytes(data[cur + 6..cur + 8].try_into().unwrap()) as f32;
@@ -65,7 +65,9 @@ impl FlatInv3 {
             f_inv_nb.push(W_B / (1.0 - B_B + B_B * (db / avg_b)).max(0.1));
             f_inv_ns.push(W_S / (1.0 - B_S + B_S * (ds / avg_s)).max(0.1));
             f_inv_np.push(W_P / (1.0 - B_P + B_P * (dp / avg_p)).max(0.1));
-            let s = std::str::from_utf8(data.get(cur..cur + plen)?).ok()?.to_string();
+            let s = std::str::from_utf8(data.get(cur..cur + plen)?)
+                .ok()?
+                .to_string();
             f_paths.push(s);
             cur += plen;
         }
@@ -80,7 +82,9 @@ impl FlatInv3 {
         for i in 0..n_terms {
             let toff = terms_off + u32_at(tdir_off + i * 4) as usize;
             let tlen = data[toff] as usize;
-            let Ok(ts) = std::str::from_utf8(&data[toff + 1..toff + 1 + tlen]) else { continue };
+            let Ok(ts) = std::str::from_utf8(&data[toff + 1..toff + 1 + tlen]) else {
+                continue;
+            };
             let meta = toff + 1 + tlen;
             let df_u = u32_at(meta);
             let p_rel = u32_at(meta + 4);
@@ -96,11 +100,24 @@ impl FlatInv3 {
             let mut prev_fid = 0u32;
             let mut first = true;
             while pos < end {
-                let Some(delta_fid) = read_varint(data, &mut pos) else { break };
-                let Some(tb) = read_varint(data, &mut pos) else { break };
-                let Some(ts_v) = read_varint(data, &mut pos) else { break };
-                let Some(tp) = read_varint(data, &mut pos) else { break };
-                let fid = if first { first = false; delta_fid } else { prev_fid + delta_fid };
+                let Some(delta_fid) = read_varint(data, &mut pos) else {
+                    break;
+                };
+                let Some(tb) = read_varint(data, &mut pos) else {
+                    break;
+                };
+                let Some(ts_v) = read_varint(data, &mut pos) else {
+                    break;
+                };
+                let Some(tp) = read_varint(data, &mut pos) else {
+                    break;
+                };
+                let fid = if first {
+                    first = false;
+                    delta_fid
+                } else {
+                    prev_fid + delta_fid
+                };
                 prev_fid = fid;
                 if (fid as usize) < n_files {
                     postings.push(FlatPosting {
@@ -116,7 +133,16 @@ impl FlatInv3 {
             term_meta.insert(s.clone(), (df_u, idf, p_start, p_end));
             terms_sorted.push((s, df_u, idf, p_start, p_end));
         }
-        Some(Self { n_files, f_paths, f_inv_nb, f_inv_ns, f_inv_np, postings, term_meta, terms_sorted })
+        Some(Self {
+            n_files,
+            f_paths,
+            f_inv_nb,
+            f_inv_ns,
+            f_inv_np,
+            postings,
+            term_meta,
+            terms_sorted,
+        })
     }
 
     fn lookup_prefix(&self, q: &str) -> Option<(u32, f32, u32, u32)> {
@@ -124,7 +150,9 @@ impl FlatInv3 {
             return None;
         }
         let pfx = &q[..5];
-        let idx = self.terms_sorted.partition_point(|(t, _, _, _, _)| t.as_str() < pfx);
+        let idx = self
+            .terms_sorted
+            .partition_point(|(t, _, _, _, _)| t.as_str() < pfx);
         if let Some((t, df, idf, ps, pe)) = self.terms_sorted.get(idx) {
             if t.starts_with(pfx) && t.len() <= q.len() + 6 {
                 return Some((*df, *idf, *ps, *pe));
@@ -133,7 +161,13 @@ impl FlatInv3 {
         None
     }
 
-    pub fn query_bm25f(&self, query: &str, limit: usize, scores: &mut Vec<f32>, touched: &mut Vec<usize>) -> Vec<(String, f32)> {
+    pub fn query_bm25f(
+        &self,
+        query: &str,
+        limit: usize,
+        scores: &mut Vec<f32>,
+        touched: &mut Vec<usize>,
+    ) -> Vec<(String, f32)> {
         let q_counts = weighted_query_tokens(query);
         if q_counts.is_empty() {
             return Vec::new();
@@ -162,7 +196,9 @@ impl FlatInv3 {
             if found.is_none() {
                 found = self.lookup_prefix(qt);
             }
-            let Some((df_u, idf, ps, pe)) = found else { continue };
+            let Some((df_u, idf, ps, pe)) = found else {
+                continue;
+            };
             if self.n_files >= 50 && (df_u as f32 / n_f.max(1.0)) > 0.45 {
                 continue;
             }
@@ -182,15 +218,36 @@ impl FlatInv3 {
         }
         let mut ranked: Vec<(usize, f32)> = touched
             .iter()
-            .filter_map(|&i| if scores[i] > 0.0 { Some((i, scores[i])) } else { None })
+            .filter_map(|&i| {
+                if scores[i] > 0.0 {
+                    Some((i, scores[i]))
+                } else {
+                    None
+                }
+            })
             .collect();
-        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+        ranked.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
         ranked.truncate(limit);
-        ranked.into_iter().map(|(i, s)| (self.f_paths[i].clone(), s)).collect()
+        ranked
+            .into_iter()
+            .map(|(i, s)| (self.f_paths[i].clone(), s))
+            .collect()
     }
 
-    pub fn query_top_idf_map(&self, q_map: &crate::graph::FxHashMap<String, f32>, k: usize) -> Vec<String> {
-        let max_df = if self.n_files >= 50 { (self.n_files as f32 * 0.45) as u32 } else { u32::MAX };
+    pub fn query_top_idf_map(
+        &self,
+        q_map: &crate::graph::FxHashMap<String, f32>,
+        k: usize,
+    ) -> Vec<String> {
+        let max_df = if self.n_files >= 50 {
+            (self.n_files as f32 * 0.45) as u32
+        } else {
+            u32::MAX
+        };
         let mut scored: Vec<(String, u32)> = Vec::new();
         for qt in q_map.keys() {
             if let Some(&(df, _, _, _)) = self.term_meta.get(qt.as_str()) {
@@ -206,7 +263,11 @@ impl FlatInv3 {
 }
 
 /// H172: zero-reparse variant of H167 (IQLoc) reusing an already-tokenized `weighted_query_tokens` map.
-pub fn query_top_idf_terms_map(data: &[u8], q_map: &crate::graph::FxHashMap<String, f32>, k: usize) -> Vec<String> {
+pub fn query_top_idf_terms_map(
+    data: &[u8],
+    q_map: &crate::graph::FxHashMap<String, f32>,
+    k: usize,
+) -> Vec<String> {
     let is_v3 = data.len() >= 38 && data.starts_with(b"ZINV3\0");
     let is_v2 = !is_v3 && data.len() >= 30 && data.starts_with(b"ZINV2\0");
     if !is_v3 && !is_v2 {
@@ -214,15 +275,29 @@ pub fn query_top_idf_terms_map(data: &[u8], q_map: &crate::graph::FxHashMap<Stri
     }
     let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
     let (n_files, n_terms, tdir_off, terms_off) = if is_v3 {
-        (u32_at(6) as usize, u32_at(22) as usize, u32_at(30) as usize, u32_at(34) as usize)
+        (
+            u32_at(6) as usize,
+            u32_at(22) as usize,
+            u32_at(30) as usize,
+            u32_at(34) as usize,
+        )
     } else {
-        (u32_at(6) as usize, u32_at(14) as usize, u32_at(22) as usize, u32_at(26) as usize)
+        (
+            u32_at(6) as usize,
+            u32_at(14) as usize,
+            u32_at(22) as usize,
+            u32_at(26) as usize,
+        )
     };
     if n_files == 0 || n_terms == 0 {
         return Vec::new();
     }
     let mut scored: Vec<(String, u32)> = Vec::new();
-    let max_df = if n_files >= 50 { (n_files as f32 * 0.45) as u32 } else { u32::MAX };
+    let max_df = if n_files >= 50 {
+        (n_files as f32 * 0.45) as u32
+    } else {
+        u32::MAX
+    };
     for qt in q_map.keys() {
         let qtb = qt.as_bytes();
         let mut lo = 0usize;
@@ -290,7 +365,9 @@ pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(Stri
     let mut f_pos: Vec<(usize, usize)> = Vec::with_capacity(n_files);
     let mut cur = files_off;
     for _ in 0..n_files {
-        if cur + 6 > data.len() { break; }
+        if cur + 6 > data.len() {
+            break;
+        }
         let dl = u32_at(cur) as f32;
         let plen = u16::from_le_bytes(data[cur + 4..cur + 6].try_into().unwrap()) as usize;
         cur += 6;
@@ -359,7 +436,9 @@ pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(Stri
                 }
             }
         }
-        let Some((df_u, p_rel, p_len)) = found else { continue };
+        let Some((df_u, p_rel, p_len)) = found else {
+            continue;
+        };
         let df = df_u as f32;
         // H015: downweight repo-ubiquitous terms (dynamic stopwords)
         let df_ratio = df / n_f.max(1.0);
@@ -377,9 +456,18 @@ pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(Stri
         let mut prev_fid = 0u32;
         let mut first = true;
         while pos < end {
-            let Some(delta_fid) = read_varint(data, &mut pos) else { break };
-            let Some(tf_u) = read_varint(data, &mut pos) else { break };
-            let fid = if first { first = false; delta_fid } else { prev_fid + delta_fid };
+            let Some(delta_fid) = read_varint(data, &mut pos) else {
+                break;
+            };
+            let Some(tf_u) = read_varint(data, &mut pos) else {
+                break;
+            };
+            let fid = if first {
+                first = false;
+                delta_fid
+            } else {
+                prev_fid + delta_fid
+            };
             prev_fid = fid;
             let fi = fid as usize;
             if fi < f_dl.len() {
@@ -404,7 +492,11 @@ pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(Stri
             }
         })
         .collect();
-    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
     ranked.truncate(limit);
     ranked
         .into_iter()
@@ -415,4 +507,3 @@ pub fn query_inv_bm25_bytes(data: &[u8], query: &str, limit: usize) -> Vec<(Stri
         })
         .collect()
 }
-

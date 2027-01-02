@@ -184,7 +184,9 @@ impl<'a> RegexCompiler<'a> {
                 return Err(format!("cannot apply quantifier '{q}' to anchor"));
             }
             self.next();
-            if matches!(self.peek(), Some('*' | '+' | '?')) || self.peek_braced_quantifier().is_some() {
+            if matches!(self.peek(), Some('*' | '+' | '?'))
+                || self.peek_braced_quantifier().is_some()
+            {
                 return Err("chained quantifiers are not supported in regex".to_string());
             }
             frag = match q {
@@ -216,7 +218,9 @@ impl<'a> RegexCompiler<'a> {
             }
             if let Some(max) = max_opt {
                 if min > max {
-                    return Err(format!("invalid regex quantifier '{{{min},{max}}}': min > max"));
+                    return Err(format!(
+                        "invalid regex quantifier '{{{min},{max}}}': min > max"
+                    ));
                 }
                 if max > MAX_REPEAT_BOUND {
                     return Err(format!(
@@ -229,7 +233,9 @@ impl<'a> RegexCompiler<'a> {
                 ));
             }
             self.pos = after_quant;
-            if matches!(self.peek(), Some('*' | '+' | '?')) || self.peek_braced_quantifier().is_some() {
+            if matches!(self.peek(), Some('*' | '+' | '?'))
+                || self.peek_braced_quantifier().is_some()
+            {
                 return Err("chained quantifiers are not supported in regex".to_string());
             }
             let clone_atom = |compiler: &mut Self| -> Result<NfaFrag, String> {
@@ -394,7 +400,9 @@ impl<'a> RegexCompiler<'a> {
                             self.next();
                             let hi = self.parse_class_char()?;
                             if lo > hi {
-                                return Err(format!("invalid character range '{lo}-{hi}' in regex"));
+                                return Err(format!(
+                                    "invalid character range '{lo}-{hi}' in regex"
+                                ));
                             }
                             ranges.push((lo, hi));
                         } else {
@@ -527,7 +535,11 @@ impl<'a> RegexCompiler<'a> {
                 })
             }
             other => {
-                let lit = if self.ci { other.to_ascii_lowercase() } else { other };
+                let lit = if self.ci {
+                    other.to_ascii_lowercase()
+                } else {
+                    other
+                };
                 let s = self.push_state(NfaState::Atom(RxAtom::Lit(lit), UNPATCHED))?;
                 Ok(NfaFrag {
                     start: s,
@@ -538,4 +550,3 @@ impl<'a> RegexCompiler<'a> {
         }
     }
 }
-

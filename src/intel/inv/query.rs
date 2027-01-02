@@ -14,9 +14,25 @@ pub(crate) fn is_weighted_inv_line(line: &[u8]) -> bool {
         return false;
     }
     let starts_any = [
-        b"def ".as_slice(), b"async def ", b"class ", b"fn ", b"pub fn ", b"pub(crate) fn ",
-        b"struct ", b"pub struct ", b"trait ", b"pub trait ", b"enum ", b"pub enum ",
-        b"func ", b"type ", b"export ", b"interface ", b"raise ", b"throw ", b"panic!",
+        b"def ".as_slice(),
+        b"async def ",
+        b"class ",
+        b"fn ",
+        b"pub fn ",
+        b"pub(crate) fn ",
+        b"struct ",
+        b"pub struct ",
+        b"trait ",
+        b"pub trait ",
+        b"enum ",
+        b"pub enum ",
+        b"func ",
+        b"type ",
+        b"export ",
+        b"interface ",
+        b"raise ",
+        b"throw ",
+        b"panic!",
     ];
     if starts_any.iter().any(|p| t.starts_with(p)) {
         return true;
@@ -37,11 +53,35 @@ pub fn query_inv_bm25(inv_path: &Path, query: &str, limit: usize) -> Vec<(String
 pub(crate) fn is_issue_template_stop(t: &str) -> bool {
     matches!(
         t,
-        "expected" | "actual" | "reproduce" | "reproduction" | "steps" | "please"
-            | "should" | "currently" | "behavior" | "behaviour" | "describe"
-            | "environment" | "version" | "versions" | "python" | "issue"
-            | "thanks" | "hello" | "would" | "could" | "following" | "example"
-            | "doesn" | "don" | "isn" | "won" | "can" | "got" | "want"
+        "expected"
+            | "actual"
+            | "reproduce"
+            | "reproduction"
+            | "steps"
+            | "please"
+            | "should"
+            | "currently"
+            | "behavior"
+            | "behaviour"
+            | "describe"
+            | "environment"
+            | "version"
+            | "versions"
+            | "python"
+            | "issue"
+            | "thanks"
+            | "hello"
+            | "would"
+            | "could"
+            | "following"
+            | "example"
+            | "doesn"
+            | "don"
+            | "isn"
+            | "won"
+            | "can"
+            | "got"
+            | "want"
     )
 }
 
@@ -53,22 +93,46 @@ pub(crate) fn light_en_stem(t: &str) -> Option<String> {
     let s = if let Some(b) = t.strip_suffix("ies") {
         format!("{b}y")
     } else if let Some(b) = t.strip_suffix("ing") {
-        if b.len() >= 3 { b.to_string() } else { return None }
+        if b.len() >= 3 {
+            b.to_string()
+        } else {
+            return None;
+        }
     } else if let Some(b) = t.strip_suffix("ed") {
-        if b.len() >= 3 { b.to_string() } else { return None }
+        if b.len() >= 3 {
+            b.to_string()
+        } else {
+            return None;
+        }
     } else if let Some(b) = t.strip_suffix("es") {
-        if b.len() >= 3 { b.to_string() } else { return None }
+        if b.len() >= 3 {
+            b.to_string()
+        } else {
+            return None;
+        }
     } else {
         let b = t.strip_suffix('s')?;
-        if b.len() >= 4 && !t.ends_with("ss") { b.to_string() } else { return None }
+        if b.len() >= 4 && !t.ends_with("ss") {
+            b.to_string()
+        } else {
+            return None;
+        }
     };
-    if s.len() >= 3 { Some(s) } else { None }
+    if s.len() >= 3 {
+        Some(s)
+    } else {
+        None
+    }
 }
 
 /// True 3-field BM25F (Robertson et al., CIKM 2004) over `ZINV3` binary inverted index.
 /// Independent length normalization `b_f` and field weights `w_f` for body, sym/error, and path.
 /// Coord factor disabled (validated on SWE-bench 645 hold-out +0.0038 MRR and gate300 +0.0024 MRR).
-pub(crate) fn query_inv_bm25f_zinv3(data: &[u8], q_counts: &crate::graph::FxHashMap<String, f32>, limit: usize) -> Vec<(String, f32)> {
+pub(crate) fn query_inv_bm25f_zinv3(
+    data: &[u8],
+    q_counts: &crate::graph::FxHashMap<String, f32>,
+    limit: usize,
+) -> Vec<(String, f32)> {
     use crate::graph::read_varint;
     let u32_at = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
     let n_files = u32_at(6) as usize;
@@ -89,7 +153,9 @@ pub(crate) fn query_inv_bm25f_zinv3(data: &[u8], q_counts: &crate::graph::FxHash
     let mut f_pos: Vec<(usize, usize)> = Vec::with_capacity(n_files);
     let mut cur = files_off;
     for _ in 0..n_files {
-        if cur + 10 > data.len() { break; }
+        if cur + 10 > data.len() {
+            break;
+        }
         let db = u32_at(cur) as f32;
         let ds = u16::from_le_bytes(data[cur + 4..cur + 6].try_into().unwrap()) as f32;
         let dp = u16::from_le_bytes(data[cur + 6..cur + 8].try_into().unwrap()) as f32;
@@ -185,7 +251,9 @@ pub(crate) fn query_inv_bm25f_zinv3(data: &[u8], q_counts: &crate::graph::FxHash
         if found.is_none() {
             found = lookup_prefix(qt.as_bytes());
         }
-        let Some((df_u, p_rel, p_len)) = found else { continue };
+        let Some((df_u, p_rel, p_len)) = found else {
+            continue;
+        };
         let df = df_u as f32;
         if n_files >= 50 && (df / n_f.max(1.0)) > 0.45 {
             continue;
@@ -200,11 +268,24 @@ pub(crate) fn query_inv_bm25f_zinv3(data: &[u8], q_counts: &crate::graph::FxHash
         let mut prev_fid = 0u32;
         let mut first = true;
         while pos < end {
-            let Some(delta_fid) = read_varint(data, &mut pos) else { break };
-            let Some(tf_b_u) = read_varint(data, &mut pos) else { break };
-            let Some(tf_s_u) = read_varint(data, &mut pos) else { break };
-            let Some(tf_p_u) = read_varint(data, &mut pos) else { break };
-            let fid = if first { first = false; delta_fid } else { prev_fid + delta_fid };
+            let Some(delta_fid) = read_varint(data, &mut pos) else {
+                break;
+            };
+            let Some(tf_b_u) = read_varint(data, &mut pos) else {
+                break;
+            };
+            let Some(tf_s_u) = read_varint(data, &mut pos) else {
+                break;
+            };
+            let Some(tf_p_u) = read_varint(data, &mut pos) else {
+                break;
+            };
+            let fid = if first {
+                first = false;
+                delta_fid
+            } else {
+                prev_fid + delta_fid
+            };
             prev_fid = fid;
             let fi = fid as usize;
             if fi < f_dlb.len() {
@@ -226,7 +307,11 @@ pub(crate) fn query_inv_bm25f_zinv3(data: &[u8], q_counts: &crate::graph::FxHash
         .enumerate()
         .filter_map(|(i, s)| if s > 0.0 { Some((i, s)) } else { None })
         .collect();
-    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    ranked.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
     ranked.truncate(limit);
     ranked
         .into_iter()
@@ -255,7 +340,8 @@ pub(crate) fn weighted_query_tokens(query: &str) -> crate::graph::FxHashMap<Stri
         }
         let tb = t.as_bytes();
         // Skip external stdlib/site-packages traceback frames that pollute BM25F
-        if t.contains("/site-packages/") || t.contains("/usr/lib/") || t.contains("/dist-packages/") {
+        if t.contains("/site-packages/") || t.contains("/usr/lib/") || t.contains("/dist-packages/")
+        {
             continue;
         }
         let w = if !seen_title {
@@ -299,7 +385,10 @@ pub(crate) fn weighted_query_tokens(query: &str) -> crate::graph::FxHashMap<Stri
             1.0f32
         };
         for tok in split_ident_tokens(t) {
-            if tok.len() >= 2 && !crate::dsl::is_q_stop(tok.as_str()) && !is_issue_template_stop(tok.as_str()) {
+            if tok.len() >= 2
+                && !crate::dsl::is_q_stop(tok.as_str())
+                && !is_issue_template_stop(tok.as_str())
+            {
                 *q_counts.entry(tok).or_insert(0.0) += w;
             }
         }
@@ -344,4 +433,3 @@ pub(crate) fn abbrev_expand(t: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-

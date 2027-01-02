@@ -10,7 +10,10 @@ fn avx2_matches_scalar_find_ci_ascii() {
     let needle = b"abcdef";
     let got = unsafe { find_ci_ascii_avx2(hay.as_bytes(), needle) };
     assert_eq!(got, Some(40));
-    assert_eq!(unsafe { find_ci_ascii_avx2(hay.as_bytes(), b"notfound") }, None);
+    assert_eq!(
+        unsafe { find_ci_ascii_avx2(hay.as_bytes(), b"notfound") },
+        None
+    );
 }
 
 #[test]
@@ -19,7 +22,8 @@ fn rank_and_per_file_prioritizes_code_and_caps_hits() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let tmp = std::env::temp_dir().join(format!("zincos_grep_rank_{}_{}", std::process::id(), nanos));
+    let tmp =
+        std::env::temp_dir().join(format!("zincos_grep_rank_{}_{}", std::process::id(), nanos));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(tmp.join("tests")).unwrap();
 
@@ -60,15 +64,43 @@ fn rank_and_per_file_prioritizes_code_and_caps_hits() {
     let pos_test = ranked.out.find("tests/t_case.rs").unwrap();
     let pos_md = ranked.out.find("a_doc.md").unwrap();
     let pos_json = ranked.out.find("b_cfg.json").unwrap();
-    assert!(pos_src < pos_test, "expected z_src.rs before tests/t_case.rs:\n{}", ranked.out);
-    assert!(pos_test < pos_json, "expected tests/t_case.rs before b_cfg.json:\n{}", ranked.out);
-    assert!(pos_json < pos_md, "expected b_cfg.json before a_doc.md:\n{}", ranked.out);
+    assert!(
+        pos_src < pos_test,
+        "expected z_src.rs before tests/t_case.rs:\n{}",
+        ranked.out
+    );
+    assert!(
+        pos_test < pos_json,
+        "expected tests/t_case.rs before b_cfg.json:\n{}",
+        ranked.out
+    );
+    assert!(
+        pos_json < pos_md,
+        "expected b_cfg.json before a_doc.md:\n{}",
+        ranked.out
+    );
 
     // Verify per_file: 1 caps rendered hit lines to 1 per file and shows +Nh truncation markers.
-    assert!(ranked.out.contains("  1:fn main()"), "missing first hit in z_src.rs:\n{}", ranked.out);
-    assert!(!ranked.out.contains("  2:fn helper()"), "second hit should be capped:\n{}", ranked.out);
-    assert!(ranked.out.contains("  +1h\n"), "missing +1h for z_src.rs:\n{}", ranked.out);
-    assert!(ranked.out.contains("  +2h\n"), "missing +2h for 3-hit files:\n{}", ranked.out);
+    assert!(
+        ranked.out.contains("  1:fn main()"),
+        "missing first hit in z_src.rs:\n{}",
+        ranked.out
+    );
+    assert!(
+        !ranked.out.contains("  2:fn helper()"),
+        "second hit should be capped:\n{}",
+        ranked.out
+    );
+    assert!(
+        ranked.out.contains("  +1h\n"),
+        "missing +1h for z_src.rs:\n{}",
+        ranked.out
+    );
+    assert!(
+        ranked.out.contains("  +2h\n"),
+        "missing +2h for 3-hit files:\n{}",
+        ranked.out
+    );
 
     // Default behavior (rank: false, per_file: 0) remains alphabetical and uncapped at 1.
     let default_res = cmd_grep_opts("needle_tok", &tmp, &GrepOpts::default()).unwrap();
@@ -88,18 +120,15 @@ fn r01_repo_relative_paths_multi_filter_and_roundtrip() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!("zincos_r01_rel_{}_{}", std::process::id(), nanos));
+    let repo =
+        std::env::temp_dir().join(format!("zincos_r01_rel_{}_{}", std::process::id(), nanos));
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join("Core/Inc")).unwrap();
     fs::create_dir_all(repo.join("Core/Src")).unwrap();
     fs::create_dir_all(repo.join("Drivers/HAL/Src")).unwrap();
 
-    fs::write(
-        repo.join("Core/Inc/bmp280.h"),
-        "int bmp280_init(void);\n",
-    )
-    .unwrap();
+    fs::write(repo.join("Core/Inc/bmp280.h"), "int bmp280_init(void);\n").unwrap();
     fs::write(
         repo.join("Core/Src/bmp280.c"),
         "#include \"bmp280.h\"\nint bmp280_init(void) {\n    return HAL_SPI_Transmit();\n}\n",
@@ -114,34 +143,71 @@ fn r01_repo_relative_paths_multi_filter_and_roundtrip() {
     // 1. Single subdirectory filter preserves repo-relative prefix in `f`
     let f_res = cmd_find_in_repo(&repo, &repo, ".h", &[PathBuf::from("Core")]).unwrap();
     assert_eq!(f_res.hits, 1);
-    assert!(f_res.out.starts_with("Core/Inc/bmp280.h\n"), "got:\n{}", f_res.out);
+    assert!(
+        f_res.out.starts_with("Core/Inc/bmp280.h\n"),
+        "got:\n{}",
+        f_res.out
+    );
     assert_eq!(f_res.matches[0].path, "Core/Inc/bmp280.h");
 
     // 2. Standalone cmd_find on subdirectory inside a git repo also preserves prefix
     let f_sub = cmd_find(".h", &repo.join("Core")).unwrap();
-    assert!(f_sub.out.starts_with("Core/Inc/bmp280.h\n"), "got:\n{}", f_sub.out);
+    assert!(
+        f_sub.out.starts_with("Core/Inc/bmp280.h\n"),
+        "got:\n{}",
+        f_sub.out
+    );
 
     // 3. Multi-filter grep (literal + regex) emits full repo-relative prefixes and deduplicates overlaps
     let g_lit = cmd_grep_in_repo(
         &repo,
         &repo,
         "HAL_SPI_Transmit",
-        &[PathBuf::from("Core"), PathBuf::from("Core/Src"), PathBuf::from("Drivers")],
+        &[
+            PathBuf::from("Core"),
+            PathBuf::from("Core/Src"),
+            PathBuf::from("Drivers"),
+        ],
         &GrepOpts {
             collect_matches: true,
             ..Default::default()
         },
     )
     .unwrap();
-    assert_eq!(g_lit.hits, 2, "overlapping Core + Core/Src must deduplicate:\n{}", g_lit.out);
-    assert!(g_lit.out.contains("Core/Src/bmp280.c\n"), "got:\n{}", g_lit.out);
-    assert!(g_lit.out.contains("Drivers/HAL/Src/hal_spi.c\n"), "got:\n{}", g_lit.out);
-    assert_eq!(g_lit.out.matches("-- ").count(), 1, "must emit single footer:\n{}", g_lit.out);
+    assert_eq!(
+        g_lit.hits, 2,
+        "overlapping Core + Core/Src must deduplicate:\n{}",
+        g_lit.out
+    );
+    assert!(
+        g_lit.out.contains("Core/Src/bmp280.c\n"),
+        "got:\n{}",
+        g_lit.out
+    );
+    assert!(
+        g_lit.out.contains("Drivers/HAL/Src/hal_spi.c\n"),
+        "got:\n{}",
+        g_lit.out
+    );
+    assert_eq!(
+        g_lit.out.matches("-- ").count(),
+        1,
+        "must emit single footer:\n{}",
+        g_lit.out
+    );
     assert_eq!(
         g_lit.matches,
         vec![
-            GrepMatch { path: "Core/Src/bmp280.c".into(), line: 3, column: 12 },
-            GrepMatch { path: "Drivers/HAL/Src/hal_spi.c".into(), line: 1, column: 5 },
+            GrepMatch {
+                path: "Core/Src/bmp280.c".into(),
+                line: 3,
+                column: 12
+            },
+            GrepMatch {
+                path: "Drivers/HAL/Src/hal_spi.c".into(),
+                line: 1,
+                column: 5
+            },
         ]
     );
 
@@ -164,19 +230,39 @@ fn r01_repo_relative_paths_multi_filter_and_roundtrip() {
     assert_eq!(g_rx.matches[1].path, "Drivers/HAL/Src/hal_spi.c");
 
     // 4. Invocation from a subdirectory (`base_dir = repo/Core`, target = `Inc`) still emits repo-relative path
-    let f_from_sub = cmd_find_in_repo(&repo, &repo.join("Core"), ".h", &[PathBuf::from("Inc")]).unwrap();
-    assert!(f_from_sub.out.starts_with("Core/Inc/bmp280.h\n"), "got:\n{}", f_from_sub.out);
+    let f_from_sub =
+        cmd_find_in_repo(&repo, &repo.join("Core"), ".h", &[PathBuf::from("Inc")]).unwrap();
+    assert!(
+        f_from_sub.out.starts_with("Core/Inc/bmp280.h\n"),
+        "got:\n{}",
+        f_from_sub.out
+    );
 
     // 5. Round-trip: every path emitted by `f` and `g` resolves directly against `repo` for read, sig, and extract
-    for rel in [f_res.matches[0].path.as_str(), g_lit.matches[0].path.as_str(), g_lit.matches[1].path.as_str()] {
+    for rel in [
+        f_res.matches[0].path.as_str(),
+        g_lit.matches[0].path.as_str(),
+        g_lit.matches[1].path.as_str(),
+    ] {
         let full = repo.join(rel);
-        assert!(full.is_file(), "round-trip read missing: {}", full.display());
+        assert!(
+            full.is_file(),
+            "round-trip read missing: {}",
+            full.display()
+        );
         let sig = crate::tools::cmd_sig(&full).unwrap();
         assert!(!sig.is_empty(), "round-trip sig empty for {rel}");
     }
-    let spec = format!("{}:bmp280_init", repo.join(&g_lit.matches[0].path).display());
-    let extracted = crate::tools::cmd_extract(&spec, &repo.join(".git/zincos/idx"), false, None, None).unwrap();
-    assert!(extracted.contains("HAL_SPI_Transmit"), "round-trip extract failed: {extracted}");
+    let spec = format!(
+        "{}:bmp280_init",
+        repo.join(&g_lit.matches[0].path).display()
+    );
+    let extracted =
+        crate::tools::cmd_extract(&spec, &repo.join(".git/zincos/idx"), false, None, None).unwrap();
+    assert!(
+        extracted.contains("HAL_SPI_Transmit"),
+        "round-trip extract failed: {extracted}"
+    );
 
     let _ = fs::remove_dir_all(&repo);
 }
@@ -187,7 +273,11 @@ fn r01_spaces_unicode_and_colon_paths_preserve_coordinates() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!("zincos_r01_special_{}_{}", std::process::id(), nanos));
+    let repo = std::env::temp_dir().join(format!(
+        "zincos_r01_special_{}_{}",
+        std::process::id(),
+        nanos
+    ));
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join("dir with spaces/módulo café")).unwrap();
@@ -207,13 +297,7 @@ fn r01_spaces_unicode_and_colon_paths_preserve_coordinates() {
         .unwrap();
     }
 
-    let f_res = cmd_find_in_repo(
-        &repo,
-        &repo,
-        ".rs",
-        &[PathBuf::from("dir with spaces")],
-    )
-    .unwrap();
+    let f_res = cmd_find_in_repo(&repo, &repo, ".rs", &[PathBuf::from("dir with spaces")]).unwrap();
     assert_eq!(f_res.hits, 1);
     assert_eq!(f_res.matches[0].path, "dir with spaces/módulo café/ação.rs");
 
@@ -233,9 +317,14 @@ fn r01_spaces_unicode_and_colon_paths_preserve_coordinates() {
     }));
     #[cfg(unix)]
     {
-        assert!(g_res.matches.iter().any(|m| {
-            m.path == "ns:v1/mod:part.rs" && m.line == 1 && m.column == 26
-        }), "colon path match missing: {:?}", g_res.matches);
+        assert!(
+            g_res
+                .matches
+                .iter()
+                .any(|m| { m.path == "ns:v1/mod:part.rs" && m.line == 1 && m.column == 26 }),
+            "colon path match missing: {:?}",
+            g_res.matches
+        );
         assert!(repo.join("ns:v1/mod:part.rs").is_file());
     }
 
@@ -248,7 +337,8 @@ fn r01_symlinks_and_root_mismatch_cannot_escape_root() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let parent = std::env::temp_dir().join(format!("zincos_r01_sec_{}_{}", std::process::id(), nanos));
+    let parent =
+        std::env::temp_dir().join(format!("zincos_r01_sec_{}_{}", std::process::id(), nanos));
     let _ = fs::remove_dir_all(&parent);
     let repo_a = parent.join("repo_a");
     let repo_b = parent.join("repo_b");
@@ -261,7 +351,11 @@ fn r01_symlinks_and_root_mismatch_cannot_escape_root() {
 
     fs::write(repo_a.join("src/inside.rs"), "fn needle_safe() {}\n").unwrap();
     fs::write(repo_b.join("src/other.rs"), "fn needle_safe() {}\n").unwrap();
-    fs::write(outside.join("secret.rs"), "fn needle_safe() { /* LEAKED_OUTSIDE */ }\n").unwrap();
+    fs::write(
+        outside.join("secret.rs"),
+        "fn needle_safe() { /* LEAKED_OUTSIDE */ }\n",
+    )
+    .unwrap();
 
     // Root mismatch via relative escape `../outside_secret`
     let err_rel = cmd_grep_in_repo(
@@ -272,15 +366,14 @@ fn r01_symlinks_and_root_mismatch_cannot_escape_root() {
         &GrepOpts::default(),
     )
     .unwrap_err();
-    assert!(err_rel.contains("escapes repository root"), "got: {err_rel}");
+    assert!(
+        err_rel.contains("escapes repository root"),
+        "got: {err_rel}"
+    );
 
     // Root mismatch across two different repositories
-    let resolved_root = resolve_search_repo_root(
-        None,
-        &parent,
-        &[repo_a.join("src"), repo_b.join("src")],
-    )
-    .unwrap();
+    let resolved_root =
+        resolve_search_repo_root(None, &parent, &[repo_a.join("src"), repo_b.join("src")]).unwrap();
     let err_mismatch = cmd_grep_in_repo(
         &resolved_root,
         &parent,
@@ -289,20 +382,38 @@ fn r01_symlinks_and_root_mismatch_cannot_escape_root() {
         &GrepOpts::default(),
     )
     .unwrap_err();
-    assert!(err_mismatch.contains("escapes repository root"), "got: {err_mismatch}");
+    assert!(
+        err_mismatch.contains("escapes repository root"),
+        "got: {err_mismatch}"
+    );
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
         // Internal file symlink, internal cyclic dir symlink, external file & dir symlinks
-        symlink(repo_a.join("src/inside.rs"), repo_a.join("src/sub/internal_link.rs")).unwrap();
+        symlink(
+            repo_a.join("src/inside.rs"),
+            repo_a.join("src/sub/internal_link.rs"),
+        )
+        .unwrap();
         symlink(repo_a.join("src"), repo_a.join("src/sub/loop_dir")).unwrap();
         symlink(outside.join("secret.rs"), repo_a.join("src/ext_file.rs")).unwrap();
         symlink(&outside, repo_a.join("src/ext_dir")).unwrap();
 
         // Directory walk (literal, regex, find) must skip external symlinks, not loop, and deduplicate internal symlinks
-        let g_lit = cmd_grep_in_repo(&repo_a, &repo_a, "needle_safe", &[PathBuf::from("src")], &GrepOpts::default()).unwrap();
-        assert_eq!(g_lit.hits, 1, "must not leak external or duplicate internal symlink:\n{}", g_lit.out);
+        let g_lit = cmd_grep_in_repo(
+            &repo_a,
+            &repo_a,
+            "needle_safe",
+            &[PathBuf::from("src")],
+            &GrepOpts::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            g_lit.hits, 1,
+            "must not leak external or duplicate internal symlink:\n{}",
+            g_lit.out
+        );
         assert!(!g_lit.out.contains("LEAKED_OUTSIDE") && !g_lit.out.contains("secret.rs"));
         assert!(g_lit.out.contains("src/inside.rs"));
 
@@ -311,10 +422,17 @@ fn r01_symlinks_and_root_mismatch_cannot_escape_root() {
             &repo_a,
             "needle_.*",
             &[PathBuf::from("src")],
-            &GrepOpts { regex: true, ..Default::default() },
+            &GrepOpts {
+                regex: true,
+                ..Default::default()
+            },
         )
         .unwrap();
-        assert_eq!(g_rx.hits, 1, "regex walk leaked or duplicated:\n{}", g_rx.out);
+        assert_eq!(
+            g_rx.hits, 1,
+            "regex walk leaked or duplicated:\n{}",
+            g_rx.out
+        );
         assert!(!g_rx.out.contains("LEAKED_OUTSIDE"));
 
         let f_res = cmd_find_in_repo(&repo_a, &repo_a, ".rs", &[PathBuf::from("src")]).unwrap();
@@ -330,7 +448,10 @@ fn r01_symlinks_and_root_mismatch_cannot_escape_root() {
             &GrepOpts::default(),
         )
         .unwrap_err();
-        assert!(err_ext.contains("escapes repository root"), "got: {err_ext}");
+        assert!(
+            err_ext.contains("escapes repository root"),
+            "got: {err_ext}"
+        );
 
         // Explicit target pointing to internal symlink resolves cleanly to canonical repo-relative path
         let ok_int = cmd_grep_in_repo(
@@ -342,7 +463,11 @@ fn r01_symlinks_and_root_mismatch_cannot_escape_root() {
         )
         .unwrap();
         assert_eq!(ok_int.hits, 1);
-        assert!(ok_int.out.starts_with("src/inside.rs\n"), "got:\n{}", ok_int.out);
+        assert!(
+            ok_int.out.starts_with("src/inside.rs\n"),
+            "got:\n{}",
+            ok_int.out
+        );
     }
 
     let _ = fs::remove_dir_all(&parent);
@@ -354,7 +479,11 @@ fn r06_hidden_config_allowlist_flag_gitignore_and_secret_protection() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!("zincos_r06_hidden_{}_{}", std::process::id(), nanos));
+    let repo = std::env::temp_dir().join(format!(
+        "zincos_r06_hidden_{}_{}",
+        std::process::id(),
+        nanos
+    ));
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join(".github/workflows")).unwrap();
@@ -362,28 +491,103 @@ fn r06_hidden_config_allowlist_flag_gitignore_and_secret_protection() {
     fs::create_dir_all(repo.join(".hidden_nested/sub")).unwrap();
     fs::create_dir_all(repo.join(".hidden_ignored")).unwrap();
 
-    fs::write(repo.join(".git/config"), "[core]\n\tmarker_token = GIT_SECRET\n").unwrap();
-    fs::write(repo.join(".github/workflows/ci.yml"), "run: pytest # marker_token\n").unwrap();
-    fs::write(repo.join(".gitlab-ci.yml"), "script: pytest # marker_token\n").unwrap();
-    fs::write(repo.join(".vscode/settings.json"), "{\"note\": \"marker_token\"}\n").unwrap();
-    fs::write(repo.join(".env.example"), "API_KEY=example # marker_token\n").unwrap();
-    fs::write(repo.join(".env"), "API_KEY=REAL_SECRET_MARKER marker_token\n").unwrap();
-    fs::write(repo.join(".env.production"), "DB_PASS=PROD_SECRET marker_token\n").unwrap();
+    fs::write(
+        repo.join(".git/config"),
+        "[core]\n\tmarker_token = GIT_SECRET\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".github/workflows/ci.yml"),
+        "run: pytest # marker_token\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".gitlab-ci.yml"),
+        "script: pytest # marker_token\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".vscode/settings.json"),
+        "{\"note\": \"marker_token\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".env.example"),
+        "API_KEY=example # marker_token\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".env"),
+        "API_KEY=REAL_SECRET_MARKER marker_token\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".env.production"),
+        "DB_PASS=PROD_SECRET marker_token\n",
+    )
+    .unwrap();
     fs::write(repo.join("tls.key"), "PRIVATE KEY marker_token\n").unwrap();
-    fs::write(repo.join(".hidden_nested/sub/cfg.yml"), "nested: marker_token\n").unwrap();
-    fs::write(repo.join(".hidden_ignored/skip.yml"), "ignored: marker_token\n").unwrap();
+    fs::write(
+        repo.join(".hidden_nested/sub/cfg.yml"),
+        "nested: marker_token\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join(".hidden_ignored/skip.yml"),
+        "ignored: marker_token\n",
+    )
+    .unwrap();
     fs::write(repo.join(".gitignore"), ".hidden_ignored/\n").unwrap();
 
     // 1. Default policy: allowlisted CI/editor config visible; .git, secrets, and non-allowlisted hidden excluded
-    let f_def = cmd_find_in_repo_opts(&repo, &repo, ".yml|.json|.env|config", &[PathBuf::from(".")], false).unwrap();
-    assert!(f_def.out.contains(".github/workflows/ci.yml"), "missing .github/workflows: {}", f_def.out);
-    assert!(f_def.out.contains(".gitlab-ci.yml"), "missing .gitlab-ci.yml: {}", f_def.out);
-    assert!(f_def.out.contains(".vscode/settings.json"), "missing .vscode: {}", f_def.out);
-    assert!(f_def.out.contains(".env.example"), "missing .env.example: {}", f_def.out);
-    assert!(!f_def.out.contains(".git/config"), "leaked .git/config: {}", f_def.out);
-    assert!(!f_def.out.contains("\n.env\n") && !f_def.out.starts_with(".env\n"), "leaked .env: {}", f_def.out);
-    assert!(!f_def.out.contains(".env.production"), "leaked .env.production: {}", f_def.out);
-    assert!(!f_def.out.contains(".hidden_nested"), "unexpected hidden_nested without --hidden: {}", f_def.out);
+    let f_def = cmd_find_in_repo_opts(
+        &repo,
+        &repo,
+        ".yml|.json|.env|config",
+        &[PathBuf::from(".")],
+        false,
+    )
+    .unwrap();
+    assert!(
+        f_def.out.contains(".github/workflows/ci.yml"),
+        "missing .github/workflows: {}",
+        f_def.out
+    );
+    assert!(
+        f_def.out.contains(".gitlab-ci.yml"),
+        "missing .gitlab-ci.yml: {}",
+        f_def.out
+    );
+    assert!(
+        f_def.out.contains(".vscode/settings.json"),
+        "missing .vscode: {}",
+        f_def.out
+    );
+    assert!(
+        f_def.out.contains(".env.example"),
+        "missing .env.example: {}",
+        f_def.out
+    );
+    assert!(
+        !f_def.out.contains(".git/config"),
+        "leaked .git/config: {}",
+        f_def.out
+    );
+    assert!(
+        !f_def.out.contains("\n.env\n") && !f_def.out.starts_with(".env\n"),
+        "leaked .env: {}",
+        f_def.out
+    );
+    assert!(
+        !f_def.out.contains(".env.production"),
+        "leaked .env.production: {}",
+        f_def.out
+    );
+    assert!(
+        !f_def.out.contains(".hidden_nested"),
+        "unexpected hidden_nested without --hidden: {}",
+        f_def.out
+    );
 
     // 2. Literal and regex grep find .github/workflows/*.yml with full prefix by default
     let g_lit = cmd_grep_in_repo(
@@ -391,10 +595,17 @@ fn r06_hidden_config_allowlist_flag_gitignore_and_secret_protection() {
         &repo,
         "pytest",
         &[PathBuf::from(".")],
-        &GrepOpts { globs: vec!["*.yml".into()], ..Default::default() },
+        &GrepOpts {
+            globs: vec!["*.yml".into()],
+            ..Default::default()
+        },
     )
     .unwrap();
-    assert!(g_lit.out.contains(".github/workflows/ci.yml"), "got:\n{}", g_lit.out);
+    assert!(
+        g_lit.out.contains(".github/workflows/ci.yml"),
+        "got:\n{}",
+        g_lit.out
+    );
     assert!(g_lit.out.contains(".gitlab-ci.yml"), "got:\n{}", g_lit.out);
 
     let g_rx = cmd_grep_in_repo(
@@ -402,10 +613,18 @@ fn r06_hidden_config_allowlist_flag_gitignore_and_secret_protection() {
         &repo,
         "(run|script):\\s+pytest",
         &[PathBuf::from(".")],
-        &GrepOpts { regex: true, globs: vec!["*.yml".into()], ..Default::default() },
+        &GrepOpts {
+            regex: true,
+            globs: vec!["*.yml".into()],
+            ..Default::default()
+        },
     )
     .unwrap();
-    assert_eq!(g_rx.hits, 2, "regex must scan allowlisted yml files:\n{}", g_rx.out);
+    assert_eq!(
+        g_rx.hits, 2,
+        "regex must scan allowlisted yml files:\n{}",
+        g_rx.out
+    );
 
     // 3. --hidden includes non-ignored nested hidden dirs while STILL excluding .git, .gitignore, and secrets
     let g_hid = cmd_grep_in_repo(
@@ -413,19 +632,53 @@ fn r06_hidden_config_allowlist_flag_gitignore_and_secret_protection() {
         &repo,
         "marker_token",
         &[PathBuf::from(".")],
-        &GrepOpts { hidden: true, ..Default::default() },
+        &GrepOpts {
+            hidden: true,
+            ..Default::default()
+        },
     )
     .unwrap();
-    assert!(g_hid.out.contains(".hidden_nested/sub/cfg.yml"), "missing hidden nested:\n{}", g_hid.out);
-    assert!(!g_hid.out.contains(".hidden_ignored"), "gitignore must still apply under --hidden:\n{}", g_hid.out);
-    assert!(!g_hid.out.contains(".git/config") && !g_hid.out.contains("GIT_SECRET"), "leaked .git:\n{}", g_hid.out);
-    assert!(!g_hid.out.contains("REAL_SECRET_MARKER") && !g_hid.out.contains("PROD_SECRET"), "leaked .env secrets:\n{}", g_hid.out);
-    assert!(!g_hid.out.contains("tls.key"), "leaked .key secret:\n{}", g_hid.out);
+    assert!(
+        g_hid.out.contains(".hidden_nested/sub/cfg.yml"),
+        "missing hidden nested:\n{}",
+        g_hid.out
+    );
+    assert!(
+        !g_hid.out.contains(".hidden_ignored"),
+        "gitignore must still apply under --hidden:\n{}",
+        g_hid.out
+    );
+    assert!(
+        !g_hid.out.contains(".git/config") && !g_hid.out.contains("GIT_SECRET"),
+        "leaked .git:\n{}",
+        g_hid.out
+    );
+    assert!(
+        !g_hid.out.contains("REAL_SECRET_MARKER") && !g_hid.out.contains("PROD_SECRET"),
+        "leaked .env secrets:\n{}",
+        g_hid.out
+    );
+    assert!(
+        !g_hid.out.contains("tls.key"),
+        "leaked .key secret:\n{}",
+        g_hid.out
+    );
 
     // 4. Explicit target targeting .git or .git/config is rejected
-    let err_git = cmd_grep_in_repo(&repo, &repo, "marker_token", &[PathBuf::from(".git/config")], &GrepOpts { hidden: true, ..Default::default() }).unwrap_err();
+    let err_git = cmd_grep_in_repo(
+        &repo,
+        &repo,
+        "marker_token",
+        &[PathBuf::from(".git/config")],
+        &GrepOpts {
+            hidden: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
     assert!(err_git.contains(".git"), "got: {err_git}");
-    let err_git_f = cmd_find_in_repo_opts(&repo, &repo, "config", &[PathBuf::from(".git")], true).unwrap_err();
+    let err_git_f =
+        cmd_find_in_repo_opts(&repo, &repo, "config", &[PathBuf::from(".git")], true).unwrap_err();
     assert!(err_git_f.contains(".git"), "got: {err_git_f}");
 
     let _ = fs::remove_dir_all(&repo);
@@ -449,7 +702,9 @@ fn r09_regex_grouping_nested_anchors_classes_limits_and_redos() {
     assert!(!rx_nested.is_match("x pre_alpha_42"));
 
     let rx_empty_alt = SimpleRegex::compile("(a|)b", true).unwrap();
-    assert!(rx_empty_alt.is_match("ab") && rx_empty_alt.is_match("b") && !rx_empty_alt.is_match("a"));
+    assert!(
+        rx_empty_alt.is_match("ab") && rx_empty_alt.is_match("b") && !rx_empty_alt.is_match("a")
+    );
 
     let rx_esc = SimpleRegex::compile("fn\\s+\\w+\\((a|b)\\)", true).unwrap();
     assert!(rx_esc.is_match("fn run(a)"));
@@ -482,20 +737,34 @@ fn r09_regex_grouping_nested_anchors_classes_limits_and_redos() {
 
     // 4. Hard limits: length, nesting depth, and NFA state cap
     let too_long = "a".repeat(MAX_REGEX_PATTERN_LEN + 1);
-    assert!(SimpleRegex::compile(&too_long, true).unwrap_err().contains("length limit"));
+    assert!(SimpleRegex::compile(&too_long, true)
+        .unwrap_err()
+        .contains("length limit"));
 
-    let too_deep = format!("{}a{}", "(".repeat(MAX_REGEX_GROUP_DEPTH + 1), ")".repeat(MAX_REGEX_GROUP_DEPTH + 1));
-    assert!(SimpleRegex::compile(&too_deep, true).unwrap_err().contains("nesting"));
+    let too_deep = format!(
+        "{}a{}",
+        "(".repeat(MAX_REGEX_GROUP_DEPTH + 1),
+        ")".repeat(MAX_REGEX_GROUP_DEPTH + 1)
+    );
+    assert!(SimpleRegex::compile(&too_deep, true)
+        .unwrap_err()
+        .contains("nesting"));
 
     let too_many_states = "a*".repeat(256);
-    assert!(SimpleRegex::compile(&too_many_states, true).unwrap_err().contains("state limit"));
+    assert!(SimpleRegex::compile(&too_many_states, true)
+        .unwrap_err()
+        .contains("state limit"));
 
     // 5. ReDoS immunity: catastrophic-backtracking pattern runs in linear time via Thompson-NFA
     let evil = SimpleRegex::compile("(a+)+b", true).unwrap();
     let hay = "a".repeat(5_000);
     let t0 = std::time::Instant::now();
     assert!(!evil.is_match(&hay));
-    assert!(t0.elapsed().as_millis() < 200, "Thompson-NFA took too long: {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed().as_millis() < 200,
+        "Thompson-NFA took too long: {:?}",
+        t0.elapsed()
+    );
 }
 
 #[test]
@@ -557,7 +826,11 @@ fn regex_braced_quantifiers_and_find_all_glob() {
         &FindOpts::default(),
     )
     .unwrap();
-    assert!(capped.out.contains("+6f (-a for all)"), "got:\n{}", capped.out);
+    assert!(
+        capped.out.contains("+6f (-a for all)"),
+        "got:\n{}",
+        capped.out
+    );
 
     let all_no_vendor = cmd_find_in_repo_with_opts(
         &repo,
@@ -584,10 +857,7 @@ fn b05_context_marks_adjacent_matches_with_colon_in_literal_and_regex_and_m01_fi
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let repo = std::env::temp_dir().join(format!(
-        "zincos_b05_m01_{}_{nanos}",
-        std::process::id()
-    ));
+    let repo = std::env::temp_dir().join(format!("zincos_b05_m01_{}_{nanos}", std::process::id()));
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(repo.join("app/ui")).unwrap();
     fs::create_dir_all(repo.join("db")).unwrap();
@@ -596,7 +866,11 @@ fn b05_context_marks_adjacent_matches_with_colon_in_literal_and_regex_and_m01_fi
         "// header\nexport struct FirstRow { x: int }\nexport struct HistoryRow { y: int }\n// trailer\n",
     )
     .unwrap();
-    fs::write(repo.join("db/001_init.sql"), "CREATE TABLE users (id INT);\n").unwrap();
+    fs::write(
+        repo.join("db/001_init.sql"),
+        "CREATE TABLE users (id INT);\n",
+    )
+    .unwrap();
 
     // B-05: adjacent matches L2 and L3 with -C 1 MUST BOTH render with `:` (never `-`) in regex AND literal modes.
     let rx_out = cmd_grep_opts(
@@ -709,7 +983,9 @@ fn b05_context_marks_adjacent_matches_with_colon_in_literal_and_regex_and_m01_fi
     .unwrap();
     assert_eq!(regex_forgot.hits, 0);
     assert!(
-        regex_forgot.out.contains("pattern looks like regex; try -E"),
+        regex_forgot
+            .out
+            .contains("pattern looks like regex; try -E"),
         "expected -E hint:\n{}",
         regex_forgot.out
     );
@@ -767,7 +1043,14 @@ fn r_literal_zero_hit_hint_covers_bare_metacharacters_and_unknown_escapes() {
     fs::create_dir_all(&repo).unwrap();
     fs::write(repo.join("mod.rs"), "pub fn alpha() -> u32 { 1 }\n").unwrap();
 
-    for pat in ["a+", "[A-Z]+", "a{2,3}", "(alpha|beta)", r"\p{L}", "(?i)alpha"] {
+    for pat in [
+        "a+",
+        "[A-Z]+",
+        "a{2,3}",
+        "(alpha|beta)",
+        r"\p{L}",
+        "(?i)alpha",
+    ] {
         let out = cmd_grep_in_repo(
             &repo,
             &repo,

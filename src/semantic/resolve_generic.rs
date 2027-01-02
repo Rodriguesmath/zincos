@@ -108,17 +108,24 @@ pub(crate) fn resolve_generic_semantics(
         if let Some(owner_id) = sym.owner {
             if let Some(owner_kind) = graph.table.symbol(owner_id).map(|o| o.kind) {
                 let (rel, ext_r, reason) = match owner_kind {
-                    SemanticSymbolKind::Module => {
-                        (EdgeKind::Defines, "generic.scope.defines", "module_defines_symbol")
-                    }
+                    SemanticSymbolKind::Module => (
+                        EdgeKind::Defines,
+                        "generic.scope.defines",
+                        "module_defines_symbol",
+                    ),
                     SemanticSymbolKind::Struct
                     | SemanticSymbolKind::Enum
-                    | SemanticSymbolKind::Trait => {
-                        (EdgeKind::Owns, "generic.scope.owns", "owner_contains_member")
-                    }
+                    | SemanticSymbolKind::Trait => (
+                        EdgeKind::Owns,
+                        "generic.scope.owns",
+                        "owner_contains_member",
+                    ),
                     _ => {
                         syms_by_name.entry(name.clone()).or_default().push(sid);
-                        syms_by_file_name.entry((sym.file_id, name)).or_default().push(sid);
+                        syms_by_file_name
+                            .entry((sym.file_id, name))
+                            .or_default()
+                            .push(sid);
                         continue;
                     }
                 };
@@ -178,7 +185,10 @@ pub(crate) fn resolve_generic_semantics(
         };
         let src_pkg = top_pkg(inp.rel_path);
         for imp in inp.imports {
-            let spec_norm = imp.module_spec.trim_start_matches('.').trim_start_matches('/');
+            let spec_norm = imp
+                .module_spec
+                .trim_start_matches('.')
+                .trim_start_matches('/');
             let spec_stem = spec_norm.rsplit('/').next().unwrap_or(spec_norm);
             let mut matched_files: Vec<FileId> = Vec::new();
             if let Some(cands) = files_by_stem.get(spec_stem) {
@@ -376,7 +386,9 @@ pub(crate) fn resolve_generic_semantics(
                     var_types
                         .get(&(caller_id, recv.clone()))
                         .copied()
-                        .or_else(|| caller_owner.and_then(|ow| var_types.get(&(ow, recv.clone())).copied()))
+                        .or_else(|| {
+                            caller_owner.and_then(|ow| var_types.get(&(ow, recv.clone())).copied())
+                        })
                         .or_else(|| {
                             resolve_type_target(
                                 graph,
@@ -561,7 +573,13 @@ fn resolve_type_target(
         let hits: Vec<SymbolId> = cands
             .iter()
             .copied()
-            .filter(|&id| top_pkg(graph.table.file_path(graph.table.symbols[id.0 as usize].file_id)) == pkg)
+            .filter(|&id| {
+                top_pkg(
+                    graph
+                        .table
+                        .file_path(graph.table.symbols[id.0 as usize].file_id),
+                ) == pkg
+            })
             .collect();
         if hits.len() == 1 {
             return Some((hits[0], EvidenceKind::Scoped));
@@ -609,7 +627,13 @@ fn resolve_free_sym(
         let hits: Vec<SymbolId> = cands
             .iter()
             .copied()
-            .filter(|&id| top_pkg(graph.table.file_path(graph.table.symbols[id.0 as usize].file_id)) == src_pkg)
+            .filter(|&id| {
+                top_pkg(
+                    graph
+                        .table
+                        .file_path(graph.table.symbols[id.0 as usize].file_id),
+                ) == src_pkg
+            })
             .collect();
         if hits.len() == 1 {
             return Some((hits[0], EvidenceKind::Scoped));

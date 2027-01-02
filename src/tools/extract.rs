@@ -41,7 +41,6 @@ fn lean_line(line: &str) -> String {
     s
 }
 
-
 /// `zincos x <id|file:a-b|file:sym> [--lean] [--slice <var>] [--hint "<goal>"]`
 pub fn cmd_extract(
     spec: &str,
@@ -55,8 +54,12 @@ pub fn cmd_extract(
             if (id as usize) < g.nodes.len() {
                 let n = &g.nodes[id as usize];
                 let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
-                let Some(p) = crate::security::resolve_contained_index_path(&repo_root, &n.path) else {
-                    return Err(format!("path excluded or outside repository root: {}", n.path));
+                let Some(p) = crate::security::resolve_contained_index_path(&repo_root, &n.path)
+                else {
+                    return Err(format!(
+                        "path excluded or outside repository root: {}",
+                        n.path
+                    ));
                 };
                 if p.is_file() {
                     return extract_from_line(&p, n.line as usize, &n.name, lean, slice_var, hint);
@@ -83,14 +86,8 @@ pub fn cmd_extract(
             line_hint,
         } => {
             let raw = fs::read_to_string(p).map_err(|e| format!("read:{e}"))?;
-            let resolved = resolve_file_symbol(
-                p,
-                &raw,
-                &qualified_symbol,
-                kind,
-                occurrence,
-                line_hint,
-            )?;
+            let resolved =
+                resolve_file_symbol(p, &raw, &qualified_symbol, kind, occurrence, line_hint)?;
             extract_from_line(p, resolved.line, &resolved.qualified, lean, slice_var, hint)
         }
     }
@@ -209,7 +206,11 @@ pub(super) fn hint_filter_lines(block: Vec<(usize, String)>, hint: &str) -> Vec<
 }
 
 /// LLMLingua-2 + Selective Context: collapse multi-line docstrings to 1st line and monotonous runs.
-fn lean_collapse(rows: Vec<(usize, String)>, lang: Option<Lang>, collapse_runs: bool) -> Vec<(usize, String)> {
+fn lean_collapse(
+    rows: Vec<(usize, String)>,
+    lang: Option<Lang>,
+    collapse_runs: bool,
+) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut in_doc = false;
     let mut doc_delim = "";
@@ -271,8 +272,13 @@ fn lean_collapse(rows: Vec<(usize, String)>, lang: Option<Lang>, collapse_runs: 
         }
         let indent = text.bytes().take_while(|&b| b == b' ').count();
         let last_ch = t.chars().last().unwrap_or(' ');
-        let is_data_line = collapse_runs && matches!(last_ch, ',' | ';') && !t.starts_with("return ");
-        let sig = if is_data_line { Some((indent, last_ch)) } else { None };
+        let is_data_line =
+            collapse_runs && matches!(last_ch, ',' | ';') && !t.starts_with("return ");
+        let sig = if is_data_line {
+            Some((indent, last_ch))
+        } else {
+            None
+        };
         if sig.is_some() && sig == run_sig {
             run_count += 1;
             run_buf.push((ln, text));
@@ -420,7 +426,9 @@ fn contains_ident(line: &str, ident: &str) -> bool {
 
 fn extract_lhs_idents(lhs: &str) -> Vec<String> {
     let mut s = lhs.trim();
-    for kw in ["if ", "while ", "export ", "const ", "let ", "var ", "mut ", "ref "] {
+    for kw in [
+        "if ", "while ", "export ", "const ", "let ", "var ", "mut ", "ref ",
+    ] {
         while let Some(rest) = s.strip_prefix(kw) {
             s = rest.trim_start();
         }
@@ -468,7 +476,16 @@ fn extract_lhs_idents(lhs: &str) -> Vec<String> {
             let is_ctor = matches!(next_ch, Some(b'(') | Some(b'{') | Some(b':'));
             let is_kw = matches!(
                 ident,
-                "_" | "let" | "const" | "var" | "mut" | "ref" | "if" | "while" | "for" | "in" | "pub"
+                "_" | "let"
+                    | "const"
+                    | "var"
+                    | "mut"
+                    | "ref"
+                    | "if"
+                    | "while"
+                    | "for"
+                    | "in"
+                    | "pub"
             );
             if !is_ctor && !is_kw && ident.len() <= 32 {
                 out.push(ident.to_string());
@@ -490,7 +507,8 @@ pub(super) fn slice_lines(block: &[(usize, &str)], var: &str) -> Vec<(usize, Str
     let mut keep = vec![false; n];
     for (pos, &(_, text)) in block.iter().enumerate() {
         let t = text.trim();
-        let hit = pos == 0 || t.starts_with("return ") || tracked.iter().any(|v| contains_ident(text, v));
+        let hit =
+            pos == 0 || t.starts_with("return ") || tracked.iter().any(|v| contains_ident(text, v));
         if hit {
             // Propagate `for <pat> in <tracked>` bindings.
             if let Some(rest) = t.strip_prefix("for ") {
@@ -598,7 +616,6 @@ pub(super) fn slice_lines(block: &[(usize, &str)], var: &str) -> Vec<(usize, Str
         .collect()
 }
 
-
 fn extract_range(
     p: &Path,
     start: usize,
@@ -619,13 +636,23 @@ fn extract_range(
         .enumerate()
         .filter_map(|(i, l)| {
             let ln = i + 1;
-            if ln >= s && ln <= e { Some((ln, l)) } else { None }
+            if ln >= s && ln <= e {
+                Some((ln, l))
+            } else {
+                None
+            }
         })
         .collect();
-    let mut out = format!("{}#{s}-{e}{}\n", p.display(), format_tags(lean, slice_var, hint, truncated));
+    let mut out = format!(
+        "{}#{s}-{e}{}\n",
+        p.display(),
+        format_tags(lean, slice_var, hint, truncated)
+    );
     out.push_str(&render_block(&block, lang, lean, slice_var, hint));
     if truncated {
-        out.push_str(&format!("  ...[truncated at {MAX_EXTRACT_LINES}L; full L{s}-L{req_end}]\n"));
+        out.push_str(&format!(
+            "  ...[truncated at {MAX_EXTRACT_LINES}L; full L{s}-L{req_end}]\n"
+        ));
     }
     log_gain("x", raw.len(), out.len());
     Ok(out)
@@ -651,9 +678,13 @@ pub(super) fn extract_from_line(
     let full_end = span.declaration_end.min(lines.len()).max(eff_start);
     let filtering = hint.is_some() || slice_var.is_some();
     let scan_end = if filtering {
-        eff_start.saturating_add(MAX_FILTERED_SCAN_LINES - 1).min(full_end)
+        eff_start
+            .saturating_add(MAX_FILTERED_SCAN_LINES - 1)
+            .min(full_end)
     } else if span.truncated {
-        eff_start.saturating_add(MAX_EXTRACT_LINES - 1).min(full_end)
+        eff_start
+            .saturating_add(MAX_EXTRACT_LINES - 1)
+            .min(full_end)
     } else {
         full_end
     };
@@ -693,4 +724,3 @@ pub(super) fn extract_from_line(
     log_gain("x", raw.len(), out.len());
     Ok(out)
 }
-

@@ -25,13 +25,19 @@ pub(crate) fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+#[cfg(test)]
+use crate::session::*;
+#[cfg(test)]
+use crate::tools;
+#[cfg(unix)]
+#[allow(unused_imports)]
+pub use bundle::sock_path_for;
 #[allow(unused_imports)]
 pub use bundle::{
     bundle_path_for, parse_bundle_spans, write_bundle, BundleSpans, MappedBuf, RamIndex,
 };
-#[cfg(unix)]
-#[allow(unused_imports)]
-pub use bundle::sock_path_for;
+#[cfg(test)]
+use bundle::{RamPool, BND_MAGIC};
 #[allow(unused_imports)]
 pub use daemon::{handle_line, serve_batch_file, serve_stdio};
 #[cfg(unix)]
@@ -39,17 +45,11 @@ pub use daemon::{handle_line, serve_batch_file, serve_stdio};
 pub use daemon::{serve_unix, try_query_daemon};
 pub use mcp::serve_mcp;
 #[cfg(test)]
-use bundle::{RamPool, BND_MAGIC};
-#[cfg(test)]
 use mcp::{mcp_handle_line, mcp_handle_line_managed, mcp_handle_line_pooled};
 #[cfg(test)]
 use mcp_envelope::*;
 #[cfg(test)]
 use mcp_repo::*;
-#[cfg(test)]
-use crate::session::*;
-#[cfg(test)]
-use crate::tools;
 #[cfg(test)]
 use std::fs;
 #[cfg(test)]

@@ -101,7 +101,6 @@ pub enum IndexState {
     Failed(String),
 }
 
-
 mod cache;
 mod envelope;
 mod ledger;
@@ -259,10 +258,9 @@ impl SessionState {
         new_gen: u64,
         new_fingerprint: u64,
     ) -> bool {
-        let changed = self
-            .repo_identities
-            .get(repo)
-            .is_some_and(|id| id.generation.0 != new_gen || id.content_fingerprint != new_fingerprint);
+        let changed = self.repo_identities.get(repo).is_some_and(|id| {
+            id.generation.0 != new_gen || id.content_fingerprint != new_fingerprint
+        });
         if changed {
             self.comp_cache.invalidate_repo(repo);
             self.mark_resync_required(repo);
@@ -492,7 +490,6 @@ impl SessionManager {
     }
 }
 
-
 /// Reads the file modification timestamp in nanoseconds since `UNIX_EPOCH`.
 pub fn file_mtime_ns(path: &Path) -> Option<u128> {
     let meta = fs::metadata(path).ok()?;
@@ -509,4 +506,3 @@ pub fn file_content_revision(path: &Path) -> Option<u64> {
     let bytes = fs::read(path).ok()?;
     Some(fnv1a64_bytes(&[&bytes]))
 }
-

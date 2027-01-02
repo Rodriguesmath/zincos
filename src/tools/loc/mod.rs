@@ -1,4 +1,5 @@
 mod disk;
+mod policy;
 mod ram;
 
 use disk::cmd_loc_inner;

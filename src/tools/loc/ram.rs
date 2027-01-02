@@ -1,7 +1,4 @@
-use super::{
-    code_token_density, extract_traceback_frames, has_test_intent, head_probe, literal_hints,
-    RamScratch,
-};
+use super::{has_test_intent, head_probe, RamScratch};
 use crate::dsl::split_ident_tokens;
 use crate::graph::Graph;
 use std::collections::HashSet;
@@ -134,72 +131,16 @@ pub fn cmd_loc_ram(
     });
 
     let ranked: Vec<(&str, f32)> = if !body_ranked.is_empty() {
-        const RRF_K: f32 = 25.0;
-        let density = code_token_density(goal);
-        let q_words = goal.split_whitespace().count();
-        let (len_g, len_b) = if q_words <= 25 {
-            (0.12f32, -0.08f32)
-        } else if q_words >= 150 {
-            (-0.08f32, 0.12f32)
-        } else {
-            (0.0, 0.0)
-        };
-        let w_graph = (0.90 + 0.30 * density + len_g).max(0.60);
-        let w_body = (1.10 - 0.25 * density + len_b).max(0.60);
-        let mut fused: crate::graph::FxHashMap<&str, f32> = crate::graph::FxHashMap::default();
-        for (i, &(path, s)) in graph_ranked.iter().take(60).enumerate() {
-            if s > 0.0 {
-                *fused.entry(path).or_insert(0.0) += w_graph / (RRF_K + (i as f32) + 1.0);
-            }
-        }
-        for (i, (path, _)) in body_ranked.iter().enumerate() {
-            if !is_eff_noise_path(path) {
-                *fused.entry(path.as_str()).or_insert(0.0) += w_body / (RRF_K + (i as f32) + 1.0);
-            }
-        }
-        // H163 test -> prod
-        if !allow_tests {
-            let mut prod_votes: Vec<String> = Vec::new();
-            for (path, _) in body_ranked.iter().take(20) {
-                if !Graph::is_noise_path(path) {
-                    continue;
-                }
-                let fname = path.rsplit('/').next().unwrap_or(path.as_str());
-                let low = fname.to_ascii_lowercase();
-                let stem = if let Some(r) = low.strip_prefix("test_") {
-                    r.split('.').next().unwrap_or("")
-                } else if let Some(r) = low.strip_suffix("_test.go") {
-                    r
-                } else if let Some(r) = low.strip_suffix("_test.rs") {
-                    r
-                } else {
-                    continue;
-                };
-                if stem.len() >= 4 && !prod_votes.iter().any(|s| s == stem) {
-                    prod_votes.push(stem.to_string());
-                }
-            }
-            if !prod_votes.is_empty() {
-                for p_s in &fg.paths {
-                    let p_str = p_s.as_str();
-                    if Graph::is_noise_path(p_str) {
-                        continue;
-                    }
-                    let fname = p_str.rsplit('/').next().unwrap_or(p_str);
-                    let pstem = fname
-                        .split('.')
-                        .next()
-                        .unwrap_or(fname)
-                        .to_ascii_lowercase();
-                    if prod_votes.iter().any(|s| s == &pstem) {
-                        *fused.entry(p_str).or_insert(0.0) += 0.04;
-                    }
-                }
-            }
-        }
+        let mut fused = super::policy::rrf_fuse(
+            &graph_ranked,
+            &body_ranked,
+            &fg.paths,
+            &is_eff_noise_path,
+            allow_tests,
+            goal,
+        );
         // Stage-2 score-aware fusion
         {
-            const ALPHA: f32 = 0.30;
             let mut inv_raw: crate::graph::FxHashMap<&str, f32> =
                 crate::graph::FxHashMap::default();
             let mut inv_top1 = 0.0f32;
@@ -233,123 +174,12 @@ pub fn cmd_loc_ram(
                     }
                 }
             }
-            fn norm_cz<'a>(
-                m: &crate::graph::FxHashMap<&'a str, f32>,
-            ) -> crate::graph::FxHashMap<&'a str, f32> {
-                let mut out: crate::graph::FxHashMap<&'a str, f32> =
-                    crate::graph::FxHashMap::default();
-                if m.is_empty() {
-                    return out;
-                }
-                let cnt = m.len() as f32;
-                let mean = m.values().copied().sum::<f32>() / cnt;
-                let sigma =
-                    (m.values().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / cnt).sqrt();
-                if sigma < 1e-9 {
-                    return out;
-                }
-                let mut mx = 0.0f32;
-                for (&k, &v) in m {
-                    let z = ((v - mean) / (sigma + 1e-9)).max(0.0);
-                    if z > mx {
-                        mx = z;
-                    }
-                    out.insert(k, z);
-                }
-                if mx > 0.0 {
-                    for v in out.values_mut() {
-                        *v /= mx;
-                    }
-                }
-                out
-            }
-            let inv_n = norm_cz(&inv_raw);
-            let ninv_n = norm_cz(&ninv_raw);
-            let ppr_n = norm_cz(&ppr_raw);
-            let (wi, wn, wp) = if inv_top2 > 0.0 && (inv_top1 / inv_top2) >= 1.5 {
-                (0.65, 0.25, 0.10)
-            } else {
-                (0.50, 0.35, 0.15)
-            };
-            let max_rrf = fused.values().copied().fold(0.0f32, f32::max);
-            if max_rrf > 0.0 {
-                for (&path, score) in fused.iter_mut() {
-                    let chan = wi * *inv_n.get(path).unwrap_or(&0.0)
-                        + wn * *ninv_n.get(path).unwrap_or(&0.0)
-                        + wp * *ppr_n.get(path).unwrap_or(&0.0);
-                    *score = ALPHA * (*score / max_rrf) + (1.0 - ALPHA) * chan;
-                }
-            }
+            super::policy::blend_stage2(
+                &mut fused, &inv_raw, &ninv_raw, &ppr_raw, inv_top1, inv_top2,
+            );
         }
-        // Post Stage-2 traceback boost
-        let tb_frames = extract_traceback_frames(goal);
-        if !tb_frames.is_empty() {
-            for p_s in &fg.paths {
-                let p_str = p_s.as_str();
-                if is_eff_noise_path(p_str) {
-                    continue;
-                }
-                let low = p_str.to_lowercase();
-                for (fp, w) in &tb_frames {
-                    if fp.ends_with(low.as_str()) || low.ends_with(fp.as_str()) {
-                        *fused.entry(p_str).or_insert(0.0) += *w;
-                        break;
-                    }
-                }
-            }
-        }
-        let hints = literal_hints(goal);
-        if !hints.is_empty() {
-            for (path, score) in fused.iter_mut() {
-                let low = path.to_lowercase();
-                let (parent, fname) = low.rsplit_once('/').unwrap_or(("", low.as_str()));
-                let stem = fname.split('.').next().unwrap_or(fname);
-                let eff_stem = if stem == "__init__" || stem == "index" || stem == "mod" {
-                    parent.rsplit('/').next().unwrap_or(parent)
-                } else {
-                    stem
-                };
-                let exact = hints.iter().any(|h| {
-                    (h.contains('/') && low.ends_with(h.as_str()))
-                        || (h.contains('.') && fname == h.as_str())
-                        || (eff_stem.len() >= 5 && eff_stem == h.as_str())
-                });
-                if exact {
-                    *score += 0.18;
-                } else if eff_stem.len() >= 5 && eff_stem.is_ascii() {
-                    let sb = eff_stem.as_bytes();
-                    let s_n = sb.len() - 3;
-                    let hit4 = hints.iter().any(|h| {
-                        if h.len() < 6 || !h.is_ascii() || h.contains('/') || h.contains('.') {
-                            return false;
-                        }
-                        let hb = h.as_bytes();
-                        let h_n = hb.len() - 3;
-                        let mut inter = 0usize;
-                        for i in 0..s_n {
-                            if hb.windows(4).any(|w| w == &sb[i..i + 4]) {
-                                inter += 1;
-                            }
-                        }
-                        let union = s_n + h_n - inter.min(s_n.min(h_n));
-                        union > 0 && (inter as f32 / union as f32) >= 0.45
-                    });
-                    if hit4 {
-                        *score += 0.04;
-                    } else if eff_stem.len() >= 5 && eff_stem.is_ascii() {
-                        let sub_hit = hints.iter().any(|h| {
-                            h.len() >= 6
-                                && !h.contains('/')
-                                && !h.contains('.')
-                                && (eff_stem.contains(h.as_str()) || h.contains(eff_stem))
-                        });
-                        if sub_hit {
-                            *score += 0.04;
-                        }
-                    }
-                }
-            }
-        }
+        super::policy::apply_traceback_frames(&mut fused, &fg.paths, &is_eff_noise_path, goal);
+        super::policy::apply_literal_hints(&mut fused, goal);
         // Bigram phrase boost (zero-alloc)
         {
             let seq: Vec<String> = split_ident_tokens(goal)
@@ -503,6 +333,7 @@ pub fn cmd_loc_ram(
                     }
                 }
             }
+            let q_words = goal.split_whitespace().count();
             if q_words >= 40 {
                 let q_map = crate::intel::weighted_query_tokens_pub(goal);
                 let top_idf = inv.query_top_idf_map(&q_map, 10);

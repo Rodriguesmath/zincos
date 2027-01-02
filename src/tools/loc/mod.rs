@@ -389,11 +389,30 @@ pub fn loc_json(query: &str, out: &str) -> String {
     } else {
         String::new()
     };
+    // A field a caller cannot use is worse than a field that is not there: `scores` used
+    // to arrive as ten nulls and `p: null` next to `low_conf: false`, which reads as a
+    // measured answer with no confidence rather than as an answer with no measurement.
+    // The MCP surface renders no scores at all, so it was always that case.
+    let scores_part = if scored.iter().any(|s| s != "null") {
+        format!(",\"scores\":[{}]", scored.join(","))
+    } else {
+        String::new()
+    };
+    let has_marker = out.contains("-- low conf");
+    let conf_part = if p == "null" {
+        // No number, but the marker itself is evidence of a low-confidence answer.
+        if has_marker {
+            ",\"low_conf\":true".to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        format!(",\"p\":{p},\"low_conf\":{low}")
+    };
     format!(
-        "{{\"query\":\"{}\",\"results\":[{}],\"symbols\":{symbols},\"scores\":[{}],\"p\":{p},\"low_conf\":{low}{hint}}}",
+        "{{\"query\":\"{}\",\"results\":[{}],\"symbols\":{symbols}{scores_part}{conf_part}{hint}}}",
         crate::cli::args::json_esc(query),
-        items.join(","),
-        scored.join(",")
+        items.join(",")
     )
 }
 

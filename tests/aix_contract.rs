@@ -248,9 +248,16 @@ fn the_machine_answer_carries_the_fields_the_text_answer_shows() {
         call.contains(r#""structuredContent""#),
         "the loc answer carries no fields: {call}"
     );
-    for field in [r#""results""#, r#""symbols""#, r#""p""#, r#""low_conf""#] {
+    for field in [r#""results""#, r#""symbols""#] {
         assert!(call.contains(field), "{field} missing from {call}");
     }
+    // The MCP surface renders no scores, so it can carry no estimate either. What it must
+    // not do is claim one: `"p":null` next to `"low_conf":false` reads as a measured,
+    // confident answer to the one reader that parses fields.
+    assert!(
+        !call.contains(r#""p":null"#) && !call.contains(r#""scores":[null"#),
+        "an unusable field was filled with nulls: {call}"
+    );
     assert!(
         call.contains("src/grep/regex/compiler.rs"),
         "the structured answer names no path: {call}"

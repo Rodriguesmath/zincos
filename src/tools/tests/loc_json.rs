@@ -24,8 +24,12 @@ fn the_json_answer_carries_the_estimate_the_text_path_prints() {
 #[test]
 fn a_hit_with_no_scores_reports_no_estimate_instead_of_a_default() {
     let json = loc_json("where", "0hit\n");
-    assert!(json.contains("\"p\":null"), "{json}");
-    assert!(json.contains("\"low_conf\":false"), "{json}");
+    // A field a client cannot use is omitted, not filled with `null` and `false`: a
+    // reader that sees `low_conf: false` cannot tell "measured, confident" from
+    // "not measured", and the MCP surface renders no scores at all.
+    assert!(!json.contains("\"p\":"), "{json}");
+    assert!(!json.contains("low_conf"), "{json}");
+    assert!(!json.contains("scores"), "{json}");
     assert_eq!(confidence_from_answer("0hit\n"), None);
     // The text answer tells the caller what to do next; JSON said `[]` and stopped.
     assert!(json.contains("\"hint\":"), "{json}");
@@ -119,4 +123,15 @@ fn a_path_is_spelled_the_way_the_caller_can_paste_it_back() {
     // Outside the working directory there is no shorter correct spelling.
     let outside = Path::new("/zz-not-under-cwd/f.rs");
     assert_eq!(display_path(outside), "/zz-not-under-cwd/f.rs");
+}
+
+/// The one thing a marker without a number still tells the caller: this answer is a low
+/// confidence one. Dropping `low_conf` because the score was absent would have thrown
+/// that away with the nulls.
+#[test]
+fn a_low_confidence_marker_without_scores_still_reports_low_confidence() {
+    let json = loc_json("where", "a.rs\n-- low conf (top=0.58 below 0.96)\n");
+    assert!(json.contains("\"low_conf\":true"), "{json}");
+    assert!(!json.contains("\"p\":"), "{json}");
+    assert!(!json.contains("scores"), "{json}");
 }

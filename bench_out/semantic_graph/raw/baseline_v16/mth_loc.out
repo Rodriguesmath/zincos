@@ -1,9 +1,0 @@
-lakehouse/src/pipeline/extractors/downloaders/base.py -> C:HttpDownloader@16, f:__init__@21, f:can_download@27, f:_ensure_auth_headers@31, f:_get@53
-runtime/lightrag/api/auth.py -> C:TokenPayload@18, C:AuthHandler@25, f:__init__@26, f:verify_password@66, f:create_token@83
-runtime/lightrag_webui/src/features/LoginPage.tsx -> f:LoginPage@15
-runtime/lightrag_webui/src/App.tsx -> f:App@24
-runtime/lightrag_webui/src/stores/state.ts -> t:BackendState@7, t:AuthState@28, f:useBackendStateStoreBase@47, f:initAuthState@242, f:useAuthStore@281
-runtime/lightrag_webui/src/services/navigation.ts -> C:NavigationService@6, v:navigationService@92
-lakehouse/src/pipeline/extractors/http.py -> f:create_http_session@16, f:response_metadata@32
-runtime/lightrag/api/routers/ollama_api.py -> C:SearchMode@18, C:OllamaMessage@28, C:OllamaChatRequest@34, C:OllamaChatResponse@42, C:OllamaGenerateRequest@49
--- low conf (top=0.82); try zincos g

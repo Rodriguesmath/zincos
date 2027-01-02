@@ -1,7 +1,0 @@
-CF_TARGET: build_index (matched_files=1)
-RISK: Medium
-DIRECT (0): none
-TRANSITIVE (0): none
-TESTS (0): none
-COCHANGE (7): CITATION.cff:0.56, Cargo.lock:0.56, Cargo.toml:0.56, scripts/audit_adversarial.py:0.56, src/serve/bundle.rs:0.56, src/serve/daemon.rs:0.56, src/serve/mod.rs:0.56
-BLIND_SPOTS: unlinked_cochange:CITATION.cff, unlinked_cochange:Cargo.lock, unlinked_cochange:Cargo.toml, unlinked_cochange:scripts/audit_adversarial.py, unlinked_cochange:src/serve/bundle.rs, unlinked_cochange:src/serve/daemon.rs, unlinked_cochange:src/serve/mod.rs

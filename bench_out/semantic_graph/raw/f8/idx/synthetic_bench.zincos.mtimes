@@ -1,5 +1,0 @@
-#zincos-schema=v1.7.0
-#zincos-root=/home/rodrigues/Zincos/bench_out/semantic_graph/fixtures/synthetic_bench
-include/ops.h	1798335331	413
-src/lib.rs	1798335331	941
-src/ops.c	1798335331	729

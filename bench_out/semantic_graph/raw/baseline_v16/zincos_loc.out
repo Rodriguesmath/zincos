@@ -1,9 +1,0 @@
-src/serve/mcp/tools_search.rs -> f:handle_search_tool@8, f:resolve_repo_here@19
-src/intel/mod.rs
-src/intel/inv/query.rs -> f:is_weighted_inv_line@7, f:query_inv_bm25@29, f:is_issue_template_stop@37, f:light_en_stem@49, f:query_inv_bm25f_zinv3@71
-src/session/mod.rs -> f:fnv1a64_bytes@38, C:IndexGeneration@58, C:SessionId@63, C:IndexIdentity@90, t:IndexState@98
-src/grep/find.rs -> f:collect_search_files@59, C:FindOpts@168, f:cmd_find_in_repo_with_opts@193, f:collect_code_files@292, f:collect_code_files_visited@309
-src/intel/inv/mod.rs -> f:build_inv_from_mem@75, t:DocTermFreqs@84, t:PostingList@85
-src/security.rs -> f:is_git_internal_component@13, f:path_touches_git_internal@17, f:canon_touches_git_internal@21, f:resolve_contained_index_path@291, f:resolve_search_repo_root@372
-src/grep/policy.rs -> f:should_include_file@42
--- low conf (top=0.90); try zincos g

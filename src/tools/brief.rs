@@ -497,8 +497,17 @@ pub fn cmd_brief_from_loc_opts(
 }
 
 /// How many candidates a low-confidence brief may slice. Three is where the measured
-/// gain flattens relative to the budget: the first three candidates' bodies cover the
-/// edited lines `15.10%` of the time against `11.02%` for two and `6.12%` for one.
+/// gain flattens relative to the budget.
+///
+/// Measured on an index rebuilt per `base_commit` (`bench_out/brief_widen_aligned.py`,
+/// stratified 10 per repository, n=120), coverage of the edited lines by the first *k*
+/// picked bodies is: low-confidence `29.41% / 42.65% / 50.00%` at k=1/2/3, confident
+/// `55.77 / 61.54 / 65.38`. Two things follow. The low-confidence floor is five times
+/// higher than the `6.12%` this constant was originally justified with -- that number came
+/// from the shifted benchmark index. And widening on *confident* answers would buy `+9.6pp`
+/// for a second body and a third, which is real but not paid for: a body costs several
+/// hundred tokens and the miss it prevents costs a turn of a few hundred, so the rule stays
+/// where the loss is structural rather than marginal.
 const BRIEF_MAX_CANDIDATES: usize = 3;
 
 /// Appends the slice (and, for the primary candidate, the signature block) of one

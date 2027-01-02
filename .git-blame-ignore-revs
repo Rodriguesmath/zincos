@@ -1,0 +1,12 @@
+# Commits that rewrite the tree without changing behaviour. `git blame` can skip
+# them so every line keeps the author and date of the change that actually made
+# the decision, not the reformat that moved it.
+#
+# Enable locally (once per clone):
+#     git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# GitHub applies this file automatically in its blame view. One hash per line,
+# newest first, full 40 characters, with the commit subject above each entry.
+
+# style: rustfmt the whole tree
+5c4c5d873991d38dbc2a27fe8d4f0ba7f12c0f18

@@ -19,6 +19,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.101.0"
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all --check
       - name: Lint (clippy, warnings are errors)
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Check project invariants

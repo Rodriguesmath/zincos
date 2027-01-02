@@ -2,6 +2,16 @@
 
 All notable changes to `zincos` are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Formatting is a gate.** CI now runs `cargo fmt --all --check` on both platforms before clippy. The workflow also declares `components: rustfmt, clippy` explicitly instead of relying on the action's implicit default, so the two binaries the gate depends on are pinned by the same commit that pins the compiler.
+- **`.git-blame-ignore-revs`.** The reformat below is listed there; `git config blame.ignoreRevsFile .git-blame-ignore-revs` keeps `git blame` pointing at the commit that made each decision rather than at the commit that moved the line. GitHub reads the file automatically.
+
+### Changed
+- **Repo-wide `rustfmt` reformat.** 88 of 115 source files carried 971 hunks of legacy drift, which is why the formatting gate had been left off in `[1.7.0]`. The drift was paid down first, in one isolated commit (`5c4c5d8`, `+7248` / `-3047`) that changes line breaks, argument packing and trailing commas only. Equivalence was verified rather than assumed, with the same `1.101.0` / rustfmt `1.12.0-stable` binaries the gate uses: `cargo fmt --all --check` exit 0, clippy `-D warnings` clean, `240` unit + `2` integration tests green, `scripts/check_invariants.sh` holding, and `tests/fixtures/rank_corpus/` untouched so the ranking gate still measures `Any@1 100%` against the same 23 files.
+- This supersedes the `cargo fmt --check` and `rustfmt`-drift entries under `[1.7.0]`; those notes are left as written because they described the release that shipped.
+
 ## [1.7.0] — 2027-01-02
 
 ### Added

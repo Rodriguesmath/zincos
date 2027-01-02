@@ -249,11 +249,22 @@ pub(super) fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Opt
         }
         if lang == Lang::Rs {
             if lt.starts_with("#[cfg(test)]") {
-                if lt.contains("mod ") {
-                    break;
-                }
                 rs_cfg_test_pending = true;
                 skip_next_rs_fn = true;
+                if lt.contains("mod ") {
+                    // Only a *block* means the test code is here and the file is over.
+                    // `#[cfg(test)] mod tests;` names another file, and stopping at it
+                    // dropped every symbol after the line -- twelve functions in
+                    // src/grep/mod.rs, invisible to `loc`, `x`, `trace` and `ctx`.
+                    if lt.trim_end().ends_with(';') {
+                        rs_cfg_test_pending = false;
+                        // Nothing here to mark as test-only: the next `fn` is production
+                        // code and used to be skipped as if it were the test.
+                        skip_next_rs_fn = false;
+                    } else {
+                        break;
+                    }
+                }
                 continue;
             }
             if rs_cfg_test_pending
@@ -263,7 +274,12 @@ pub(super) fn parse_one_file(rel: &str, stem: &str, p: &Path, lang: Lang) -> Opt
             {
                 rs_cfg_test_pending = false;
                 if lt.starts_with("mod ") || lt.starts_with("pub mod ") {
-                    break;
+                    if !lt.trim_end().ends_with(';') {
+                        break;
+                    }
+                    // `mod tests;` names another file: the next `fn` is production code,
+                    // not the test the attribute was about.
+                    skip_next_rs_fn = false;
                 }
             }
             if lt.starts_with("#[test]")

@@ -567,3 +567,49 @@ fn a_unicode_identifier_is_kept_whole() {
     );
     assert_eq!(crate::scan::langs::take_ident("1abc"), None);
 }
+
+/// `#[cfg(test)] mod tests;` names another file: the rest of this one is production code.
+/// The scanner stopped at the line, which cost every symbol after it -- twelve functions in
+/// `src/grep/mod.rs`, 76 symbols across this repository's `mod.rs` files -- and nothing
+/// said they were missing: `loc` answered with the three structs and `x` refused the names.
+#[test]
+fn rust_cfg_test_mod_declaration_does_not_end_the_file() {
+    let tmp = std::env::temp_dir().join(format!("zincos_cfg_mod_decl_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(tmp.join("src")).unwrap();
+    fs::write(
+        tmp.join("src/lib.rs"),
+        "pub fn before_decl() {}\n\
+         #[cfg(test)]\n\
+         mod tests;\n\
+         pub fn after_decl() {}\n",
+    )
+    .unwrap();
+    // The block form is the one that ends the file: its tests live below the line.
+    fs::write(
+        tmp.join("src/block.rs"),
+        "pub fn before_block() {}\n\
+         #[cfg(test)]\n\
+         mod tests {\n\
+             #[test]\n\
+             fn inner_test() {}\n\
+         }\n\
+         pub fn after_block() {}\n",
+    )
+    .unwrap();
+    let g = scan_dir_with_inv(&tmp, None);
+    let names: Vec<&str> = g.nodes.iter().map(|n| n.name.as_str()).collect();
+    assert!(
+        names.contains(&"after_decl"),
+        "a module declaration is not the end of the file: {names:?}"
+    );
+    assert!(
+        !names.contains(&"inner_test"),
+        "test code stays out: {names:?}"
+    );
+    assert!(
+        !names.contains(&"after_block"),
+        "a module block does end the file: {names:?}"
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -382,7 +382,10 @@ RUSTFLAGS="-Cprofile-use=/tmp/zincos-pgo/merged.profdata -Cllvm-args=-pgo-warn-m
 ```bash
 zincos b [dir] [-o idx] [-f|--force]                              # build .git/zincos/idx + idx.bnd + idx.hist
 zincos brief "<goal>" [-i idx] [-n k] [-b tok]                    # one-shot loc + lean slice + compact sig
-zincos loc "<goal>" [-i idx] [-n k] [--coarse] [--conf] [--json]  # file -> ranked sym -> line
+zincos loc "<goal>" [-i idx] [-n k] [--coarse] [--conf] [--scores] [--json]  # file -> ranked sym -> line
+# loc --json: {"results": [...], "scores": [...], "p": 0.31, "low_conf": true}
+#   p is the calibrated chance that the first result holds the edited lines, and null
+#   when there is no margin to calibrate from (-n 1). Empty answers carry "hint".
 zincos ctx "<task>" [-i idx] [-b tok] [--seen f] [--depth 1|2|3]  # U-shape dependency-packed context
 zincos sig <file...> [-b tok] [--compact]                         # signatures/types without bodies (incl. .h/.hpp)
 zincos anchor <file:line|file:sym>                                # minimal unique edit anchor (qualified + disambig)

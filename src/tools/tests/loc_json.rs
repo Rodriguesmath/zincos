@@ -18,7 +18,9 @@ fn the_json_answer_carries_the_estimate_the_text_path_prints() {
     assert!(json.contains("\"low_conf\":true"), "{json}");
     assert!(json.contains("\"a.rs\""), "{json}");
     // The marker line must not leak into the result list: it is not a path.
-    assert!(!json.contains("low conf"), "{json}");
+    assert!(!json.contains("top=0.90"), "{json}");
+    // Low confidence is a flag with a consequence, so the advice rides along as a hint.
+    assert!(json.contains("\"hint\":\"low confidence"), "{json}");
 }
 
 #[test]
@@ -93,9 +95,11 @@ fn the_json_answer_carries_the_symbols_the_text_answer_shows() {
     // The estimate is computed from the same line, so the tab must not have eaten it.
     assert!(json.contains("\"p\":0."), "{json}");
 
+    // Coarse mode delivers no symbols, and the answer is a list of empty lists: `null`
+    // here made a client that declared an array special-case a type it already knew.
     let coarse = "src/a.rs\t1.2050\nsrc/b.rs\t0.7215\n";
     let json = loc_json("q", coarse);
-    assert!(json.contains("\"symbols\":null"), "{json}");
+    assert!(json.contains("\"symbols\":[[],[]]"), "{json}");
     assert!(
         json.contains("\"results\":[\"src/a.rs\",\"src/b.rs\"]"),
         "{json}"

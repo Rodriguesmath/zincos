@@ -333,7 +333,6 @@ pub fn loc_json(query: &str, out: &str) -> String {
     let mut items: Vec<String> = Vec::new();
     let mut syms_out: Vec<String> = Vec::new();
     let mut scored: Vec<String> = Vec::new();
-    let mut any_symbols = false;
     for line in out.lines().map(str::trim).filter(|l| {
         !l.is_empty() && *l != "0hit" && !l.starts_with("zconf=") && !l.starts_with("-- ")
     }) {
@@ -346,7 +345,6 @@ pub fn loc_json(query: &str, out: &str) -> String {
         if syms.is_empty() {
             syms_out.push("[]".to_string());
         } else {
-            any_symbols = true;
             let quoted: Vec<String> = syms
                 .split(',')
                 .filter(|s| !s.trim().is_empty())
@@ -359,10 +357,12 @@ pub fn loc_json(query: &str, out: &str) -> String {
             Err(_) => "null".to_string(),
         });
     }
-    let symbols = if any_symbols {
-        format!("[{}]", syms_out.join(","))
+    // `null` for an empty list makes a strict client special-case a type it declared as an
+    // array; `[]` says the same thing without breaking iteration.
+    let symbols = if items.is_empty() {
+        "[]".to_string()
     } else {
-        "null".to_string()
+        format!("[{}]", syms_out.join(","))
     };
     let top_score = out
         .lines()
@@ -381,10 +381,18 @@ pub fn loc_json(query: &str, out: &str) -> String {
     let low = out.contains("-- low conf") || top_score.is_some_and(|t| t < policy::CASCADE_THRESH);
     // An empty result is where a caller most needs advice and where the text answer's
     // `-- ` line used to be the only route to it.
+    // The advice is the difference between a flag and a next step. A JSON caller that gets
+    // `low_conf: true` and nothing else has to know what low confidence implies; the text
+    // answer already says it in words.
     let hint = if items.is_empty() {
         format!(
             ",\"hint\":\"{}\"",
             crate::cli::args::json_esc(ZERO_HIT_HINT)
+        )
+    } else if low && !out.contains("0 term match") {
+        format!(
+            ",\"hint\":\"{}\"",
+            crate::cli::args::json_esc(LOW_CONF_HINT)
         )
     } else {
         String::new()
@@ -447,6 +455,11 @@ pub fn display_path(p: &Path) -> String {
 /// daemon cannot drift on it. `--json` drops every `-- ` line, which left a JSON caller
 /// with `"results": []` and no next step -- the same silence the hint exists to break.
 pub const ZERO_HIT_HINT: &str = "no term matched the index; try `zincos g \"<pattern>\"`";
+
+/// What a JSON caller is told when the answer is low confidence: the same advice the text
+/// answer gives, so `low_conf: true` is not a flag without a consequence.
+pub const LOW_CONF_HINT: &str =
+    "low confidence: read the whole list before grep -- ranks 2-10 hold the edit 2.4x more often than rank 1";
 
 pub fn cmd_loc(
     goal: &str,

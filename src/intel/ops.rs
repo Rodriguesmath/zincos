@@ -115,6 +115,49 @@ pub(super) fn extract_trace_frames(text: &str) -> Vec<(String, u32)> {
 }
 
 /// `zincos trace [file] [-i idx]` — AutoCodeRover/DARS stacktrace-to-graph mapping.
+/// The symbol a line is *inside*, not merely the last declaration above it.
+///
+/// A frame at `src/grep/mod.rs:412` was reported as `C:WorkState@391` -- a struct declared
+/// inside the function that the frame is actually in -- because the nearest preceding
+/// declaration was taken as the answer. The span decides: the nearest preceding symbol
+/// whose body still contains the line.
+fn frame_symbol_desc(g: &Graph, repo_root: &Path, path: &str, ln: u32) -> Option<String> {
+    let mut syms: Vec<&crate::graph::Node> = g
+        .nodes
+        .iter()
+        .filter(|n| n.path == path && n.kind != Kind::File && n.line <= ln)
+        .collect();
+    if syms.is_empty() {
+        return None;
+    }
+    syms.sort_by_key(|n| std::cmp::Reverse(n.line));
+    let abs = repo_root.join(path);
+    let raw = fs::read_to_string(&abs).ok();
+    let lines: Vec<&str> = raw
+        .as_deref()
+        .map(|r| r.lines().collect())
+        .unwrap_or_default();
+    let lang = crate::scan::detect_lang_pub(&abs);
+    for node in syms.iter().take(8) {
+        let contains = if lines.is_empty() {
+            node.line == ln
+        } else {
+            let span = crate::tools::compute_symbol_span(&lines, lang, node.line as usize);
+            span.declaration_end as u32 >= ln && node.line <= ln
+        };
+        if contains {
+            return Some(format!(
+                "{}:{}@{}",
+                node.kind.as_char(),
+                node.name,
+                node.line
+            ));
+        }
+    }
+    syms.first()
+        .map(|s| format!("{}:{}@{}", s.kind.as_char(), s.name, s.line))
+}
+
 pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, String> {
     let raw = read_input_opt(input_path)?;
     let g = Graph::load(idx_path).map_err(|e| crate::tools::index_load_error(idx_path, &e))?;
@@ -134,14 +177,8 @@ pub fn cmd_trace(input_path: Option<&str>, idx_path: &Path) -> Result<String, St
         if !seen.insert(key) {
             continue;
         }
-        // Find enclosing symbol (closest symbol in same file with line <= ln)
-        let sym = g
-            .nodes
-            .iter()
-            .filter(|n| n.path == fnode.path && n.kind != Kind::File && n.line <= ln)
-            .max_by_key(|n| n.line);
-        let sym_desc = sym
-            .map(|s| format!("{}:{}@{}", s.kind.as_char(), s.name, s.line))
+        let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
+        let sym_desc = frame_symbol_desc(&g, &repo_root, &fnode.path, ln)
             .unwrap_or_else(|| "file".to_string());
         let mut callers = Vec::new();
         for &(op, src) in g.in_adj[fnode.id as usize].iter().take(4) {
@@ -531,13 +568,8 @@ pub fn trace_str(raw: &str, idx_path: &Path) -> Result<String, String> {
         if !seen.insert((fnode.id, ln)) {
             continue;
         }
-        let sym = g
-            .nodes
-            .iter()
-            .filter(|n| n.path == fnode.path && n.kind != Kind::File && n.line <= ln)
-            .max_by_key(|n| n.line);
-        let sym_desc = sym
-            .map(|s| format!("{}:{}@{}", s.kind.as_char(), s.name, s.line))
+        let repo_root = crate::security::infer_repo_root_or_cwd(idx_path);
+        let sym_desc = frame_symbol_desc(&g, &repo_root, &fnode.path, ln)
             .unwrap_or_else(|| "file".to_string());
         let mut callers = Vec::new();
         for &(op, src) in g.in_adj[fnode.id as usize].iter().take(4) {

@@ -1185,12 +1185,20 @@ fn mcp_diagnose_prunes_a_log_and_names_the_frames() {
         "pub fn clamp_index(i: usize) -> usize {\n    i.min(3)\n}\n",
     )
     .unwrap();
+    // A struct declared inside the function the frame is in: the nearest declaration above
+    // the line is the struct, and naming it names the wrong thing entirely.
+    fs::write(
+        dir.join("src/worker.rs"),
+        "pub fn run_job(n: usize) -> usize {\n    struct Ctx { n: usize }\n    let c = Ctx { n };\n    c.n.min(2)\n}\n",
+    )
+    .unwrap();
     let idx = dir.join(".git/zincos/idx");
     rebuild_mcp_idx(&idx).unwrap();
 
     let log = "    at Object.<anonymous> (/x/node_modules/dep/index.js:1:1)\\n\
                thread 'main' panicked at src/pager.rs:2:9:\\n\
                index out of bounds\\n\
+               thread 'main' panicked at src/worker.rs:4:5:\\n\
                note: run with `RUST_BACKTRACE=1`\\n";
     let req = format!(
         r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"zincos_diagnose","arguments":{{"text":"{}","repo":"{}"}}}}}}"#,
@@ -1208,6 +1216,10 @@ fn mcp_diagnose_prunes_a_log_and_names_the_frames() {
     assert!(
         resp.contains("src/pager.rs#2 -> f:clamp_index@1"),
         "got: {resp}"
+    );
+    assert!(
+        resp.contains("src/worker.rs#4 -> f:run_job@1"),
+        "a frame names the function it is in, not the struct above it: {resp}"
     );
     assert!(!resp.contains("RUST_BACKTRACE"), "got: {resp}");
     let _ = fs::remove_dir_all(&dir);

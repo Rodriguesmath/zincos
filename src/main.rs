@@ -760,7 +760,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             }
-            let idx = idx_path_arg(&args[1..]);
+            // `idx_path_arg` reads the first positional as an index, which is right for
+            // `mcp`/`serve` and wrong here: the positional is the spec, so `anchor cmd_map`
+            // looked for an index named `cmd_map` and a bare symbol could never resolve.
+            let idx = find_flag(&args[1..], "-i")
+                .map(PathBuf::from)
+                .unwrap_or_else(default_read_idx);
+            autobuild_default_idx(&idx);
             match intel::cmd_anchor_resolved(&args[1], &idx) {
                 Ok(out) => {
                     print!("{out}");

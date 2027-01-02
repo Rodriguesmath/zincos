@@ -379,6 +379,17 @@ pub fn cmd_anchor_resolved(spec: &str, idx_path: &Path) -> Result<String, String
             return cmd_anchor(&format!("{path}:{name}"));
         }
     }
+    if !spec.is_empty() && !spec.contains(['/', ':', '.', '\\']) {
+        // A bare name is a symbol: the usage line for a form this function already
+        // understands tells the caller nothing. Name the actual obstacle.
+        return Err(if idx_path.is_file() {
+            format!("{spec}: nothing with that name in the index (pass the path, or spell it <file>:<sym>)")
+        } else {
+            format!(
+                "{spec}: no index to resolve a bare symbol against (run `zincos b .`, pass `-i <idx>`, or spell it <file>:<sym>)"
+            )
+        });
+    }
     cmd_anchor(spec)
 }
 

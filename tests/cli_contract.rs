@@ -717,3 +717,39 @@ fn a_directory_argument_names_the_tool_that_takes_one() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// `anchor <sym>` resolves a bare name through the index, and the two ways it can fail are
+/// different problems: no index at all, or no such name in the one there is. The usage line
+/// it used to answer with named neither.
+#[test]
+fn a_bare_anchor_symbol_says_which_problem_it_has() {
+    let dir = std::env::temp_dir().join(format!("zincos_anchor_bare_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/a.rs"),
+        "pub fn target_fn() -> u8 {\n    0\n}\n",
+    )
+    .unwrap();
+
+    let (code, _out, err) = run(&dir, &["anchor", "target_fn"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("no index to resolve a bare symbol"), "{err}");
+
+    let idx = dir.join(".zincos/idx");
+    std::fs::create_dir_all(idx.parent().unwrap()).unwrap();
+    let (code, out, err) = run(&dir, &["b", ".", "-o", idx.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+
+    let (code, out, err) = run(&dir, &["anchor", "target_fn", "-i", idx.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("pub fn target_fn()"), "{out}");
+
+    let (code, _out, err) = run(
+        &dir,
+        &["anchor", "nothing_here", "-i", idx.to_str().unwrap()],
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("nothing with that name in the index"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

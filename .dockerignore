@@ -1,0 +1,29 @@
+# Keep the build context small: the image only needs Cargo.toml, Cargo.lock
+# and src/. Everything else is either rebuildable, secret-free noise or too big
+# to ship over the daemon socket.
+
+# Build output
+target/
+
+# VCS metadata
+.git/
+.git-blame-ignore-revs
+.github/
+
+# Benchmark data: tens of MB of index copies, logs and result files
+bench_out/
+
+# Documentation and figures: never part of the runtime image
+docs/figures/
+
+# Local index state and generated artifacts
+.zincos/
+dist/
+*.idx
+*.idx.*
+__pycache__/
+*.pyc
+
+# Docker's own files
+Dockerfile
+.dockerignore

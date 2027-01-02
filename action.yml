@@ -1,0 +1,155 @@
+# action.yml — composite GitHub Action: "Setup zincos"
+#
+# Tarball name contract, produced by .github/workflows/release.yml and shared
+# with scripts/install.sh and scripts/install.ps1 (which this action invokes
+# from $GITHUB_ACTION_PATH, so there is exactly ONE implementation of it):
+#
+#     zincos-<tag>-<target>.tar.gz
+#     zincos-<tag>-<target>.tar.gz.sha256      (sha256sum format)
+#
+#   <tag>    the git tag WITH its leading "v", e.g. v1.7.0   (GITHUB_REF_NAME)
+#   <target> x86_64-unknown-linux-gnu | aarch64-unknown-linux-gnu on Linux,
+#            x86_64-pc-windows-msvc on Windows
+#
+#   e.g. zincos-v1.7.0-x86_64-unknown-linux-gnu.tar.gz
+#
+# Supported runners: Linux x64/arm64 and Windows x64. macOS is refused with a
+# hard failure because no macOS binaries are ever published.
+#
+# Usage:
+#   - uses: Rodriguesmath/zincos@v1
+#     with:
+#       version: v1.7.0        # optional, default: latest
+#   - run: zincos --version  # available via PATH and steps.<id>.outputs.zincos-path
+
+name: Setup zincos
+description: Install the zincos CLI (Linux x64/arm64, Windows x64), verify its SHA-256 and put it on PATH. macOS is not supported.
+author: Rodriguesmath
+
+branding:
+  icon: terminal
+  color: blue
+
+inputs:
+  version:
+    description: 'Release tag to install, e.g. v1.7.0. Use "latest" for the newest release.'
+    required: false
+    default: latest
+  install-dir:
+    description: 'Directory to install into. Defaults to $HOME/.local/bin on Linux and %LOCALAPPDATA%\zincos\bin on Windows.'
+    required: false
+    default: ''
+
+outputs:
+  zincos-path:
+    description: 'Absolute path of the installed zincos binary.'
+    value: ${{ steps.linux.outputs.zincos-path || steps.windows.outputs.zincos-path }}
+  version:
+    description: 'Installed version without the leading "v", e.g. 1.7.0.'
+    value: ${{ steps.linux.outputs.version || steps.windows.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Refuse unsupported runners
+      if: runner.os != 'Linux' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        echo "::error title=zincos does not support ${{ runner.os }}::zincos publishes Linux (x86_64/aarch64) and Windows (x86_64) binaries only. macOS is deliberately unsupported - build from source there with 'cargo install --path .'."
+        exit 1
+
+    - name: Install zincos (Linux)
+      id: linux
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        ZINCOS_VERSION_INPUT: ${{ inputs.version }}
+        ZINCOS_INSTALL_DIR_INPUT: ${{ inputs.install-dir }}
+      run: |
+        set -euo pipefail
+
+        version="${ZINCOS_VERSION_INPUT:-latest}"
+        dir="${ZINCOS_INSTALL_DIR_INPUT:-}"
+
+        # Build the argument list positionally: no word-splitting, no eval, and
+        # an empty input can never turn into an empty flag value.
+        set --
+        if [ -n "$version" ]; then
+          set -- --version "$version"
+        fi
+        if [ -n "$dir" ]; then
+          set -- "$@" --dir "$dir"
+        fi
+
+        sh "${GITHUB_ACTION_PATH}/scripts/install.sh" "$@"
+
+        # install.sh defaults to $HOME/.local/bin; mirror that here.
+        if [ -z "$dir" ]; then
+          dir="${HOME}/.local/bin"
+        fi
+        dir="${dir%/}"
+        bin="${dir}/zincos"
+
+        [ -x "$bin" ] || {
+          echo "::error title=zincos install failed::${bin} is missing or not executable"
+          exit 1
+        }
+
+        # The installer resolves "latest" for us; ask the binary what it got.
+        resolved="$("$bin" --version | awk '{print $NF}')"
+
+        if [ -n "${GITHUB_PATH:-}" ]; then
+          echo "$dir" >> "$GITHUB_PATH"
+        fi
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          echo "zincos-path=${bin}" >> "$GITHUB_OUTPUT"
+          echo "version=${resolved}" >> "$GITHUB_OUTPUT"
+        fi
+
+        echo "zincos ${resolved} ready at ${bin}"
+
+    - name: Install zincos (Windows)
+      id: windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        ZINCOS_VERSION_INPUT: ${{ inputs.version }}
+        ZINCOS_INSTALL_DIR_INPUT: ${{ inputs.install-dir }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Set-StrictMode -Version Latest
+
+        $version = $env:ZINCOS_VERSION_INPUT
+        if ([string]::IsNullOrWhiteSpace($version)) { $version = 'latest' }
+
+        $dir = $env:ZINCOS_INSTALL_DIR_INPUT
+
+        $params = @{}
+        if (-not [string]::IsNullOrWhiteSpace($version)) { $params['Version'] = $version }
+        if (-not [string]::IsNullOrWhiteSpace($dir)) { $params['Dir'] = $dir }
+
+        & "$env:GITHUB_ACTION_PATH/scripts/install.ps1" @params
+
+        # install.ps1 defaults to %LOCALAPPDATA%\zincos\bin; mirror that here.
+        if ([string]::IsNullOrWhiteSpace($dir)) {
+          $dir = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'zincos\bin'
+        }
+        $dir = $dir -replace '[\\/]+$', ''
+        $bin = Join-Path -Path $dir -ChildPath 'zincos.exe'
+
+        if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) {
+          Write-Error "zincos install failed: $bin is missing"
+          exit 1
+        }
+
+        $resolved = ((& $bin --version) -split '\s+')[-1]
+
+        if (-not [string]::IsNullOrEmpty($env:GITHUB_PATH)) {
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+        }
+        if (-not [string]::IsNullOrEmpty($env:GITHUB_OUTPUT)) {
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "zincos-path=$bin"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$resolved"
+        }
+
+        Write-Host "zincos $resolved ready at $bin"

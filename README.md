@@ -28,6 +28,48 @@ src/serve/daemon.rs -> f:json_esc_local@8, f:handle_line@13, f:serve_stdio@48, f
 
 ---
 
+## Install
+
+Linux (x86_64, aarch64) and Windows (x86_64). macOS is not supported; build from source there.
+
+```bash
+# Linux: download the release tarball, verify its SHA-256, install to ~/.local/bin
+curl -fsSL https://github.com/Rodriguesmath/zincos/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows: same contract, PowerShell 5.1 compatible
+iwr -useb https://github.com/Rodriguesmath/zincos/releases/latest/download/install.ps1 | iex
+```
+
+```bash
+# From source (Rust 1.88+, no external crates)
+cargo install --path . --locked      # or: cargo build --release --locked
+```
+
+```bash
+# Container (non-root, index under /idx)
+docker build -t zincos . && docker run --rm -v "$PWD:/work" -v zincos-idx:/idx zincos loc "session token verification"
+```
+
+Then check the installation before trusting an answer:
+
+```console
+$ zincos doctor
+DOCTOR
+[ok  ] version  1.7.0 (index schema v1.7.0)
+[ok  ] index    .git/zincos/idx -> N2119 E5606 F211, 137851B, 5h ago
+...
+verdict: 6 ok, 1 warn, 0 fail
+next: usable now -- `zincos m` for the repo map; the [warn] lines are what a first turn pays for
+```
+
+`doctor` exits 0 when nothing failed and 1 when a check did, so a CI step or an agent can branch on it
+without parsing the text; `--json` is the same report. In GitHub Actions, `uses: Rodriguesmath/zincos@v1.7.0`
+installs the binary and puts it on `PATH`.
+
+---
+
 ## Abstract
 
 Automated software engineering agents consume substantial context budgets and latency locating relevant files and symbols before producing edits. Prevailing solutions rely on multi-turn LLM exploration or GPU-backed neural retrieval stacks, introducing non-determinism, external service dependencies, and high per-task token cost.

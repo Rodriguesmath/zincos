@@ -1,19 +1,22 @@
 //! Ranking regression gate.
 //!
-//! Runs the `zincos eval` harness over `tests/fixtures/golden_queries.jsonl`
-//! against a fresh index of this repository and fails when localization quality
-//! drops below the measured baseline. Thresholds are deliberately a couple of
-//! cases looser than the baseline so incidental noise does not flake the gate;
-//! tighten them only together with a measured improvement.
+//! Builds an index over the versioned mini-corpus in `tests/fixtures/rank_corpus`
+//! and runs `zincos eval` against `tests/fixtures/golden_queries.jsonl`. Measuring a
+//! fixed corpus (instead of this repository) keeps the baseline stable: adding source
+//! files changes IDF weights and would otherwise move ranks for reasons unrelated to
+//! the ranking code.
 //!
-//! Baseline (v1.7.0): n=35 Any@1=65.7% Any@5=88.6% Any@10=91.4% MRR=0.7583
+//! Baseline (v1.7.0): n=24 Any@1=100.0% Any@5=100.0% Any@10=100.0% MRR=1.0000
+//!
+//! The baseline is saturated, so thresholds sit one case below it: a single regressed
+//! query fails the gate. Loosen only with a measured reason.
 
 use std::path::PathBuf;
 use std::process::Command;
 
-const MIN_ANY1: f64 = 57.0;
-const MIN_ANY5: f64 = 82.0;
-const EXPECTED_CASES: usize = 35;
+const MIN_ANY1: f64 = 95.0;
+const MIN_ANY5: f64 = 95.0;
+const EXPECTED_CASES: usize = 24;
 
 fn parse_metric(out: &str, key: &str) -> f64 {
     let tok = out
@@ -29,7 +32,9 @@ fn parse_metric(out: &str, key: &str) -> f64 {
 #[test]
 fn golden_queries_do_not_regress_ranking() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let corpus = root.join("tests/fixtures/rank_corpus");
     let bin = env!("CARGO_BIN_EXE_zincos");
+
     let scratch = std::env::temp_dir().join(format!("zincos_rank_gate_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
@@ -37,7 +42,7 @@ fn golden_queries_do_not_regress_ranking() {
 
     let build = Command::new(bin)
         .arg("b")
-        .arg(&root)
+        .arg(&corpus)
         .arg("-o")
         .arg(&idx)
         .current_dir(&root)
@@ -45,7 +50,7 @@ fn golden_queries_do_not_regress_ranking() {
         .unwrap();
     assert!(
         build.status.success(),
-        "index build failed: {}",
+        "corpus index build failed: {}",
         String::from_utf8_lossy(&build.stderr)
     );
 

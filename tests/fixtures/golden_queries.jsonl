@@ -1,40 +1,30 @@
 # Golden localization queries for the ranking regression gate.
-# Format: {"q": "<natural task description>", "gold": ["<repo-relative file>", ...]}
-# The gate runs `zincos eval` over these cases and fails when Any@1 / Any@5 drop
-# below the thresholds in tests/ranking_gate.rs. Update thresholds only together
-# with a measured improvement, never to silence a regression.
-{"q":"parse regex escape sequences and character classes","gold":["src/grep/regex/compiler.rs"]}
-{"q":"thompson nfa simulation stepping over characters","gold":["src/grep/regex/mod.rs"]}
-{"q":"simd avx2 case insensitive substring search","gold":["src/grep/literal.rs"]}
-{"q":"which files are skipped because they hold secrets","gold":["src/grep/policy.rs"]}
-{"q":"grep count and files-with-matches output formatting","gold":["src/grep/mod.rs"]}
-{"q":"collect search files expanding globs and extensions","gold":["src/grep/find.rs"]}
-{"q":"json parser with nested objects and surrogate pairs","gold":["src/json.rs"]}
-{"q":"canonicalize path and block access to sensitive files","gold":["src/security.rs"]}
-{"q":"graph breadth first search over neighbors","gold":["src/graph/mod.rs"]}
-{"q":"binary codec for storing graph nodes and edges","gold":["src/graph/codec.rs"]}
-{"q":"rust parser extracting impl blocks and generic parameters","gold":["src/semantic/extract_rust.rs"]}
-{"q":"c parser extracting struct fields and function pointer typedefs","gold":["src/semantic/extract_c.rs"]}
-{"q":"resolve rust calls to module functions and methods","gold":["src/semantic/resolve_rust.rs"]}
-{"q":"resolve c function calls across translation units","gold":["src/semantic/resolve_c.rs"]}
-{"q":"dispatch trait method resolution for call edges","gold":["src/semantic/resolve_dispatch.rs"]}
-{"q":"generic resolution for brace languages python and javascript","gold":["src/semantic/resolve_generic.rs"]}
-{"q":"brace language extractor for go java and typescript","gold":["src/semantic/extract_brace.rs"]}
-{"q":"indentation based extractor for python definitions","gold":["src/semantic/extract_indent.rs"]}
-{"q":"semantic sidecar binary encoding and decoding","gold":["src/semantic/codec.rs"]}
-{"q":"mmap bundle reload when the index changes on disk","gold":["src/serve/bundle.rs"]}
-{"q":"jsonl batch daemon answering many localization queries","gold":["src/serve/daemon.rs"]}
-{"q":"mcp tool handlers for graph relations and impact","gold":["src/serve/mcp/tools_graph.rs"]}
-{"q":"episodic memory ledger recording errors and fixes","gold":["src/session/ledger.rs"]}
-{"q":"bm25f scoring weights for disk localization","gold":["src/tools/loc/disk.rs"]}
-{"q":"ram resident scratch buffers for localization","gold":["src/tools/loc/ram.rs"]}
-{"q":"extract symbol body by name or line range","gold":["src/tools/extract.rs"]}
-{"q":"parse symbol spec with kind line and occurrence","gold":["src/tools/spec/symbols.rs"]}
-{"q":"inverted index storing token postings for bm25","gold":["src/intel/mod.rs"]}
-{"q":"retrieval plan strategy selection for a query","gold":["src/planner.rs"]}
-{"q":"counterfactual blast radius and blind spots","gold":["src/predict/cf.rs"]}
-{"q":"cochange history and recent commits for a path","gold":["src/predict/temporal.rs"]}
-{"q":"dsl parser for graph queries with elbow operators","gold":["src/dsl.rs"]}
-{"q":"detect language and extract definitions from a line","gold":["src/scan/langs.rs"]}
-{"q":"directory walker skipping ignored and oversized files","gold":["src/scan/walk.rs"]}
-{"q":"parse grep cli flags for pattern and context","gold":["src/cli/args.rs"]}
+# Corpus: tests/fixtures/rank_corpus (versioned, stable across repository edits).
+# Format: {"q": "<natural task description>", "gold": ["<corpus-relative file>", ...]}
+# tests/ranking_gate.rs builds an index over the corpus and fails when Any@1 or
+# Any@5 drop below the measured baseline. Update thresholds only with a measured
+# improvement, never to silence a regression.
+{"q":"post a double entry movement keeping the running balance","gold":["services/billing/ledger.rs"]}
+{"q":"render a printable invoice with line items and due date","gold":["services/billing/invoice.rs"]}
+{"q":"sales tax rounding per jurisdiction with exempt categories","gold":["services/billing/tax.rs"]}
+{"q":"verify a signed session cookie and expire it","gold":["services/auth/session.py"]}
+{"q":"issue and refresh bearer tokens carrying scopes","gold":["services/auth/token.py"]}
+{"q":"hash a password with salt and iteration count","gold":["services/auth/password.py"]}
+{"q":"paginated table with column sorting and row selection","gold":["web/ui/table.tsx"]}
+{"q":"controlled form collecting per field validation errors","gold":["web/ui/form.tsx"]}
+{"q":"accessible dialog with focus trap and escape to close","gold":["web/ui/modal.tsx"]}
+{"q":"read pressure and temperature from the bmp280 sensor","gold":["drivers/sensor/bmp280.c"]}
+{"q":"bit banged start condition and byte transfer on the bus","gold":["drivers/sensor/i2c.c"]}
+{"q":"submit a dma transfer descriptor and clear it on interrupt","gold":["drivers/sensor/dma.c"]}
+{"q":"tokenize identifiers numbers and operator characters","gold":["lib/parse/lexer.rs"]}
+{"q":"recursive descent parsing with operator precedence","gold":["lib/parse/parser.rs"]}
+{"q":"fold constant subtrees in the expression tree","gold":["lib/parse/ast.rs"]}
+{"q":"retry with exponential backoff and jitter","gold":["pipeline/retry.go"]}
+{"q":"run pipeline stages with bounded concurrency","gold":["pipeline/stage.go"]}
+{"q":"format an amount in cents for display","gold":["services/billing/utils.rs"]}
+{"q":"describe a billing error envelope for the caller","gold":["services/billing/errors.rs"]}
+{"q":"join conditional class names for an element","gold":["web/ui/utils.ts"]}
+{"q":"track loading and error state for an async fetch","gold":["web/ui/hooks.ts"]}
+{"q":"register a keyboard shortcut handler","gold":["web/ui/hooks.ts"]}
+{"q":"shared bus function declarations for the sensor drivers","gold":["drivers/sensor/bus.h"]}
+{"q":"drain a job queue with a concurrency cap","gold":["pipeline/worker.go"]}

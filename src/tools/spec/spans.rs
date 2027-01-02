@@ -441,8 +441,45 @@ pub(crate) fn compute_symbol_span(
         Some(Lang::C) => compute_c_span(lines, start_line),
         _ => compute_brace_span(lines, lang, start_line),
     };
+    // `///` sits above the item in Rust, outside the definition, so a slice started at the
+    // `fn` line never showed the one paragraph that says what the function is for.
+    if lang == Some(Lang::Rs) {
+        span.declaration_start = rust_doc_start(lines, span.declaration_start);
+    }
     if span.declaration_end.saturating_sub(span.declaration_start) + 1 > MAX_EXTRACT_LINES {
         span.truncated = true;
     }
     span
+}
+
+/// Walk up over the doc block and attributes attached to a Rust item.
+///
+/// Contiguity is the rule Rust itself uses: a blank line detaches a comment from the item
+/// below it, so the walk stops there instead of dragging in the previous item's `}` or a
+/// section divider.
+fn rust_doc_start(lines: &[&str], decl_line: usize) -> usize {
+    let mut start = decl_line;
+    let mut i = decl_line;
+    while i > 1 {
+        let prev = lines[i - 2].trim();
+        if prev.starts_with("///") || prev.starts_with("#[") {
+            start = i - 1;
+            i -= 1;
+            continue;
+        }
+        if prev.ends_with("*/") && !prev.starts_with("/*!") {
+            // A block doc is one unit: take it from its opener, not from its tail.
+            let mut open = i - 1;
+            while open > 1 && !lines[open - 2].trim().starts_with("/**") {
+                open -= 1;
+            }
+            if open > 1 && lines[open - 2].trim().starts_with("/**") {
+                start = open - 1;
+                i = open - 1;
+                continue;
+            }
+        }
+        break;
+    }
+    start
 }

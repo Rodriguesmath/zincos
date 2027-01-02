@@ -1009,3 +1009,24 @@ fn a_line_address_names_the_definition_that_owns_it() {
     assert!(past.contains("file has 10 lines"), "got:\n{past}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// In Rust the doc block lives above the item, outside the definition, so a slice that
+/// started at the `fn` line could show a 90-line function and none of the one paragraph
+/// that says what it is for. Contiguity is what decides: a blank line detaches a comment.
+#[test]
+fn a_rust_slice_starts_at_the_doc_block_attached_to_it() {
+    let raw = "fn pad() {}\n\n/// Attached docs.\n/// Second line.\n#[inline]\npub fn documented() {\n    let _ = 1;\n}\n\n// A plain comment, not a doc.\nfn after() {}\n";
+    let lines: Vec<&str> = raw.lines().collect();
+
+    let doc = compute_symbol_span(&lines, Some(Lang::Rs), 6);
+    assert_eq!(
+        (doc.declaration_start, doc.name_line),
+        (3, 6),
+        "got:{doc:?}"
+    );
+
+    let plain = compute_symbol_span(&lines, Some(Lang::Rs), 11);
+    assert_eq!(plain.declaration_start, 11, "got:{plain:?}");
+
+    let _ = crate::tools::cmd_extract;
+}

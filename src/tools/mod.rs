@@ -149,7 +149,7 @@ pub use brief::{
     relabel_map_paths,
 };
 #[cfg(test)]
-use brief::{pick_best_brief_sym, reorder_sig_by_targets};
+use brief::{pick_best_brief_sym, pick_brief_sym_with_body, reorder_sig_by_targets};
 pub use extract::cmd_extract;
 #[cfg(test)]
 use extract::{hint_filter_lines, slice_lines};

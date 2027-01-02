@@ -712,9 +712,15 @@ pub(super) fn reorder_sig_by_targets(
     out
 }
 
-/// Pick the highest-relevance `kind:sym@line` entry from a `LOC` symbol list for `goal`,
-/// avoiding line-order bias toward unrelated top-of-file declarations.
-pub(super) fn pick_best_brief_sym<'a>(syms_s: &'a str, goal: &str) -> Option<(&'a str, usize)> {
+/// One `kind:sym@line` entry from a `LOC` symbol list, scored against the goal.
+struct BriefCand<'a> {
+    label: &'a str,
+    ln: usize,
+    score: i32,
+}
+
+/// Score every `kind:sym@line` entry of a `LOC` symbol list against `goal`, best first.
+fn brief_cands<'a>(syms_s: &'a str, goal: &str) -> Vec<BriefCand<'a>> {
     let mut goal_toks: Vec<String> = split_ident_tokens(goal)
         .into_iter()
         .filter(|t| t.len() >= 2)
@@ -722,7 +728,7 @@ pub(super) fn pick_best_brief_sym<'a>(syms_s: &'a str, goal: &str) -> Option<(&'
     goal_toks.sort();
     goal_toks.dedup();
 
-    let mut best: Option<(&'a str, usize, i32)> = None;
+    let mut cands: Vec<BriefCand> = Vec::new();
     for raw in syms_s.split(',') {
         let entry = raw.trim();
         let Some((sym_part, ln_s)) = entry.rsplit_once('@') else {
@@ -756,11 +762,74 @@ pub(super) fn pick_best_brief_sym<'a>(syms_s: &'a str, goal: &str) -> Option<(&'
         if score > 0 && kind_prefix == "f" {
             score += 1;
         }
-        if best.is_none_or(|(_, _, bs)| score > bs) {
-            best = Some((label, ln, score));
+        cands.push(BriefCand { label, ln, score });
+    }
+    // Stable by score: the list arrives in file order, which breaks ties toward the top of
+    // the file.
+    cands.sort_by_key(|c| std::cmp::Reverse(c.score));
+    cands
+}
+
+/// Pick the highest-relevance `kind:sym@line` entry from a `LOC` symbol list for `goal`,
+/// avoiding line-order bias toward unrelated top-of-file declarations.
+#[cfg(test)]
+pub(super) fn pick_best_brief_sym<'a>(syms_s: &'a str, goal: &str) -> Option<(&'a str, usize)> {
+    brief_cands(syms_s, goal)
+        .into_iter()
+        .next()
+        .map(|c| (c.label, c.ln))
+}
+
+/// A picked symbol whose slice would be shorter than this has no body to show.
+///
+/// `brief "session token verification"` picked `SessionId`, a one-line
+/// `pub struct SessionId(pub u64);`: the answer restated the declaration the signature block
+/// above already printed and spent the one slice the budget allows on it. Four lines is the
+/// floor where a body starts saying something the declaration does not.
+const BRIEF_MIN_SLICE_LINES: usize = 4;
+
+/// Pick the best-matching symbol that also has a body to slice, when the best match has none.
+///
+/// Naming the type a goal mentions is often right; *slicing* it is not, because a newtype or
+/// a forward declaration is one line. A sibling from the same `LOC` entry that matched the
+/// goal at all is the better thing to spend the slice on, since the name that won on score is
+/// already in the signature list above it.
+pub(super) fn pick_brief_sym_with_body<'a>(
+    file_p: &Path,
+    syms_s: &'a str,
+    goal: &str,
+) -> Option<(&'a str, usize)> {
+    let cands = brief_cands(syms_s, goal);
+    let best = cands.first()?;
+    let (best_label, best_ln) = (best.label, best.ln);
+    if cands.len() < 2 {
+        return Some((best_label, best_ln));
+    }
+    let Ok(raw) = fs::read_to_string(file_p) else {
+        return Some((best_label, best_ln));
+    };
+    let lines: Vec<&str> = raw.lines().collect();
+    let lang = crate::scan::detect_lang_pub(file_p);
+    let span_of = |ln: usize| -> usize {
+        if ln == 0 || ln > lines.len() {
+            return 0;
+        }
+        let span = crate::tools::spec::compute_symbol_span(&lines, lang, ln);
+        let end = span.body_end.unwrap_or(0).max(span.declaration_end);
+        end.saturating_sub(span.declaration_start) + 1
+    };
+    if span_of(best_ln) >= BRIEF_MIN_SLICE_LINES {
+        return Some((best_label, best_ln));
+    }
+    for c in cands.iter().skip(1) {
+        if c.score <= 0 {
+            break;
+        }
+        if span_of(c.ln) >= BRIEF_MIN_SLICE_LINES {
+            return Some((c.label, c.ln));
         }
     }
-    best.map(|(l, ln, _)| (l, ln))
+    Some((best_label, best_ln))
 }
 
 pub fn cmd_brief_from_loc_opts(
@@ -874,7 +943,7 @@ fn emit_brief_candidate(
     if !file_p.is_file() || out.len() >= max_bytes {
         return false;
     }
-    let picked = pick_best_brief_sym(syms_s, goal);
+    let picked = pick_brief_sym_with_body(&file_p, syms_s, goal);
     let mut target_lines: Vec<usize> = syms_s
         .split(',')
         .filter_map(|s| {

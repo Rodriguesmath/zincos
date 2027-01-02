@@ -512,6 +512,36 @@ fn brief_picks_highest_relevance_symbol_instead_of_first_line() {
     assert_eq!(picked_c.1, 167);
 }
 
+/// Naming the type a goal mentions is often right; slicing it is not, because a newtype is
+/// one line and the declaration is already in the signature block above the slice.
+#[test]
+fn brief_slices_a_sibling_with_a_body_when_the_best_name_has_none() {
+    let tmp = std::env::temp_dir().join(format!("zincos_brief_span_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let file = tmp.join("session.rs");
+    fs::write(
+        &file,
+        "pub struct SessionId(pub u64);\n\npub fn verify_session_token(raw: &str) -> bool {\n    let id = raw.len();\n    id > 0\n}\n",
+    )
+    .unwrap();
+
+    let syms = "t:SessionId@1, f:verify_session_token@3";
+    let picked = pick_brief_sym_with_body(&file, syms, "session token verification").unwrap();
+    assert_eq!(
+        picked,
+        ("verify_session_token", 3),
+        "a one-line type cannot answer a body question"
+    );
+
+    // Nothing better in the list: the best name is still the answer.
+    let only_thin = "t:SessionId@1";
+    let picked = pick_brief_sym_with_body(&file, only_thin, "session token verification");
+    assert_eq!(picked, Some(("SessionId", 1)));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn sig_extracts_cpp_header_class_methods_and_out_of_line_defs() {
     let tmp = std::env::temp_dir().join(format!("zincos_sig_cpp_{}", std::process::id()));

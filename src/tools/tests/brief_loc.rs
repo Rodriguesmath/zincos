@@ -613,3 +613,31 @@ fn map_rows_take_the_repo_relative_prefix_and_the_summary_does_not() {
     // Mapping the root itself needs no prefix.
     assert_eq!(crate::tools::relabel_map_paths(out, "."), out);
 }
+
+/// `sig` answers "what does this file offer"; the doc sentence is most of that answer, and it
+/// lives outside the definition. `--compact` keeps the old budget shape for `brief`.
+#[test]
+fn sig_carries_the_doc_sentence_unless_compact() {
+    let dir = std::env::temp_dir().join(format!("zincos_sig_doc_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("lib.rs");
+    std::fs::write(
+        &f,
+        "/// Fuses the three score channels into `fused`, in place.\n\
+         pub fn blend_stage2(a: f32, b: f32) -> f32 {\n    a + b\n}\n",
+    )
+    .unwrap();
+
+    let full = crate::tools::cmd_sig_opts(&f, false).unwrap();
+    assert!(
+        full.contains("-- Fuses the three score channels into `fused`, in place."),
+        "got:\n{full}"
+    );
+    let compact = crate::tools::cmd_sig_opts(&f, true).unwrap();
+    assert!(
+        !compact.contains("Fuses the three"),
+        "a brief must not pay for prose:\n{compact}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

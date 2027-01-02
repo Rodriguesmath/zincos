@@ -473,8 +473,20 @@ pub fn cmd_sig_opts(target: &Path, compact: bool) -> Result<String, String> {
             } else {
                 String::new()
             };
+            // The doc line says what a symbol is for, and `sig` is the surface a caller reads
+            // to decide whether to open the body at all. `--compact` keeps the old shape: a
+            // signature list used inside a brief has no room for prose.
+            let doc = if compact {
+                None
+            } else {
+                crate::intel::doc_summary_before(&lines, i + 1, Some(lang))
+            };
+            let tail = match doc {
+                Some(d) => format!(" -- {d}"),
+                None => String::new(),
+            };
             out.push_str(&format!(
-                "{}:{}: {prefix}{sig}\n",
+                "{}:{}: {prefix}{sig}{tail}\n",
                 lrange(i + 1),
                 kind.as_char()
             ));

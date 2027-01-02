@@ -10,7 +10,7 @@ mod tests;
 #[allow(unused_imports)]
 pub use ctx::{
     cmd_ctx, cmd_ctx_from_bytes_seeded, ctx_seed_paths, deps_for_file, deps_for_snippet,
-    draft_query_from_stdin, loc_seed_paths, one_line_sig, project_targets,
+    doc_summary_before, draft_query_from_stdin, loc_seed_paths, one_line_sig, project_targets,
 };
 #[allow(unused_imports)]
 pub use hist::{build_hist_index, query_hist_boost, query_hist_boost_str};

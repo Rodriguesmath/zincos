@@ -62,7 +62,7 @@ pub fn one_line_sig_lines(lines: &[&str], lang: Option<Lang>, line_no: usize) ->
 /// Rust and the `/** ... */` family (C, C++, Java, TS) document an item from above, so the
 /// text is outside the definition and no slice of the symbol contains it. Python and Go keep
 /// their prose inside or after the declaration, where the slice already has it.
-fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) -> Option<String> {
+pub fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) -> Option<String> {
     let lang = lang?;
     let mut i = line_no.checked_sub(1)?;
     let mut text: Option<String> = None;

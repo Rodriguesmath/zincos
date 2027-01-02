@@ -1175,7 +1175,17 @@ fn main() -> ExitCode {
                     );
                 }
                 if p.exists() {
-                    if let Err(e) = security::validate_cli_path(&cwd, p) {
+                    // The index is a data file the caller names, not a source path: every
+                    // other command accepts `-i /anywhere/idx`, and requiring it to live
+                    // under the working directory made the semantic surfaces unusable in
+                    // the layouts that are normal elsewhere (a bench or CI that keeps the
+                    // index outside the tree). Containment is anchored on the file itself,
+                    // so the secret/.git/system checks still apply.
+                    let anchor = p
+                        .parent()
+                        .filter(|d| !d.as_os_str().is_empty())
+                        .unwrap_or(p);
+                    if let Err(e) = security::validate_cli_path(anchor, p) {
                         return emit_err(
                             format,
                             &query::QueryError::InvalidInput {
@@ -1187,7 +1197,7 @@ fn main() -> ExitCode {
                     let mut anc = p.parent();
                     while let Some(dir) = anc.filter(|pp| !pp.as_os_str().is_empty()) {
                         if dir.exists() {
-                            if let Err(e) = security::validate_cli_path(&cwd, dir) {
+                            if let Err(e) = security::validate_cli_path(dir, dir) {
                                 return emit_err(
                                     format,
                                     &query::QueryError::InvalidInput {

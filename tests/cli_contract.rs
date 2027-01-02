@@ -127,3 +127,31 @@ fn a_bare_basename_resolves_through_the_index_not_the_cwd() {
     assert!(stderr.contains("add the prefix"), "got: {stderr}");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// Every other command accepts an index that lives outside the working directory (`-i
+/// /tmp/x.idx`); the semantic family demanded it live under the cwd, which made it
+/// unusable in a bench or CI that keeps the index elsewhere. The file still has to pass
+/// the secret/.git/system checks, anchored on itself.
+#[test]
+fn an_index_outside_the_cwd_is_still_an_index() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_idx_out_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let idx = build_index(&root, &scratch);
+    let idx_s = idx.to_string_lossy().to_string();
+    assert!(
+        !idx_s.starts_with(root.to_string_lossy().as_ref()),
+        "the fixture must sit outside the repo: {idx_s}"
+    );
+
+    let (code, stdout, stderr) = run(&root, &["relations", "cmd_diff", "-i", idx_s.as_str()]);
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(!stdout.is_empty(), "relations answered nothing");
+
+    // The boundary that matters is unchanged: a traversal in `-i` is still refused.
+    let (code, _out, stderr) = run(&root, &["relations", "x", "-i", "../../etc/passwd"]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("traversal"), "got: {stderr}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}

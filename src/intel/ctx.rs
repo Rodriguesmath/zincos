@@ -11,6 +11,12 @@ pub fn one_line_sig(path: &Path, line_no: usize) -> Option<String> {
     let raw = fs::read_to_string(path).ok()?;
     let lang = detect_lang_pub(path)?;
     let lines: Vec<&str> = raw.lines().collect();
+    one_line_sig_lines(&lines, Some(lang), line_no)
+}
+
+/// `one_line_sig` over lines the caller already holds.
+pub fn one_line_sig_lines(lines: &[&str], lang: Option<Lang>, line_no: usize) -> Option<String> {
+    let lang = lang?;
     if line_no == 0 || line_no > lines.len() {
         return None;
     }
@@ -49,6 +55,54 @@ pub fn one_line_sig(path: &Path, line_no: usize) -> Option<String> {
         sig.push_str("...");
     }
     Some(sig)
+}
+
+/// The first sentence of the doc comment above a symbol, if the language puts it there.
+///
+/// Rust and the `/** ... */` family (C, C++, Java, TS) document an item from above, so the
+/// text is outside the definition and no slice of the symbol contains it. Python and Go keep
+/// their prose inside or after the declaration, where the slice already has it.
+fn doc_summary_before(lines: &[&str], line_no: usize, lang: Option<Lang>) -> Option<String> {
+    let lang = lang?;
+    let mut i = line_no.checked_sub(1)?;
+    let mut text: Option<String> = None;
+    while i > 0 {
+        let raw = lines[i - 1];
+        let t = raw.trim();
+        let is_doc = match lang {
+            Lang::Rs => t.starts_with("///") || t.starts_with("#["),
+            _ => t.starts_with("/**") || t.starts_with('*') || t.ends_with("*/"),
+        };
+        if !is_doc {
+            break;
+        }
+        let body = t
+            .trim_start_matches("/**")
+            .trim_start_matches("/*!")
+            .trim_start_matches("///")
+            .trim_start_matches('*')
+            .trim_end_matches("*/")
+            .trim();
+        if !body.is_empty() {
+            text = Some(body.to_string());
+        }
+        i -= 1;
+    }
+    let text = text?;
+    // A doxygen tag line (`@param x`) is not a summary.
+    if text.starts_with('@') {
+        return None;
+    }
+    let mut d: String = text.chars().take(80).collect();
+    if let Some(cut) = d.find(" @") {
+        d.truncate(cut);
+    }
+    let d = d.trim().to_string();
+    if d.is_empty() {
+        None
+    } else {
+        Some(d)
+    }
 }
 
 /// Extract up to 2 invariant/decision comments (TODO/FIXME/SAFETY/NOTE) from a file.
@@ -611,17 +665,34 @@ pub fn cmd_ctx_from_bytes_seeded(
         }
         if let Some(syms) = file_syms.get_mut(&path) {
             syms.sort_by_key(|x| x.1);
+            // One read per file: the signature and its doc both live in these lines, and the
+            // rows used to re-open the file once per symbol.
+            let lang = p_opt.as_deref().and_then(detect_lang_pub);
+            let file_lines: Option<Vec<String>> = p_opt
+                .as_deref()
+                .filter(|p| p.is_file())
+                .and_then(|p| fs::read_to_string(p).ok())
+                .map(|t| t.lines().map(str::to_string).collect());
             for (sid, ln, k, name) in syms.iter().take(4) {
-                let sig = if let Some(ref p) = p_opt {
-                    if p.is_file() {
-                        one_line_sig(p, *ln as usize).unwrap_or_else(|| name.clone())
-                    } else {
-                        name.clone()
+                let (sig, doc) = match &file_lines {
+                    Some(lines) => {
+                        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                        let sig = one_line_sig_lines(&refs, lang, *ln as usize)
+                            .unwrap_or_else(|| name.clone());
+                        // The doc line is the densest sentence a file has about a symbol, and
+                        // a pack of signatures without it makes the caller guess what each one
+                        // is for. Only the first line, only 80 chars.
+                        let doc = doc_summary_before(&refs, *ln as usize, lang);
+                        (sig, doc)
                     }
-                } else {
-                    name.clone()
+                    None => (name.clone(), None),
                 };
-                block.push_str(&format!("  {}:{k}@{ln} {sig}\n", to_b36(*sid)));
+                match doc {
+                    Some(d) => {
+                        block.push_str(&format!("  {}:{k}@{ln} {sig} -- {d}\n", to_b36(*sid)))
+                    }
+                    None => block.push_str(&format!("  {}:{k}@{ln} {sig}\n", to_b36(*sid))),
+                }
             }
         }
         // A path with no symbol under it says nothing: `@ sympy/solvers/__init__.py` on its
@@ -681,4 +752,47 @@ pub fn cmd_ctx_from_bytes_seeded(
         test_set.len()
     ));
     Ok(out)
+}
+
+#[cfg(test)]
+mod doc_tests {
+    use super::doc_summary_before;
+    use crate::scan::Lang;
+
+    /// The doc line is outside the definition in Rust and in the `/** */` family, so a pack of
+    /// signatures without it makes the caller guess what each symbol is for.
+    #[test]
+    fn the_doc_summary_is_the_first_sentence_above_the_item() {
+        let src = vec![
+            "/// Fast BM25 over the SoA slices.",
+            "/// Second line is detail, not the summary.",
+            "#[inline]",
+            "pub fn bm25_fast_loc() {}",
+        ];
+        assert_eq!(
+            doc_summary_before(&src, 4, Some(Lang::Rs)).as_deref(),
+            Some("Fast BM25 over the SoA slices.")
+        );
+
+        // A blank line detaches it, exactly as rustc treats it.
+        let detached = vec!["/// Old docs.", "", "pub fn f() {}"];
+        assert_eq!(doc_summary_before(&detached, 3, Some(Lang::Rs)), None);
+
+        // JSDoc: the summary is the first `* ` line, not the opener or the closer.
+        let ts = vec![
+            "/**",
+            " * Parse the build args.",
+            " * @param argv",
+            " */",
+            "function f() {}",
+        ];
+        assert_eq!(
+            doc_summary_before(&ts, 5, Some(Lang::Js)).as_deref(),
+            Some("Parse the build args.")
+        );
+
+        // A doxygen tag is not a summary.
+        let tag_only = vec!["/** @param x the thing", " */", "fn f() {}"];
+        assert_eq!(doc_summary_before(&tag_only, 3, Some(Lang::C)), None);
+    }
 }

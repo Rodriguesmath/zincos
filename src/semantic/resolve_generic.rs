@@ -19,6 +19,7 @@ pub(crate) struct GenericFileResolutionInput<'a> {
     pub calls: &'a [RawGenericCall],
 }
 
+#[allow(clippy::too_many_arguments)] // explicit resolution context; a struct would only add plumbing
 fn push_edge(
     graph: &mut SemanticGraph,
     intern: &mut FxHashMap<String, StringId>,
@@ -516,10 +517,7 @@ pub(crate) fn resolve_generic_semantics(
             }
         }
     }
-    let _ = inp_lang_unused();
 }
-
-fn inp_lang_unused() {}
 
 fn resolve_type_target(
     graph: &SemanticGraph,
@@ -572,6 +570,7 @@ fn resolve_type_target(
     None
 }
 
+#[allow(clippy::too_many_arguments)] // explicit resolution context; a struct would only add plumbing
 fn resolve_free_sym(
     graph: &SemanticGraph,
     src_file: FileId,

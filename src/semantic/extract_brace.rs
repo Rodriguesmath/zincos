@@ -587,7 +587,7 @@ fn match_decl(s: &str, lang: GenericLang, in_type: bool) -> Option<(SemanticSymb
                 return Some((fn_kind, take_ident_prefix(r)?.to_string(), false));
             }
         }
-        GenericLang::Java | GenericLang::CSharp | GenericLang::Cpp => {
+        GenericLang::Java | GenericLang::CSharp | GenericLang::Cpp
             if s.contains('(')
                 && !s.contains('=')
                 && !s.starts_with("if ")
@@ -595,15 +595,14 @@ fn match_decl(s: &str, lang: GenericLang, in_type: bool) -> Option<(SemanticSymb
                 && !s.starts_with("while ")
                 && !s.starts_with("switch ")
                 && !s.starts_with("return ")
-                && !s.starts_with("new ")
-            {
-                let before = s.split('(').next()?.trim_end();
-                if before.contains(' ') || before.contains("::") {
-                    let name = before.split_whitespace().last()?;
-                    let clean_name = name.rsplit("::").next().unwrap_or(name);
-                    if !clean_name.is_empty() && is_ident_start(clean_name.as_bytes()[0]) {
-                        return Some((fn_kind, clean_name.to_string(), false));
-                    }
+                && !s.starts_with("new ") =>
+        {
+            let before = s.split('(').next()?.trim_end();
+            if before.contains(' ') || before.contains("::") {
+                let name = before.split_whitespace().last()?;
+                let clean_name = name.rsplit("::").next().unwrap_or(name);
+                if !clean_name.is_empty() && is_ident_start(clean_name.as_bytes()[0]) {
+                    return Some((fn_kind, clean_name.to_string(), false));
                 }
             }
         }

@@ -17,6 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Lint (clippy, warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check project invariants
+        shell: bash
+        run: ./scripts/check_invariants.sh
       - name: Run unit tests
         run: cargo test --locked
       - name: Build release binary
@@ -28,3 +33,14 @@ jobs:
           for p in sorted(glob.glob("docs/figures/*.svg")):
               ET.parse(p)
           '
+
+  msrv:
+    name: MSRV 1.88
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88"
+      - name: Check against the declared minimum
+        run: cargo check --locked

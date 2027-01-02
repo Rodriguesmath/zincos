@@ -255,3 +255,65 @@ fn the_mcp_server_takes_the_index_positionally() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// `zincos mem q "<term>"` is the documented recall form, and `q` was read as the needle:
+/// the search looked for the letter `q` in every line, so recall answered `0hit` for a
+/// store that held the answer. The term is what follows the verb, and every word of it
+/// must appear -- a literal substring asked the caller to guess the spacing of a line
+/// they wrote in another session.
+#[test]
+fn mem_recall_reads_the_term_not_the_verb() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("zincos_mem_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let mem = scratch.join("mem.tsv");
+    let mem_s = mem.to_string_lossy().to_string();
+
+    let (code, out, err) = run(
+        &root,
+        &[
+            "mem",
+            "-f",
+            &mem_s,
+            "add",
+            "ImportError: cannot import name 'X'",
+            "export it from __all__",
+        ],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, _out, err) = run(
+        &root,
+        &[
+            "mem",
+            "-f",
+            &mem_s,
+            "add",
+            "E0432 unresolved import",
+            "add the dep",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+
+    // Two words that are not adjacent in the stored line still find it.
+    let (code, out, err) = run(&root, &["mem", "-f", &mem_s, "q", "cannot export"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("ImportError"), "recall missed: {out}");
+    assert!(!out.contains("E0432"), "recall over-matched: {out}");
+
+    let (code, out, _err) = run(&root, &["mem", "-f", &mem_s, "q", "e0432"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("E0432"), "{out}");
+
+    // No match is a report, and listing everything is still reachable with no verb.
+    let (code, out, _err) = run(&root, &["mem", "-f", &mem_s, "q", "zzz_nothing"]);
+    assert_eq!(code, 0);
+    assert_eq!(out.trim(), "mem:0hit", "{out}");
+    let (code, out, _err) = run(&root, &["mem", "-f", &mem_s]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("ImportError") && out.contains("E0432"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

@@ -357,16 +357,25 @@ pub fn cmd_mem(args: &[String], mem_path: &Path) -> Result<String, String> {
         let Ok(raw) = fs::read_to_string(mem_path) else {
             return Ok("mem:empty\n".to_string());
         };
-        let q = args.first().map(|s| s.to_lowercase());
+        // `mem q "<term>"` is the documented recall form, and `q` was read as the needle:
+        // the search looked for the letter `q` in every line, so recall answered `0hit`
+        // for a store that held the answer. The term is what follows the verb, and every
+        // word of it has to appear -- a single literal substring asked the caller to guess
+        // the exact spacing of a line they wrote in another session.
+        let needle: Option<String> = match args.first().map(String::as_str) {
+            Some("q") | Some("query") => args.get(1).map(|s| s.to_lowercase()),
+            Some(t) => Some(t.to_lowercase()),
+            None => None,
+        };
+        let words: Vec<&str> = needle.as_deref().unwrap_or("").split_whitespace().collect();
         let mut out = String::new();
         for line in raw.lines() {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Some(ref needle) = q {
-                if !line.to_lowercase().contains(needle) {
-                    continue;
-                }
+            let lower = line.to_lowercase();
+            if !words.iter().all(|w| lower.contains(w)) {
+                continue;
             }
             out.push_str(line);
             out.push('\n');

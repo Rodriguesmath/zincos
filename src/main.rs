@@ -1362,6 +1362,42 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        "watch" => {
+            if let Err(e) = reject_unknown_flags(
+                &args[1..],
+                &["-o", "--interval"],
+                &["--once"],
+                "usage: zincos watch [dir] [-o idx] [--interval ms] [--once]",
+            ) {
+                eprintln!("E:{e}");
+                return ExitCode::from(2);
+            }
+            let root = args
+                .get(1)
+                .filter(|a| !a.starts_with('-'))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let idx = find_flag(&args[1..], "-o")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_build_idx(&root));
+            let interval = find_flag(&args[1..], "--interval")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(1000)
+                .clamp(50, 60_000);
+            let once = args[1..].iter().any(|a| a == "--once");
+            match cmd_watch(
+                &root,
+                &idx,
+                once,
+                std::time::Duration::from_millis(interval),
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("E:{e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "doctor" => {
             if let Err(e) = reject_unknown_flags(
                 &args[1..],

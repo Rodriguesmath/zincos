@@ -322,6 +322,15 @@ pub(crate) fn subcommand_help(cmd: &str) -> Option<&'static str> {
              \n\
              Run a verification command and emit OK or compact log + stacktrace map."
         }
+        "watch" => {
+            "usage: zincos watch [dir] [-o idx] [--interval ms] [--once]\n\
+             \n\
+             Rebuild the index on a loop so the first question after an edit does not pay for\n\
+             the scan. It is the same incremental scan `zincos b` runs over the `.inv`\n\
+             sidecar, so a tick with no change costs a directory walk and writes nothing; a\n\
+             line prints on the first rebuild and whenever the counts move. `--once` runs a\n\
+             single rebuild and exits, which is what a CI step wants."
+        }
         "doctor" => {
             "usage: zincos doctor [-i idx] [--json]\n\
              \n\
@@ -412,6 +421,7 @@ pub(crate) fn print_help() {
          zincos eval <cases.jsonl> [-i idx]                     local localization benchmark\n\
          zincos s [-i idx] [--json] | gain                      stats / token savings\n\
          zincos doctor [-i idx] [--json]                       is this install able to answer?\n\
+         zincos watch [dir] [-o idx] [--interval ms] [--once]  keep the index current while editing\n\
          \n\
          First turn in an unfamiliar repository: `zincos doctor`, then `zincos m`, then\n\
          `zincos loc \"<task>\"` or `zincos brief \"<task>\"`.\n\

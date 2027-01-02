@@ -36,6 +36,8 @@ CASES = [
     # legitimate here: the case proves the surface answers instead of crashing.
     (["doctor"], {0, 1}),
     (["doctor", "--json"], {0, 1}),
+    # `watch --once` is the CI-shaped form: one incremental rebuild, then exit.
+    (["watch", "--once"], {0, 1}),
     (["s"], {0}),
     (["gain"], {0}),
     (["loc", "scoped envelope delta", "-n", "3"], {0}),

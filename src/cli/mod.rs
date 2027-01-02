@@ -3,6 +3,7 @@ pub(crate) mod doctor;
 pub(crate) mod eval;
 #[cfg(test)]
 mod tests;
+pub(crate) mod watch;
 
 #[cfg(test)]
 use crate::{default_build_idx, dsl, graph, scan, tools};
@@ -16,3 +17,4 @@ pub(crate) use doctor::cmd_doctor;
 pub(crate) use eval::{cmd_eval, cmd_init, print_help, subcommand_help};
 #[cfg(test)]
 use eval::{extract_json_arr, extract_json_str};
+pub(crate) use watch::cmd_watch;

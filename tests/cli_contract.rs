@@ -513,3 +513,44 @@ fn anchor_resolves_a_bare_symbol_and_names_its_verdict() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A map is an orientation, so its order is the whole answer. Filesystem order put
+/// `src/semantic/tests_rust_dispatch.rs` above every real module and `CHANGELOG.md:
+/// Changelog,[Unreleased]` above both -- headings are not symbols, and a test file is not
+/// the place to start reading.
+#[test]
+fn the_repo_map_starts_with_code_and_leaves_docs_out() {
+    let scratch = std::env::temp_dir().join(format!("zincos_map_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("pkg")).unwrap();
+    std::fs::write(
+        scratch.join("pkg/core.rs"),
+        "pub struct Core { n: usize }\npub fn run(c: &Core) -> usize { c.n }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.join("pkg/tests_helper.rs"),
+        "pub fn new() {}\npub fn setup() {}\npub fn a() {}\npub fn b() {}\n",
+    )
+    .unwrap();
+    std::fs::write(scratch.join("pkg/tests.rs"), "pub fn t() {}\n").unwrap();
+    std::fs::write(scratch.join("README.md"), "# Title\n## Heading\n").unwrap();
+
+    let (code, out, err) = run(&scratch, &["m", ".", "-b", "400"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let first = out.lines().next().unwrap_or("");
+    assert!(
+        first.starts_with("pkg/core.rs"),
+        "the map must start with code: {out}"
+    );
+    assert!(
+        !out.contains("README.md"),
+        "a heading is not a symbol: {out}"
+    );
+    // Tests still appear; they are part of the repository, just not first.
+    assert!(
+        out.contains("pkg/tests.rs") || out.contains("pkg/tests_helper.rs"),
+        "tests belong in the map, after the code: {out}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

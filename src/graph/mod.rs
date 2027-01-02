@@ -373,6 +373,8 @@ impl Graph {
                 };
                 if (include_tests
                     && (starts(b"test_")
+                        || starts(b"tests_")
+                        || seg.eq_ignore_ascii_case("tests.rs")
                         || starts(b"mock_")
                         || ends(b"_test.go")
                         || ends(b"_test.rs")

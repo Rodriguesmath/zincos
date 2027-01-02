@@ -73,26 +73,32 @@ pub fn cmd_map(
         let ignored = load_simple_gitignore(target);
         collect_code_files(target, target, &ignored, &mut files, MAX_GREP_FILES);
         // Greedy value/cost knapsack (LongCodeZip) when budget is set
-        let mut rows: Vec<(f32, String)> = Vec::new();
+        // `is_noise_path` marks tests, vendored trees and fixtures. They belong in a map,
+        // after the code that they exercise: density alone puts a file of twenty tiny test
+        // helpers first, which is the opposite of an orientation.
+        let mut rows: Vec<(bool, f32, String)> = Vec::new();
         for (rel, full) in &files {
+            // A heading is not a symbol. A map built for code should not spend its first
+            // lines on `CHANGELOG.md: Changelog,[Unreleased],Changed,Added`.
+            if matches!(detect_lang_pub(full), Some(crate::scan::Lang::Md)) {
+                continue;
+            }
             let (score, _bytes, syms) = crate::intel::file_value_density(full);
             let row = if syms.is_empty() {
                 format!("{rel}\n")
             } else {
                 format!("{rel}: {}\n", syms.join(","))
             };
-            let density = if budget_bytes.is_some() {
-                (score as f32) / (row.len().max(1) as f32)
-            } else {
-                0.0
-            };
-            rows.push((density, row));
+            let density = (score as f32) / (row.len().max(1) as f32);
+            rows.push((Graph::is_noise_path(rel), density, row));
         }
-        if budget_bytes.is_some() {
-            rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        }
+        // The order is the whole value of a map: filesystem order put `tests_*` first.
+        rows.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
         let mut out = String::new();
-        for (shown, (_, row)) in rows.iter().enumerate() {
+        for (shown, (_, _, row)) in rows.iter().enumerate() {
             if shown >= limit {
                 out.push_str(&format!("+{}\n", rows.len() - shown));
                 break;

@@ -542,6 +542,7 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
         sc
     };
     let mut top1_term_hits = 0usize;
+    let mut empty_named: Vec<String> = Vec::new();
     let n_nodes = kinds.len();
     for (rank_idx, (p, path_score)) in top_paths.iter().enumerate() {
         let mut syms: Vec<(u32, u32, char, &str)> = Vec::new();
@@ -581,6 +582,14 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
             String::new()
         };
         if syms.is_empty() {
+            // The line stays a bare path because that is the shape the machine surface
+            // parses; the explanation goes on a `-- ` line at the end, which `--json` and
+            // the MCP envelope drop. Without it a caller cannot tell "this file defines
+            // nothing" from "its definitions were ranked out" -- Rust test functions are
+            // skipped by the indexer on purpose, and a test file is a legitimate target.
+            if empty_named.len() < 3 {
+                empty_named.push(p.to_string());
+            }
             out.push_str(&format!("{p}{tail}\n"));
         } else {
             let list: Vec<String> = syms
@@ -589,6 +598,12 @@ pub(super) fn append_fine_loc<P: AsRef<str>, N: AsRef<[u8]>>(
                 .collect();
             out.push_str(&format!("{p} -> {}{tail}\n", list.join(", ")));
         }
+    }
+    if !empty_named.is_empty() {
+        out.push_str(&format!(
+            "-- no indexed symbol in {}; `zincos sig <file>` lists what it defines\n",
+            empty_named.join(", ")
+        ));
     }
     // H108: emit low-conf warning when top-1 has 0 query-token overlap OR score < CASCADE_THRESH.
     if !conf {
